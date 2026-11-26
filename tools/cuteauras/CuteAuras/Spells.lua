@@ -273,9 +273,11 @@ local function liveUsable(id)
   end
   return true
 end
-function S.Usable(id, bag, slot)
+-- wear: a piece of gear, asked "can you wear it" (its level, its red lines) and never "can you use it": IsUsableItem
+-- answers false for a piece with no Use, so it is never asked for one (2026-11-26: a passive biome piece was never offered)
+function S.Usable(id, bag, slot, wear)
   local v = usable[id]
-  if v ~= nil then return v and liveUsable(id) end
+  if v ~= nil then return v and (wear or liveUsable(id)) end
   if usableN >= 200 then for k in pairs(usable) do usable[k] = nil end; usableN = 0 end
   v = true
   local get = C_Item and C_Item.GetItemInfo or GetItemInfo
@@ -300,6 +302,6 @@ function S.Usable(id, bag, slot)
   end
   usableN = usableN + 1
   usable[id] = v
-  return v and liveUsable(id)
+  return v and (wear or liveUsable(id))
 end
 function S.ForgetUsable() for k in pairs(usable) do usable[k] = nil end; usableN = 0 end

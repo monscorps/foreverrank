@@ -8,13 +8,16 @@
 -- We don't know which sets people want, so each piece has its own "Show it in: World, PvP, 5-man, Raid" and Never (the
 -- bar's Never, one key a piece, "gear:<id>"), on the icon's right-click and in the window's Biome gear tab. Swapping is
 -- out of a fight only (the game's rule for armor and trinkets); "Swap for me" does it without a click, and leaves alone
--- a slot you changed by hand until the biomes where you stand change.
+-- a slot you changed by hand until the biomes where you stand change. Of the weapons it swaps a one-hander for a
+-- one-hander in the main hand alone; the rest of both hands, and the ranged slot, it leaves to a click (byClick).
 -- Where you stand: the client's area groups (D.BIOMES), matched by name to the zone texts in your language
 -- (C_Map.GetAreaInfo): a zone by the zone's text, a subzone by the subzone's text inside its own zone only; Water while
 -- you swim; and learned: a biome-gated aura of a worn piece, once the place has stayed the same a few seconds, proves
--- the biome there (kept by zone and subzone). Volcanic has no area group in the client: it can't be told, so its pieces
--- are never offered and never swapped off. A piece's biomes: D.BIOME_ITEMS, else its own Equip and Use lines against the
--- biome spells' own texts (C_Spell.GetSpellDescription), else the English words; a set bonus or flavour text never counts.
+-- the biome there (kept by zone and subzone; in a place the data doesn't name, a subzone with no word of its own on a
+-- biome keeps its zone's while that biome's aura is on you, until a read of your auras there says otherwise). Volcanic
+-- has no area group in the client: it can't be told, so its pieces are never offered and never swapped off. A piece's
+-- biomes: D.BIOME_ITEMS, else its own Equip and Use lines against the biome spells' own texts
+-- (C_Spell.GetSpellDescription), else the English words; a set bonus or flavour text never counts.
 local _, A = ...
 local G = A.Part("Gear", { here = {}, pieces = {}, suggestions = {} })
 local B, S, L, D = A.Bar, A.Spells, A.Look, A.Data
@@ -195,9 +198,36 @@ local function placeKey()
   return zone .. "|" .. (text(GetSubZoneText) or "")
 end
 G.PlaceKey = placeKey
-function G.Here()
-  local here = G.here
-  for k in pairs(here) do here[k] = nil end
+-- a biome-gated aura on you proves the biome where you stand, kept for that place. Only once the place has stayed the
+-- same SETTLE seconds: at a border the zone text changes at once, while the server takes the last zone's aura off (or
+-- puts the new one on) a moment later
+local SETTLE = 3
+-- (had: the biomes whose gated aura was on as you came in. gatedOn: those on at the last read of your auras. Both a
+-- lasting aura's alone: a timed one, a Use's buff, proves its biome where it is on, but one that runs out after a
+-- border never says "not here")
+local settled = { key = nil, at = 0, had = {} }
+local gatedOn, gatedNow, lastNow, given = {}, {}, {}, {}
+-- the biomes a place carries from its zone: learned in another of its zone's subzones (true), where this one has no word
+-- of its own (true, or false: a read here said otherwise), and only while its gated aura is on you, as you came in or at
+-- the last read: what the border vouches for until a read here says (one carried on no aura at all was never judged:
+-- a piece put on where it does nothing, a cave's underground in every subzone of its zone)
+G.carried = {}
+local function carriedOf(k, into)
+  local db = learnedDB()
+  local own = type(db[k]) == "table" and db[k] or nil
+  local bar = k:find("|", 1, true)
+  local z = bar and k:sub(1, bar) or (k .. "|")
+  for key, set in pairs(db) do
+    if key ~= k and type(key) == "string" and type(set) == "table" and key:sub(1, #z) == z then
+      for b, v in pairs(set) do
+        if v == true and not (own and own[b] ~= nil) and (settled.had[b] or gatedOn[b]) then into[b] = true end
+      end
+    end
+  end
+  return into
+end
+-- the biomes the data gives where you stand: into[biome] = the name it matched (the zone's, else the subzone's)
+local function fromData(into)
   local top, sub = names()
   local zone, real = text(GetZoneText), text(GetRealZoneText)
   local subz, mini = text(GetSubZoneText), text(GetMinimapZoneText)
@@ -207,50 +237,108 @@ function G.Here()
     local s = sub[key]
     if not p and subz and inZone(s[subz]) then p = subz end
     if not p and mini and inZone(s[mini]) then p = mini end
-    if p then here[key] = p end
+    if p then into[key] = p end
   end
+  return into
+end
+function G.Here()
+  local here = G.here
+  for k in pairs(here) do here[k] = nil end
+  fromData(here)
+  local zone, real, subz = text(GetZoneText), text(GetRealZoneText), text(GetSubZoneText)
+  local named = next(here) ~= nil
   local k = placeKey()
   local learned = k and learnedDB()[k]
   if type(learned) == "table" then
-    for key in pairs(learned) do here[key] = here[key] or subz or zone or real end
+    for key, v in pairs(learned) do if v == true then here[key] = here[key] or subz or zone or real end end
+  end
+  -- (a place the data doesn't name: what its zone has learned, for a biome this subzone has no word on, while its aura
+  -- is on you; so a subzone border never takes a piece off to put it back on once the new subzone has settled, A4c)
+  local carry = G.carried
+  for b in pairs(carry) do carry[b] = nil end
+  if not named and k then
+    carriedOf(k, carry)
+    for key in pairs(carry) do here[key] = here[key] or subz or zone or real end
   end
   if A.Yes(IsSwimming) or A.Yes(IsSubmerged) then here.water = "water" end
   return here
 end
--- the biomes here as one string (D.BIOMES' order): a slot changed by hand is left alone while it stays the same
+-- the biomes here as one string (D.BIOMES' order): a slot changed by hand is left alone while it stays the same. The
+-- land's alone: a swim or a dive changes no biome you stand in
 local function hereSig(here)
   local s = ""
-  for _, b in ipairs(D.BIOMES) do if here[b.key] then s = s .. b.key .. "," end end
+  for _, b in ipairs(D.BIOMES) do if here[b.key] and b.key ~= "water" then s = s .. b.key .. "," end end
   return s
 end
--- a biome-gated aura on you proves the biome where you stand, kept for that place. Only once the place has stayed the
--- same SETTLE seconds: at a border the zone text changes at once, while the server takes the last zone's aura off (or
--- puts the new one on) a moment later
-local SETTLE = 3
-local settled = { key = nil, at = 0 }
+local function moved(k)
+  settled.key, settled.at = k, A.Now()
+  local had = settled.had
+  for b in pairs(had) do had[b] = nil end
+  for b in pairs(gatedOn) do had[b] = true end
+end
 local function placeMoved()
   local k = placeKey()
-  if k ~= settled.key then settled.key, settled.at = k, A.Now() end
+  if k ~= settled.key then moved(k) end
   -- (a look again once it has settled: the gear part reads your auras, Camp.Mine, which runs learnFromAuras)
   A.After(SETTLE + 0.1, function() B.Dirty("gear") end, "gear: the place settled")
 end
-local function learnFromAuras(_, ids)
+-- a place's own word on a biome: true (its gated aura on here), false (it was on as you came in, and went: a read here
+-- said otherwise of what its zone carried). 200 places at most: a new one past them takes the place of the one longest
+-- unheard of (each place's "seen": the account's count of places heard of when it last was; none, an older version's)
+local MAX_PLACES = 200
+local function learn(k, key, v)
+  local db = learnedDB()
+  if type(db[k]) ~= "table" then
+    local n, oldest, at = 0, nil, nil
+    for pk, set in pairs(db) do
+      n = n + 1
+      local seen = type(set) == "table" and tonumber(set.seen) or 0
+      if not at or seen < at then oldest, at = pk, seen end
+    end
+    if n >= MAX_PLACES and oldest ~= nil then db[oldest] = nil end
+    db[k] = {}
+  end
+  local set, acct = db[k], A.Acct()
+  local count = tonumber(acct.biomeSeen) or 0
+  if set.seen ~= count then
+    acct.biomeSeen = count + 1
+    set.seen = count + 1
+  end
+  if set[key] ~= v then set[key] = v; B.Dirty("gear") end
+end
+local function learnFromAuras(_, ids, hidden)
   local k = placeKey()
   if not k then return end
-  if k ~= settled.key then settled.key, settled.at = k, A.Now() return end
-  if A.Now() - settled.at < SETTLE then return end
-  for id in pairs(ids) do
+  for b in pairs(gatedNow) do gatedNow[b] = nil end
+  for b in pairs(lastNow) do lastNow[b] = nil end
+  for id, a in pairs(ids) do
     local key = D.BIOME_GATED[id]
     if key then
-      local db = learnedDB()
-      if type(db[k]) ~= "table" then
-        local n = 0
-        for _ in pairs(db) do n = n + 1 end
-        if n < 200 then db[k] = {} end
-      end
-      if type(db[k]) == "table" and not db[k][key] then db[k][key] = true; B.Dirty("gear") end
+      gatedNow[key] = true
+      if not (type(a) == "table" and a.exp) then lastNow[key] = true end
     end
   end
+  if k ~= settled.key then
+    moved(k)
+    for b in pairs(lastNow) do settled.had[b] = true end
+  end
+  for b in pairs(gatedOn) do gatedOn[b] = nil end
+  for b in pairs(lastNow) do gatedOn[b] = true end
+  if A.Now() - settled.at < SETTLE then return end
+  -- (never a biome the data gives this place: kept, it adds nothing and fills the places kept)
+  for b in pairs(given) do given[b] = nil end
+  fromData(given)
+  for key in pairs(gatedNow) do if not given[key] then learn(k, key, true) end end
+  -- (a biome this subzone carried from its zone, whose aura was on as you came in and is off now: not here. Never
+  -- while an aura of yours can't be read)
+  if hidden or not next(settled.had) then return end
+  G.Here()
+  local had = settled.had
+  for key in pairs(had) do
+    if not gatedNow[key] and G.carried[key] then learn(k, key, false) end
+  end
+  -- (judged once a visit: the first read once it settled)
+  for key in pairs(had) do had[key] = nil end
 end
 
 ----------------------------------------------------------------------------
@@ -297,15 +385,31 @@ local WORDS = { Forest = "forest", Grassland = "forest", Snowy = "snowy", Haunte
   Wasteland = "wasteland", Swamp = "swamp", Marsh = "swamp", Volcanic = "volcanic", Cavernous = "underground", Underground = "underground" }
 local known = {} -- [item id] = { biome keys } or false
 local knownN = 0
+-- items read before the client had their data (its tooltip "Retrieving item information"): [id] = true until
+-- GET_ITEM_INFO_RECEIVED for it, which lets their "no biome piece" go and reads them again
+local early = {}
+G.early = early
+local function cached(id)
+  if not (C_Item and type(C_Item.IsItemDataCachedByID) == "function") then return true end
+  local ok, v = pcall(C_Item.IsItemDataCachedByID, id)
+  return not (ok and plain(v) == false)
+end
+local function readEarly(id)
+  if early[id] then return end
+  early[id] = true
+  if C_Item and type(C_Item.RequestLoadItemDataByID) == "function" then pcall(C_Item.RequestLoadItemDataByID, id) end
+end
+-- (nil, true: the client has no data for it yet)
 local function fromTooltip(id, bag, slot, inv)
   local TI = C_TooltipInfo
   if not TI then return nil end
+  if not cached(id) then return nil, true end
   local ok, data
   if inv and type(TI.GetInventoryItem) == "function" then ok, data = pcall(TI.GetInventoryItem, "player", inv)
   elseif bag and type(TI.GetBagItem) == "function" then ok, data = pcall(TI.GetBagItem, bag, slot)
   elseif type(TI.GetItemByID) == "function" then ok, data = pcall(TI.GetItemByID, id) end
   local lines = ok and type(data) == "table" and data.lines or nil
-  if type(lines) ~= "table" then return nil end
+  if type(lines) ~= "table" then return nil, true end
   local out, set = {}, {}
   local ds = descriptions()
   local LT = Enum and Enum.TooltipDataLineType or {}
@@ -332,14 +436,19 @@ end
 function G.BiomesOf(id, bag, slot, inv)
   local v = known[id]
   if v ~= nil then return v or nil end
-  v = D.BIOME_ITEMS[id] or fromTooltip(id, bag, slot, inv)
+  v = D.BIOME_ITEMS[id]
+  if not v then
+    local soon
+    v, soon = fromTooltip(id, bag, slot, inv)
+    if soon then readEarly(id) end
+  end
   if v and #v == 0 then v = nil end
   if knownN >= 400 then for k in pairs(known) do known[k] = nil end; knownN = 0 end
   knownN = knownN + 1
   known[id] = v or false
   return v
 end
-function G.Forget() for k in pairs(known) do known[k] = nil end; knownN = 0 end
+function G.Forget() for k in pairs(known) do known[k] = nil end; knownN = 0; for k in pairs(early) do early[k] = nil end end
 local function isBiome(id, inv) return G.BiomesOf(id, nil, nil, inv) ~= nil end
 local function hasUse(id)
   if not (C_Item and type(C_Item.GetItemSpell) == "function") then return false end
@@ -357,6 +466,17 @@ end
 -- a worn piece kept on: it works here, or one of its biomes can't be told (it may work here: never swapped off)
 local function keeps(w, here) return works(w.biomes, here) ~= nil or untold(w.biomes) end
 G.Keeps = keeps
+-- (and, for Swap for me: while the place settles, a worn piece one of whose biomes' gated aura is on you. The first
+-- read once it settled says if that biome is here, and learns the place; taken off before, it never could: a place the
+-- data doesn't name, or a biome the data doesn't give it)
+local function kept(w, here)
+  if keeps(w, here) then return true end
+  if settled.key == placeKey() and A.Now() - settled.at >= SETTLE then return false end
+  for _, k in ipairs(w.biomes or {}) do if gatedOn[k] then return true end end
+  return false
+end
+-- (kept that way alone: its biome may have gone with the border)
+local function graced(w, here) return not keeps(w, here) and kept(w, here) end
 -- an item's Unique-Equipped limit (C_Item.GetItemUniquenessByID): { cat, max } or false. The seals share "Seal of
 -- Battle (1)", the runes "Rune of Battle (1)"; a plain Unique-Equipped piece is its own category of one. Not kept while
 -- the client has no answer yet
@@ -378,17 +498,25 @@ local function limitOf(id)
   return u
 end
 local function instant(id)
-  local _, _, _, loc, _, cls = call(C_Item.GetItemInfoInstant, id)
-  return plain(loc), plain(cls)
+  local _, _, _, loc, _, cls, sub = call(C_Item.GetItemInfoInstant, id)
+  return plain(loc), plain(cls), plain(sub)
 end
--- your bags' free slots (nil: the client can't say)
+-- a fishing pole (Enum.ItemClass.Weapon 2, Enum.ItemWeaponSubclass.Fishingpole 20): a plain two-hander worn a moment
+-- to fish, never the piece "back" puts on, so what you wore before it stays the one to go back to in both hands
+local function tool(id)
+  local _, cls, sub = instant(id)
+  return cls == 2 and sub == 20
+end
+-- your bags' free slots (nil: the client can't say): plain bags only, as the game's EquipmentManager counts them (a
+-- quiver's, an ammo pouch's, a soul or herb bag's free slots take no shield)
 local function freeSlots()
   local f = C_Container and C_Container.GetContainerNumFreeSlots
   if type(f) ~= "function" then return nil end
   local n = 0
   for bag = 0, (NUM_BAG_SLOTS or 4) do
-    local free = plain(call(f, bag))
-    if type(free) == "number" then n = n + free end
+    local free, family = call(f, bag)
+    free, family = plain(free), plain(family)
+    if type(free) == "number" and (family == nil or family == 0) then n = n + free end
   end
   return n
 end
@@ -419,7 +547,8 @@ function G.Scan()
     elseif bag and C_Container and C_Container.GetContainerItemCooldown then st, du = call(C_Container.GetContainerItemCooldown, bag, slot) end
     st, du = plain(st) or 0, plain(du) or 0
     p.cdLeft = (type(st) == "number" and type(du) == "number" and du > 1.5) and math.max(0, st + du - A.Now()) or 0
-    p.usable = where == "worn" or S.Usable(id, bag, slot)
+    -- (can you wear it: never the game's "can you use it", false for a piece with no Use)
+    p.usable = where == "worn" or S.Usable(id, bag, slot, true)
     -- (a piece not yet bound to you: putting it on asks the game's "bind it to you?", so it is never put on for you)
     local bound
     if where == "bag" and type(C_Item.IsBound) == "function" and ItemLocation and type(ItemLocation.CreateFromBagAndSlot) == "function" then
@@ -437,11 +566,21 @@ function G.Scan()
   local bags = B.Bags()
   for id, e in pairs(bags) do
     local eq = C_Item and C_Item.IsEquippableItem and A.Yes(C_Item.IsEquippableItem, id)
-    if eq then addPiece(id, "bag", e.bag, e.slot) end
+    if eq then addPiece(id, "bag", e.bag, e.slot)
+    -- (the client can't say it is gear before its data is in: read once it is)
+    elseif not early[id] and not cached(id) then readEarly(id) end
   end
   return list
 end
 local function worn(inv) return plain(call(GetInventoryItemID, "player", inv)) end
+-- the piece "back" puts on in a slot over a worn biome piece: the one kept for it (a swap of ours, or one you put on by
+-- hand), while it is in your bags; nil: none known
+function G.Back(inv, wornId)
+  local was = inv and homeDB()[inv]
+  -- (never a fishing pole an older version kept)
+  if was and was ~= wornId and B.Bags()[was] and not tool(was) then return was end
+  return nil
+end
 
 -- whether a piece may go in a slot as the game allows it, with nothing pushed off unseen: the off hand never under a
 -- two-hander, a one-hander there only for one who can dual wield and only over another weapon (never a shield or a
@@ -471,18 +610,35 @@ local function cost(inv, w)
   if type(st) == "number" and type(du) == "number" and du > 1.5 and st + du - A.Now() > 0 then return 2 end
   return 3
 end
+-- a weapon swap Swap for me leaves to a click: why, for /cauras diag; nil: one it may do. It swaps the main hand alone,
+-- a one-hander for a one-hander, the off hand as it is: never a two-hander going on or coming off, the off hand, the
+-- ranged slot, or a swap that puts the off hand back too (the client's data has no biome two-hander, shield, off hand
+-- or ranged piece; one the server sends is a click's)
+local ONE_HAND = { INVTYPE_WEAPON = true, INVTYPE_WEAPONMAINHAND = true }
+local function byClick(rec)
+  local inv = rec.inv
+  if inv == 18 then return "ranged, by click" end
+  if inv ~= 16 and inv ~= 17 then return nil end
+  local on, off = rec.equipId and instant(rec.equipId), worn(16)
+  if inv == 17 or rec.equip17 or not ONE_HAND[on or ""] or (off and instant(off) == "INVTYPE_2HWEAPON") then
+    return "two hands, by click"
+  end
+  return nil
+end
 
 ----------------------------------------------------------------------------
 -- the suggestions
 ----------------------------------------------------------------------------
-local function swapRec(add, p, inv, kind, biome)
+local function swapRec(add, p, inv, kind, biome, off)
   local rec = add()
   rec.key = "gear:" .. kind .. ":" .. inv
   rec.never, rec.neverName = "gear:" .. p.id, L.ItemName(p.id, "this piece")
   rec.item, rec.equipId, rec.unbound = p.id, p.id, p.unbound
   rec.tex, rec.lit = L.ItemIcon(p.id, 134400), true
   rec.word = "Swap"
-  B.Click(rec, "macro", "/equipslot " .. inv .. " item:" .. p.id)
+  -- (off: the off-hand piece a two-hander of ours pushed off, back on with this one-hander in the main hand)
+  rec.equip17 = off
+  B.Click(rec, "macro", "/equipslot " .. inv .. " item:" .. p.id .. (off and ("\n/equipslot 17 item:" .. off) or ""))
   local name = L.ItemName(p.id, "A piece")
   local old = worn(inv)
   local slotName = SLOT_NAME[inv] or "slot"
@@ -504,11 +660,54 @@ local function swapRec(add, p, inv, kind, biome)
   return rec
 end
 local pickBuf, wornBy, wornCat, catCount = {}, {}, {}, {}
+-- (the off-hand piece a two-hander of ours pushed off, the one kept for it in home[17], while that hand stays empty:
+-- a one-hander of ours in the main hand puts it back on, "in" or "back". Each character's; let go once the off hand
+-- is filled, or either hand is changed by hand)
+local function pushed(home, bags)
+  local id = A.Char().gearPushed
+  if id and id == home[17] and bags[id] and not worn(17) then return id end
+  return nil
+end
+-- (a two-hander and an off-hand piece in one look: the first of them alone, never one put on for the other to push
+-- off at the next look; and a two-hander never over an off-hand piece that works here)
+local function handsClash(p, inv, taken, here)
+  if inv == 17 then return taken.two == true end
+  if inv ~= 16 or p.loc ~= "INVTYPE_2HWEAPON" then return false end
+  local w = wornBy[17]
+  return taken.slot17 ~= nil or (w ~= nil and kept(w, here))
+end
+-- (a bag piece for here the off hand takes, other than but: its own "in" fills that hand at the next look)
+local function offFor(pieces, here, ctxKey, but)
+  for _, q in ipairs(pieces) do
+    if q.where == "bag" and q.id ~= but and q.usable and works(q.biomes, here) and G.ShowsIn(q.id, ctxKey) then
+      for _, inv in ipairs(q.slots or {}) do
+        if inv == 17 and (q.loc ~= "INVTYPE_WEAPON" or A.Yes(CanDualWield)) then return true end
+      end
+    end
+  end
+  return false
+end
+-- (a slot "back" may still swap: no "in" took it, or, with Swap for me on, only one for a piece not yet bound. That one
+-- is never put on for you, so the piece you wore before goes back on, and it stays offered for a click)
+local function backFree(taken, inv)
+  local t = taken["slot" .. inv]
+  return not t or t == "unbound"
+end
 -- Swap for me's own notes: the swaps it (or a click) started, [slot] = { id = the piece expected there (false: the slot
--- emptied), t, kind, old }; slots changed by hand, [slot] = the biomes then (hereSig); swaps the game refused,
--- ["id:slot"] = when
-local pending, held, failed = {}, {}, {}
-G.held, G.failed = held, failed
+-- emptied), t, kind, old }; swaps the game refused, ["id:slot"] = when
+local pending, failed = {}, {}
+G.failed = failed
+-- (slots changed by hand, [slot] = the biomes then (hereSig): each character's, kept over a /reload or a logout, so a
+-- reload in the same place never puts back on what you took off)
+local function heldDB()
+  local c = A.Char()
+  if type(c.gearHeld) ~= "table" then c.gearHeld = {} end
+  G.held = c.gearHeld
+  return c.gearHeld
+end
+-- (a swap counted refused, or a slot it was to empty still full, kept LATE seconds: the server's answer after the 1.5 s
+-- is still ours, never a change by hand)
+local late, LATE = {}, 10
 -- Water: no event says you swam in or out, so while a water piece is on you or in your bags, a look once a second
 -- (out of a fight) marks the gear part when it changes
 local wet, wetOn = false, false
@@ -534,7 +733,9 @@ B.Add({ key = "gear", part = "gear", order = 400, groups = { "gear" },
     local here = G.Here()
     wet = here.water ~= nil
     local sig = hereSig(here)
-    for slot, s in pairs(held) do if s ~= sig then held[slot] = nil end end
+    -- (judged only once the client says where you are: right after a login it may not yet)
+    local held = heldDB()
+    if placeKey() then for slot, s in pairs(held) do if s ~= sig then held[slot] = nil end end end
     local pieces = G.Scan()
     if not wetOn and hasWater() then wetOn = true; A.After(1, wetLook, "gear: water") end
     local home = homeDB()
@@ -550,8 +751,18 @@ B.Add({ key = "gear", part = "gear", order = 400, groups = { "gear" },
       wornCat[inv] = u and u.cat or nil
       if u then catCount[u.cat] = (catCount[u.cat] or 0) + 1 end
     end
-    -- in, and ready: the bag's pieces for here, best first (ready before on cooldown, then the higher item level)
+    -- in, and ready: the bag's pieces for here, best first (ready before on cooldown, then the higher item level).
+    -- With Swap for me on, a piece bound to you before one not yet bound: it leaves that one to you, so an unbound
+    -- piece never takes the slot from a bound one that works here
+    local bound = A.Char().gearAuto == true
+    -- (the main hand's back a two-hander: the off hand it empties takes no "in" now, never one clicked on to be pushed
+    -- off by the next click. Full bags hold that back: the off hand's "in" shows then)
+    local w16 = wornBy[16]
+    local was16 = w16 and G.Back(16, w16.id)
+    local twoBack = was16 and instant(was16) == "INVTYPE_2HWEAPON" and not kept(w16, here)
+      and not (worn(17) and freeSlots() == 0) and G.ShowsIn(w16.id, ctxKey)
     table.sort(pieces, function(a, b)
+      if bound and a.unbound ~= b.unbound then return not a.unbound end
       local ca, cb = a.cdLeft or 0, b.cdLeft or 0
       if ca ~= cb then return ca < cb end
       if (a.ilvl or 0) ~= (b.ilvl or 0) then return (a.ilvl or 0) > (b.ilvl or 0) end
@@ -564,7 +775,7 @@ B.Add({ key = "gear", part = "gear", order = 400, groups = { "gear" },
         -- piece works here but waits on its cooldown. Never past a Unique-Equipped limit: a second seal only over
         -- the first)
         local u = p.limit
-        local target, kind, best
+        local target, kind, best, wait
         for _, inv in ipairs(p.slots) do
           local over = false
           if u then
@@ -572,39 +783,54 @@ B.Add({ key = "gear", part = "gear", order = 400, groups = { "gear" },
             if wornCat[inv] == u.cat then n = n - 1 end
             over = n >= u.max
           end
-          if not taken["slot" .. inv] and not over and slotOK(p, inv) then
+          if not taken["slot" .. inv] and not over and slotOK(p, inv) and not (inv == 17 and twoBack and backFree(taken, 16))
+            and not handsClash(p, inv, taken, here) then
             local w = wornBy[inv]
-            if not (w and keeps(w, here)) then
+            if not (w and kept(w, here)) then
               local c = cost(inv, w)
               if not best or c < best then target, kind, best = inv, "in", c end
             elseif not target and w.use and p.use and (w.cdLeft or 0) > 35 and (p.cdLeft or 0) == 0 then
               target, kind = inv, "ready"
             end
+            if w and graced(w, here) then wait = true end
           end
         end
+        -- (a pair's slot kept only while the place settles: never past it into one that loses more than that piece
+        -- would (cost 1), a plain piece or a ready on-use one; it may be the one to go once the place settles)
+        if wait and kind == "in" and best > 1 then target = nil end
         if target then
-          taken[p.id], taken["slot" .. target] = true, true
+          taken[p.id], taken["slot" .. target] = true, (bound and p.unbound) and "unbound" or true
           local was = wornCat[target]
           if was then catCount[was] = catCount[was] - 1 end
           wornCat[target] = u and u.cat or nil
           if u then catCount[u.cat] = (catCount[u.cat] or 0) + 1 end
-          swapRec(add, p, target, kind, biome)
+          local two = target == 16 and p.loc == "INVTYPE_2HWEAPON"
+          if two then taken.two = true end
+          local off = target == 16 and not two and pushed(home, B.Bags()) or nil
+          if off and offFor(pieces, here, ctxKey, p.id) then off = nil end
+          swapRec(add, p, target, kind, biome, off)
         end
       end
     end
     -- back: a worn biome piece that works nowhere here (and can be told), with the piece you wore before it in your
-    -- bags; a two-hander's off-hand piece back on with it
+    -- bags; a two-hander's off-hand piece back on with it, only when what goes back in the main hand is no two-hander.
+    -- A two-hander back over an off-hand piece pushes that piece to the bags: only with a free bag slot for it, as an
+    -- "in" asks (full bags: the game refuses it, at every border)
     local bags = B.Bags()
     for inv, w in pairs(wornBy) do
-      local was = home[inv]
-      if not keeps(w, here) and was and was ~= w.id and bags[was] and not taken["slot" .. inv] and G.ShowsIn(w.id, ctxKey) then
+      local was = G.Back(inv, w.id)
+      local over17 = was and inv == 16 and instant(was) == "INVTYPE_2HWEAPON" and worn(17) or nil
+      -- (never the off hand's while the main hand's back is a two-hander that goes now: it would push that one off)
+      if not kept(w, here) and was and not (over17 and freeSlots() == 0) and backFree(taken, inv) and G.ShowsIn(w.id, ctxKey)
+        and not (inv == 17 and twoBack and backFree(taken, 16)) then
         local rec = add()
         rec.key = "gear:back:" .. inv
         rec.never, rec.neverName = "gear:" .. w.id, L.ItemName(w.id, "this piece")
         rec.item, rec.equipId = w.id, was
         rec.tex, rec.lit, rec.word = L.ItemIcon(was, 134400), true, "Swap"
         local macro = "/equipslot " .. inv .. " item:" .. was
-        local was17 = inv == 16 and w.loc == "INVTYPE_2HWEAPON" and home[17] or nil
+        local was17 = inv == 16 and instant(was) ~= "INVTYPE_2HWEAPON" and (w.loc == "INVTYPE_2HWEAPON" or pushed(home, bags))
+          and home[17] or nil
         if was17 and bags[was17] and not worn(17) then
           rec.equip17 = was17
           macro = macro .. "\n/equipslot 17 item:" .. was17
@@ -614,6 +840,8 @@ B.Add({ key = "gear", part = "gear", order = 400, groups = { "gear" },
         rec.why = "No biome here for " .. L.ItemName(w.id, "your biome piece") .. "."
         rec.clickWord = "swap back"
         rec.inv, rec.kind, rec.old = inv, "back", w.id
+        -- (the off-hand piece it pushes off: a swap of ours too, never a change by hand)
+        rec.old17 = over17
       end
     end
   end,
@@ -621,7 +849,8 @@ B.Add({ key = "gear", part = "gear", order = 400, groups = { "gear" },
   -- piece it replaced is kept for "back" only once the game has made the swap)
   used = function(rec)
     local t = A.Now()
-    pending[rec.inv] = { id = rec.equipId, t = t, kind = rec.kind, old = rec.old }
+    -- (off: the off-hand piece a two-hander pushes off with it, so its main hand's change knows one was worn)
+    pending[rec.inv] = { id = rec.equipId, t = t, kind = rec.kind, old = rec.old, off = rec.old17 }
     if rec.old17 then pending[17] = { id = false, t = t, kind = rec.kind, old = rec.old17 } end
     if rec.equip17 then pending[17] = { id = rec.equip17, t = t, kind = "back" } end
     A.After(0.8, function() B.Dirty("gear") end, "gear: after a swap")
@@ -632,7 +861,15 @@ B.Add({ key = "gear", part = "gear", order = 400, groups = { "gear" },
       for slot, e in pairs(pending) do
         if now - e.t >= 1.5 then
           pending[slot] = nil
-          if e.id and worn(slot) ~= e.id then failed[e.id .. ":" .. slot] = now end
+          -- (a slot a two-hander empties, its off hand, as late as the two-hander: id false)
+          if (worn(slot) or false) ~= e.id then
+            late[slot] = e
+            if e.id then
+              failed[e.id .. ":" .. slot] = now
+              -- (its minute up, a look again: Swap for me tries it then with no other refresh, A12)
+              A.After(60.1, function() B.Dirty("gear") end, "gear: a refused swap's minute")
+            end
+          end
         end
       end
       B.Dirty("gear")
@@ -648,9 +885,14 @@ B.Add({ key = "gear", part = "gear", order = 400, groups = { "gear" },
     if p and p.use and (rec.inv == 13 or rec.inv == 14) and rec.kind ~= "back" then
       tt:AddLine("An on-use trinket waits 30 s after it is put on.", C.DIM[1], C.DIM[2], C.DIM[3], true)
     end
+    local swaps = A.Char().gearAuto == true
     if rec.unbound and rec.kind ~= "back" then
       tt:AddLine("Putting it on binds it to you, so Swap for me leaves this one to you.", C.WARN[1], C.WARN[2], C.WARN[3], true)
+    elseif swaps and byClick(rec) then
+      tt:AddLine("Swap for me leaves this one to you.", C.DIM[1], C.DIM[2], C.DIM[3], true)
     end
+    -- (off for this character: where it is turned on)
+    if not swaps then tt:AddLine("Swap for me is off: Biome gear tab.", C.DIM[1], C.DIM[2], C.DIM[3], true) end
   end,
   -- (the right-click: where this piece's swaps show; the bar's own Never above it is this piece's Never)
   menu = function(root, rec)
@@ -666,24 +908,69 @@ B.Add({ key = "gear", part = "gear", order = 400, groups = { "gear" },
 })
 
 -- a slot's piece changed (PLAYER_EQUIPMENT_CHANGED's slot): ours when it is what a swap of ours expected, within 2 s;
--- else changed by hand. Ours: the piece it replaced is kept for "back" (a plain one), a swap back forgets it. By hand:
--- Swap for me leaves that slot alone while the biomes here stay the same, and a plain piece put on is the one "back"
--- brings back from now on
+-- else changed by hand. Ours: the piece it replaced is kept for "back" (a plain one, never a fishing pole), and a swap
+-- back keeps the piece it put on (an off hand it emptied, none). By hand: Swap for me leaves that slot alone while the
+-- biomes here stay the same, and a plain piece put on (never a fishing pole) is the one "back" brings back from now on
+local function ours(slot, e)
+  local home, c = homeDB(), A.Char()
+  -- (the off hand a swap of ours filled or emptied, or the main hand's back: what it pushed off let go, unless it
+  -- is a two-hander's "in" pushing your own off-hand piece off now)
+  if slot == 17 or (slot == 16 and e.kind == "back") then c.gearPushed = nil end
+  if e.kind == "back" then home[slot] = e.id or nil
+  elseif e.old and not isBiome(e.old) and not tool(e.old) then
+    home[slot] = e.old
+    if slot == 17 and e.id == false then c.gearPushed = e.old end
+    -- (a two-hander of ours over a plain one-hander with no off-hand piece beside it: what you wore had none, so none
+    -- goes back on with it)
+    if slot == 16 and not e.off and e.id and instant(e.id) == "INVTYPE_2HWEAPON" and instant(e.old) ~= "INVTYPE_2HWEAPON" then
+      home[17], c.gearPushed = nil, nil
+    end
+  end
+end
+-- (what was on you as you came in no longer says what this place is once a piece behind its gated aura comes off: a
+-- change by hand, any biome; a swap of ours, the biomes of the piece it took off alone. An "in" keeps them all (a
+-- piece that works here stays on), so a read there still judges the place)
+local function hadGoes(e)
+  local had = settled.had
+  if e then
+    if e.old then for _, b in ipairs(G.BiomesOf(e.old) or {}) do had[b] = nil end end
+    return
+  end
+  for b in pairs(had) do had[b] = nil end
+end
 local function equipChanged(_, slot)
   slot = plain(slot)
-  if type(slot) ~= "number" then B.Dirty("gear") return end
+  if type(slot) ~= "number" then hadGoes(nil); B.Dirty("gear") return end
   local now = worn(slot)
-  local e = pending[slot]
-  if e and A.Now() - e.t <= 2 then
-    if (now or false) == e.id then
-      pending[slot] = nil
-      if e.kind == "back" then homeDB()[slot] = nil
-      elseif e.old and not isBiome(e.old) then homeDB()[slot] = e.old end
-    end
-  else
+  local e, l = pending[slot], late[slot]
+  late[slot] = nil
+  -- (the swap of ours this change is: within 2 s of it, or the server's answer later than the 1.5 s a refusal waits
+  -- for, A11; an off hand a two-hander emptied too)
+  local soon = e ~= nil and A.Now() - e.t <= 2
+  local mine
+  if soon then
+    if (now or false) == e.id then mine = e end
+  elseif l and (now or false) == l.id and A.Now() - l.t <= LATE then
+    mine = l
+  end
+  hadGoes(mine)
+  if mine and soon then
     pending[slot] = nil
-    held[slot] = hereSig(G.Here())
-    if now and not isBiome(now, slot) then homeDB()[slot] = now end
+    ours(slot, e)
+  elseif mine then
+    if l.id then failed[l.id .. ":" .. slot] = nil end
+    ours(slot, l)
+  elseif not soon then
+    pending[slot] = nil
+    heldDB()[slot] = hereSig(G.Here())
+    -- (either hand by hand: an off hand a two-hander of ours pushed off is yours to put back from now on. Never a
+    -- fishing pole a moment, or that biome two-hander back on)
+    if slot == 17 or (slot == 16 and not (now and instant(now) == "INVTYPE_2HWEAPON" and (tool(now) or isBiome(now, 16)))) then
+      A.Char().gearPushed = nil
+    end
+    -- (a plain two-hander on by hand forgets no off hand: one worn a moment, a fishing pole, leaves it to go back to,
+    -- and "back" never puts a shield on beside a two-hander)
+    if now and not isBiome(now, slot) and not tool(now) then homeDB()[slot] = now end
     for k in pairs(failed) do failed[k] = nil end
   end
   B.Dirty("gear")
@@ -706,34 +993,91 @@ local function busy(fn)
   if issecretvalue and issecretvalue(v) then return true end
   return v ~= nil
 end
+-- (what it last did, or why it waited or left a slot, and when: for /cauras diag. A swap's own 3 s spacing, or
+-- nothing on the bar, leaves the last word as it was)
+local last = { what = nil, at = 0 }
+G.last = last
+local function noted(what) last.what, last.at = what, A.Now() end
 function auto()
-  if A.Char().gearAuto ~= true or A.Fighting() then return end
+  if A.Char().gearAuto ~= true then noted("off") return end
+  if A.Fighting() then noted("waited: fight") return end
   -- (never while dead, a ghost, on a taxi, in a vehicle or a cinematic: the bar is hidden then, and the game refuses)
-  if B.Away and B.Away() then return end
-  if busy(UnitCastingInfo) or busy(UnitChannelInfo) then later(1) return end
+  if B.Away and B.Away() then noted("waited: " .. (B.AwayWhy and B.AwayWhy() or "away")) return end
+  -- (after a fight, only once the bar has read again: what it offered before the pull may be another place's. Never
+  -- while the client keeps it from reading; its read calls this again)
+  if B.Blocked() or not B.ReadSinceFight() then noted("waited: the bar's read") return end
+  if busy(UnitCastingInfo) or busy(UnitChannelInfo) then noted("waited: casting"); later(1) return end
   local wait = 3 - (A.Now() - lastAuto)
   if wait > 0 then later(wait) return end
   local sig = hereSig(G.Here())
+  local held = heldDB()
   local now = A.Now()
-  for _, rec in ipairs(B.Shown("gear") or {}) do
+  local why
+  -- (the gear part's records, past its icons too: three it leaves to you never keep it from a fourth)
+  for _, rec in ipairs(B.Offered("gear") or {}) do
     local id = rec.equipId
     local refused = id and failed[id .. ":" .. rec.inv]
     if refused and now - refused >= 60 then failed[id .. ":" .. rec.inv] = nil; refused = nil end
-    -- (left to you: a slot you changed by hand here, a piece not yet bound to you, a swap the game refused)
-    if id and held[rec.inv] ~= sig and not refused and not (rec.unbound and rec.kind ~= "back")
+    -- (left to you: a weapon swap past the main hand's one-hander for a one-hander, a slot you changed by hand here, a
+    -- piece not yet bound to you, a swap the game refused)
+    local hands = byClick(rec)
+    if id and not hands and held[rec.inv] ~= sig and not refused and not (rec.unbound and rec.kind ~= "back")
       and C_Item and C_Item.EquipItemByName and not pending[rec.inv] then
       lastAuto = now
       if pcall(C_Item.EquipItemByName, id, rec.inv) then
-        if rec.equip17 then pcall(C_Item.EquipItemByName, rec.equip17, 17) end
         if rec.p and rec.p.used then rec.p.used(rec) end
-      end
+        noted("put " .. id .. " on " .. rec.inv)
+      else noted("left slot " .. rec.inv .. ": the game's swap failed") end
       return
     end
+    if not why then
+      local slot = "left slot " .. tostring(rec.inv) .. ": "
+      why = (hands and (slot .. hands)) or (held[rec.inv] == sig and (slot .. "changed by hand"))
+        or (refused and (slot .. "refused " .. tostring(id)))
+        or ((rec.unbound and rec.kind ~= "back") and (slot .. tostring(id) .. " not bound"))
+        or (pending[rec.inv] and (slot .. "a swap on its way")) or (slot .. "no swap")
+    end
   end
+  if why then noted(why) end
 end
 G.Auto = auto
 
+-- /cauras diag: Swap for me, the bar's gear, the biomes here, what it last did; then each biome piece's gates (item ids
+-- and numbers only, never a name)
+local function yn(v) return v and "yes" or "no" end
+function G.DiagLines()
+  local here = G.Here()
+  local keys = {}
+  for _, b in ipairs(D.BIOMES) do if here[b.key] then keys[#keys + 1] = b.key end end
+  local one = string.format("Swap for me: %s; bar gear %s; here %s; icons %d; last %s",
+    A.Char().gearAuto == true and "on" or "off", G.Settings().on ~= false and "on" or "off",
+    #keys > 0 and table.concat(keys, ",") or "none", #(B.Shown("gear") or {}),
+    last.what and string.format("%s, %d s ago", last.what, math.floor(A.Now() - last.at)) or "never")
+  local ctxKey = G.Context()
+  local parts = {}
+  for _, p in ipairs(G.Scan()) do
+    if #parts >= 6 then break end
+    local u
+    if C_Item and type(C_Item.IsUsableItem) == "function" then
+      local ok, v = pcall(C_Item.IsUsableItem, p.id)
+      if ok then u = plain(v) end
+    end
+    -- (back: the piece kept to go back on in its slot; a bag piece's, its first slot's that has one)
+    local back
+    if p.where == "worn" then back = G.Back(p.inv, p.id)
+    else for _, inv in ipairs(p.slots or {}) do back = back or G.Back(inv, nil) end end
+    parts[#parts + 1] = string.format("Piece %d %s: works here %s; wear %s (IsUsableItem %s); bound %s; shows here %s; back %s",
+      p.id, p.where == "worn" and ("worn " .. tostring(p.inv)) or "bag", yn(works(p.biomes, here)), yn(p.usable), tostring(u),
+      yn(not p.unbound), yn(G.ShowsIn(p.id, ctxKey)), back and tostring(back) or "none")
+  end
+  local n = 0
+  for _ in pairs(early) do n = n + 1 end
+  parts[#parts + 1] = "read early " .. n
+  return { one, table.concat(parts, " / ") }
+end
+
 function G:Init()
+  heldDB()
   A.Camp.Watch(learnFromAuras)
   for _, ev in ipairs({ "ZONE_CHANGED", "ZONE_CHANGED_INDOORS", "ZONE_CHANGED_NEW_AREA", "PLAYER_ENTERING_WORLD" }) do
     A.On(ev, function()
@@ -748,4 +1092,14 @@ function G:Init()
   end
   A.On("PLAYER_LEVEL_UP", function() G.Forget(); B.Dirty("gear") end)
   A.On("PLAYER_REGEN_ENABLED", function() A.After(1.5, auto, "gear: swap for me") end)
+  -- (off a flight path: a look at once, the swaps the flight waited out done while you stand still)
+  A.On("PLAYER_CONTROL_GAINED", function() B.Dirty("gear") end, "gear: control back")
+  -- (an item's data in: one read before it had them is read again)
+  A.On("GET_ITEM_INFO_RECEIVED", function(_, id)
+    id = plain(id)
+    if type(id) ~= "number" or not early[id] then return end
+    early[id] = nil
+    if known[id] == false then known[id] = nil end
+    B.Dirty("gear")
+  end, "gear: an item's data")
 end

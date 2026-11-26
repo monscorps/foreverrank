@@ -83,11 +83,16 @@ end
 local ctx = {}
 B.ctx = ctx
 local inCinematic = false
-local function away()
-  return A.Yes(UnitIsDeadOrGhost, "player") or A.Yes(UnitOnTaxi, "player") or A.Yes(UnitInVehicle, "player")
-    or A.Yes(UnitHasVehicleUI, "player") or inCinematic
+-- (why the bar is away: dead, taxi, vehicle, cinematic; nil while it is not)
+local function awayWhy()
+  if A.Yes(UnitIsDeadOrGhost, "player") then return "dead" end
+  if A.Yes(UnitOnTaxi, "player") then return "taxi" end
+  if A.Yes(UnitInVehicle, "player") or A.Yes(UnitHasVehicleUI, "player") then return "vehicle" end
+  if inCinematic then return "cinematic" end
+  return nil
 end
-B.Away = away -- (Swap for me does nothing while the bar is away: Gear.lua)
+local function away() return awayWhy() ~= nil end
+B.Away, B.AwayWhy = away, awayWhy -- (Swap for me does nothing while the bar is away, and says why in /cauras diag: Gear.lua)
 local function instanceKind()
   if type(IsInInstance) ~= "function" then return nil end
   local ok, inside, kind = pcall(IsInInstance)
@@ -668,6 +673,8 @@ end
 -- the refresh: the dirty groups' providers read, the bar laid out (out of a fight only)
 ----------------------------------------------------------------------------
 local shown = { camp = {}, mine = {}, pull = {}, group = {}, gear = {} }
+-- (each part's records as they would show, its icons' cap aside: Swap for me walks past the icons)
+local offered = { camp = {}, mine = {}, pull = {}, group = {}, gear = {} }
 B.shown = shown
 local set
 local after = { waiting = false, gen = 0 }
@@ -726,6 +733,7 @@ local function readAll()
 end
 local function collect()
   for _, l in pairs(shown) do for i = #l, 1, -1 do l[i] = nil end end
+  for _, l in pairs(offered) do for i = #l, 1, -1 do l[i] = nil end end
   local inst, mode = ctx.inst, set.instance
   if inst and mode == "none" then return end
   -- (Before the pull's icons put off with Not now: it runs its course, quiet, and yours and the camp's Eat stay aside
@@ -739,8 +747,9 @@ local function collect()
           local part = rec.part or "mine"
           -- (in a dungeon or raid, "buffs": no camp)
           if not (inst and mode ~= "all" and part == "camp") then
-            local l = shown[part]
+            local l, o = shown[part], offered[part]
             if l and #l < MAX[part] then l[#l + 1] = rec end
+            if o then o[#o + 1] = rec end
           end
         elseif rec.part == "pull" then pullQuiet = true end
       end
@@ -909,6 +918,7 @@ function B.Refresh()
   flushNow()
 end
 function B.Shown(part) return shown[part] end
+function B.Offered(part) return offered[part] end
 
 -- a fight: the state driver hides yours, the group's stays; after it, 1 s, then a fresh look
 local function fightOver()

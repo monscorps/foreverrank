@@ -2,11 +2,15 @@
 -- Buffs on the bar:
 --   self       yours alone (an armor, an aspect, an aura, a shield, Inner Fire), any of its kind counting as on
 --   habit      the long buffs you recast on yourself, by the spell's name (any rank; learned: two recasts within 2
---              minutes of it running out; forgotten once asked for twice ten minutes and not cast), 8 at most; never
---              Righteous Fury
+--              minutes of it running out, your class's tank buff (Thorns, Earth Shield) at its first cast on yourself;
+--              forgotten once asked for twice ten minutes and not cast), 8 at most; never Righteous Fury, nor a tank
+--              buff asked elsewhere (the share-out gives it you and its duty, or a buff from others while its giver can,
+--              asks it; Earth Shield, on one target alone, your duty puts on another)
 --   weapon     your weapon's poison, oil, stone or imbue: a bare main hand, the oil or stone the Consumables tab asks
 --              for here (Consume.lua), else by habit per weapon item (QuestBank's, ported)
---   from       a buff a member gives that you lack or carry at a lower rank: greyed, the giver's name, no click
+--   from       a buff a member gives that you lack or carry at a lower rank: greyed, the giver's name, no click; a
+--              tank buff you keep up yourself, while yours asks it (missing, or its Upgrade), only from the share-out's
+--              giver, never a member without Cute Auras
 --   duty       the group's part: one icon a buff you owe (Assign.lua), its count the members missing it or with it about
 --              to end, its word the next one's name (the shortest time left when it is only ending); a click buffs them
 --              (the group version for three or more of a subgroup or class it gives full power, with that rank's
@@ -144,6 +148,67 @@ local function classIdSet()
   for _, e in pairs(D.BLESS) do for _, id in ipairs(e.ranks) do classIds[id] = true end; for _, id in ipairs(e.group or {}) do classIds[id] = true end end
   return classIds
 end
+-- your class's buffs the share-out gives tanks alone (Thorns, Earth Shield): [rank id] = its key. One you cast on
+-- yourself is yours to keep up whatever your role (a druid on Auto reads as a healer), learned at its first cast
+local keepIds, keepClass
+local function keepIdSet()
+  local class = myClass()
+  if keepIds and keepClass == class then return keepIds end
+  keepIds, keepClass = {}, class
+  for _, e in ipairs(D.BUFFS[class or ""] or {}) do
+    if e.other and e.want == "tank" then for _, id in ipairs(e.ranks or {}) do keepIds[id] = e.key end end
+  end
+  return keepIds
+end
+Bf.KeepIds = keepIdSet
+-- a member who can give you a buff now: not you, online, alive, in sight. The second answer true for one who could but
+-- for sight (coming back into sight fires no event: the 5 s look goes on while they are away)
+local function canGive(m)
+  if m == nil or m.me or not A.Yes(UnitIsConnected, m.unit) or A.Yes(UnitIsDeadOrGhost, m.unit) then return false, false end
+  if type(UnitIsVisible) ~= "function" or A.Yes(UnitIsVisible, m.unit) then return true, false end
+  return false, true
+end
+-- (a duty's target your one-target buff still goes to: online, alive, and wearing none from another. One out of sight
+-- still counts: their auras can't be read, and yours may be on them)
+local function takesIt(d, m)
+  if m.me then return true end
+  if not A.Yes(UnitIsConnected, m.unit) or A.Yes(UnitIsDeadOrGhost, m.unit) then return false end
+  if type(UnitIsVisible) == "function" and not A.Yes(UnitIsVisible, m.unit) then return true end
+  local names, ids, hidden = Bf.Auras(m.unit)
+  if hidden then return true end
+  local on = S.On(d.entry, names, ids)
+  return on == nil or on.mine == true
+end
+-- (a rank of one asked elsewhere, never a second icon in yours: the share-out gives it you, a tank, and its duty asks it
+-- ("You"), or a buff from others does while it can (on, not on Never, its giver online, alive, in sight); or it goes on
+-- one target alone (Earth Shield) and your duty puts it on another who can take it now)
+local function givenKey(key)
+  local me = A.Roster.Me()
+  if not me then return false end
+  local As = A.Assign
+  local e = As.OTHER[key]
+  if e and e.single then
+    for _, d in ipairs(As.duties) do
+      if d.key == key then for _, m in ipairs(d.targets) do if takesIt(d, m) then return true end end end
+    end
+  end
+  local g = As.GiverOf(key, me.guid)
+  if g == nil then return false end
+  if g == me.guid then return true end
+  if A.Settings().others == false or B.Never("from:" .. key) then return false end
+  return (canGive(A.Roster.ByGUID(g)))
+end
+-- (what the habits' last read went by, [key] = given. Its giver dead, out of sight or back is seen by the group's and
+-- the buffs from others' looks alone, which never read your auras: they read yours again when it moved)
+local givenWas = {}
+local function givenMoved()
+  for key, was in pairs(givenWas) do
+    if givenKey(key) ~= was then
+      A.After(0, function() B.Dirty("mine") end, "buffs: a tank buff's giver")
+      return
+    end
+  end
+end
 -- { [spell name] = { id = the rank last seen on you, hits, miss, at = time() of the last hit } }
 local movedTo = {}
 local function habits()
@@ -180,13 +245,13 @@ local function readLong()
   for k in pairs(myLong) do myLong[k] = nil end
   local get = C_UnitAuras and C_UnitAuras.GetAuraDataByIndex
   if not get then return myLong end
-  local ids = classIdSet()
+  local ids, keep = classIdSet(), keepIdSet()
   for i = 1, 60 do
     local ok, a = pcall(get, "player", i, "HELPFUL")
     if not ok or type(a) ~= "table" then break end
     local id, src, dur = plain(a.spellId), plain(a.sourceUnit), plain(a.duration)
     if type(id) == "number" and src == "player" and type(dur) == "number" and dur >= HABIT_MIN and dur <= 7200
-      and not ids[id] and not NEVER_LEARN[id] and S.Knows(id) then
+      and (not ids[id] or keep[id]) and not NEVER_LEARN[id] and S.Knows(id) then
       local n = L.SpellName(id, nil)
       if n then myLong[n] = id end
     end
@@ -197,6 +262,7 @@ local function watchHabits()
   local mine = readLong()
   local t = A.Now()
   local h = habits()
+  local keep = keepIdSet()
   for n in pairs(onMine) do if not mine[n] then onMine[n] = nil; ranOut[n] = t end end
   for n, id in pairs(mine) do
     if not onMine[n] then
@@ -214,6 +280,11 @@ local function watchHabits()
         end
         if e then e.hits, e.miss, e.at = (e.hits or 0) + 1, 0, stamp() end
       end
+      -- (your class's tank buff, cast on yourself: kept up from its first cast)
+      if keep[id] then
+        if type(e) ~= "table" and roomFor(h, HABIT_MAX * 2) then e = { hits = 0, miss = 0 }; h[n] = e end
+        if type(e) == "table" and (e.hits or 0) < 2 then e.hits, e.miss, e.at = 2, 0, stamp() end
+      end
       if type(e) == "table" then e.id = id end
     elseif onMine[n] ~= id then
       -- (another rank cast over it while on, an Upgrade's click: the habit's rank is the one on you now)
@@ -225,9 +296,25 @@ local function watchHabits()
   for n, out in pairs(ranOut) do if t - out > HABIT_WINDOW then ranOut[n] = nil end end
 end
 A.Camp.Watch(function() watchHabits() end)
+-- (your class's tank buff kept up on yourself: its habit learned, not on Never. Yours asks it while it is missing (on:
+-- what is on you), and its Upgrade while your own rank on you is under one you know: a buff from others never names a
+-- member without Cute Auras for it as well then; the share-out's giver still does, givenKey. A stronger rank than all
+-- yours, one a member can give, is theirs to ask)
+local function keptUp(key, on, ids)
+  local keep = keepIdSet()
+  for name, e in pairs(habits()) do
+    if type(e) == "table" and type(e.id) == "number" and keep[e.id] == key and (e.hits or 0) >= 2 and not B.Never("buff:" .. name) then
+      if not on then return true end
+      local own = ids[e.id]
+      return own ~= nil and own.mine == true and not givenKey(key) and not B.Never("up:" .. name) and S.Lower(e.id, S.ByName(name))
+    end
+  end
+  return false
+end
 local askedNow = {}
 local habitP = B.Add({ key = "habit", part = "mine", order = 105, groups = { "mine" },
   read = function(add, ctx)
+    for k in pairs(givenWas) do givenWas[k] = nil end
     local names, ids, hidden = A.Camp.Mine()
     if hidden then return end
     for k in pairs(askedNow) do askedNow[k] = nil end
@@ -241,7 +328,10 @@ local habitP = B.Add({ key = "habit", part = "mine", order = 105, groups = { "mi
       -- of gear's aura of the same name, Water Breathing, is no rank of it)
       -- (its own Never, as yours: "Never: Upgrade Dampen Magic" keeps the Buff when it is gone)
       local own = type(id) == "number" and ids[id] or nil
-      local best = own and own.mine and (e.hits or 0) >= 2 and n < HABIT_MAX and not B.Never("buff:" .. name) and S.ByName(name) or nil
+      local gk = type(id) == "number" and keepIdSet()[id] or nil
+      local given = gk ~= nil and givenKey(gk)
+      if gk then givenWas[gk] = given end
+      local best = not given and own and own.mine and (e.hits or 0) >= 2 and n < HABIT_MAX and not B.Never("buff:" .. name) and S.ByName(name) or nil
       if best and S.Lower(id, best) then
         n = n + 1
         local rec = add()
@@ -251,7 +341,7 @@ local habitP = B.Add({ key = "habit", part = "mine", order = 105, groups = { "mi
         rec.never, rec.neverName = "up:" .. name, "Upgrade " .. name
         rec.name, rec.word, rec.status = name, "Buff", "warn"
         rec.why, rec.clickWord = "On you at a lower rank than you know.", "cast it"
-      elseif type(id) == "number" and (e.hits or 0) >= 2 and not on and S.Knows(id) and n < HABIT_MAX then
+      elseif not given and type(id) == "number" and (e.hits or 0) >= 2 and not on and S.Knows(id) and n < HABIT_MAX then
         -- (asked for ten minutes out of town and not cast: a miss; two, forgotten. In town the clock waits)
         local at = habitAsked[name]
         if ctx.town then at = nil
@@ -275,6 +365,7 @@ local habitP = B.Add({ key = "habit", part = "mine", order = 105, groups = { "mi
     end
     for k in pairs(habitAsked) do if not askedNow[k] then habitAsked[k] = nil end end
   end,
+  off = function() for k in pairs(givenWas) do givenWas[k] = nil end end,
 })
 
 ----------------------------------------------------------------------------
@@ -426,10 +517,14 @@ end
 
 ----------------------------------------------------------------------------
 -- buffs others give you (the owner, 2026-11-23: "notified when u are missing buff from others"): one a member of your
--- group gives that is not on you, or is on you at less power than they give at your level, for 30 s out of a fight (at
--- once at a ready check), while that member is online, alive and in sight. In yours, after your own buffs and the
--- consumables (the bar's six cut these first: they have no click), 3 at most: its icon greyed, the giver's name under it
--- in their class colour, no click (it is theirs to cast).
+-- group gives that is not on you, or is on you at less power than they give at your level, while that member is online,
+-- alive and in sight: at once when you lack it as you first see them in your group (you join, they join, or they first
+-- come into sight; 10 s for the hellos that name the share-out's giver), else (one that ends later) after 30 s out of a
+-- fight (a fight pauses the wait; a ready check ends it, until the pull). In yours, after your own buffs and the
+-- consumables (the bar's six cut these first: they have no click), 3 at most: missing before a lower rank, each giver
+-- once before a second of theirs (a priest's Divine Spirit never cuts the paladin's blessing), one shown kept before a
+-- new one (a giver coming into sight pushes none out); its icon greyed, the giver's name under it in their class
+-- colour, no click (it is theirs to cast).
 --   who gives it  the buffer the share-out gives you to (Assign.lua: every client's same answer, no message). A buff
 --                 no buffer running Cute Auras gives: a member of its class not running it, online, alive and in sight,
 --                 whose level has learned a rank you lack, the one whose rank is the strongest, the first by GUID of
@@ -441,11 +536,17 @@ end
 --   who wants it  the share-out's own rules: As.Wants (a mana bar for Arcane Intellect and Divine Spirit, a tank for
 --                 Thorns) and the blessings' wishes (never Wisdom without a mana bar)
 ----------------------------------------------------------------------------
-local FROM_WAIT, FROM_MAX, FROM_LOOK = 30, 3, 5
-local fromSince = {}       -- [key] = since when it is missing with someone to give it (out of a fight, not away)
+local FROM_WAIT, FROM_MAX, FROM_LOOK, FROM_NEW = 30, 3, 5, 10
+local fromSince = {}       -- [key] = since when it is missing with someone to give it (not away; a fight's length added
+                           -- back after it)
 local fromSeen = {}        -- [key] = true: missing at this read (the other waits are let go)
-local fromAsked = {}       -- [key] = true: its wait ended by a ready check
+local fromAsked = {}       -- [key] = true: its wait ended by a ready check (until the pull)
 local fromReady = false    -- a ready check since the last read: every wait ends there
+local fromMet = {}         -- [GUID] = when a member was first in sight in your group (a fight's length added back)
+local fromOnAt = {}        -- [key] = when a read last found it on you (a fight's length added back)
+local fromNew = {}         -- [key] = true: lacked since its giver was first in sight, FROM_NEW on at most: no wait
+local fromShown = {}       -- [key] = true: shown at the last read (kept before a new one)
+local fromPer = {}         -- [GUID] = true: a giver already on the list at this read
 local fromList, fromPool = {}, {}
 local otherKeys
 -- the rank a giver casts on you: the highest of theirs your level takes (Classic's rule: no more than ten levels under
@@ -458,13 +559,6 @@ local function rankFor(entry, upto, giverLevel, myLevel)
   end
   return nil
 end
--- a member who can give you a buff now: not you, online, alive, in sight. The second answer true for one who could but
--- for sight (coming back into sight fires no event: the 5 s look goes on while they are away)
-local function canGive(m)
-  if m == nil or m.me or not A.Yes(UnitIsConnected, m.unit) or A.Yes(UnitIsDeadOrGhost, m.unit) then return false, false end
-  if type(UnitIsVisible) ~= "function" or A.Yes(UnitIsVisible, m.unit) then return true, false end
-  return false, true
-end
 -- (the next look: at the 30 s mark of the soonest wait, and every 5 s while one waits or shows, or its giver is out of
 -- sight, for a giver walking out of sight or back into it; only this provider is read again)
 local fromWakeAt
@@ -473,34 +567,59 @@ local function fromWake(at, t)
   fromWakeAt = at
   A.After(at - t + 0.1, function() if fromWakeAt == at then fromWakeAt = nil end; B.Dirty("from") end, "buffs: from others")
 end
+-- (away, off: the waits, the at once and the shown let go; who you have met stays met)
 local function fromWipe()
   for k in pairs(fromSince) do fromSince[k] = nil end
   for k in pairs(fromAsked) do fromAsked[k] = nil end
+  for k in pairs(fromNew) do fromNew[k] = nil end
+  for k in pairs(fromShown) do fromShown[k] = nil end
 end
--- its tooltip's line: "Missing. Bprie gives it (shared out by Cute Auras)." (no time: the wait starts again after each
--- fight and while the giver is away, so it is never how long the buff has been gone); a blessing a PallyPower paladin
--- gives you as set there: "(set in PallyPower)"
+-- the list's order: missing before a lower rank, then each giver once before a second of theirs, then the order looked
+-- at; to pick the three, one shown at the last read first
+local function fromByLow(a, b)
+  if (a.low == true) ~= (b.low == true) then return not a.low end
+  return a.i < b.i
+end
+local function fromByOrder(a, b)
+  if (a.low == true) ~= (b.low == true) then return not a.low end
+  if a.dup ~= b.dup then return not a.dup end
+  return a.i < b.i
+end
+local function fromByKept(a, b)
+  if a.was ~= b.was then return a.was end
+  return fromByOrder(a, b)
+end
+-- its tooltip's line, short: "Missing. Ask Bprie." (a giver not running Cute Auras), "Missing. Bprie gives it." (the
+-- share-out's); a lower rank: "Rank 4 on you. Ask Bprie for rank 5." / "Rank 4 on you. Bprie gives rank 5."; no
+-- blessing at all: "No blessing on you. Ask Bpal."; a blessing a PallyPower paladin gives you as set there: "(set in
+-- PallyPower)". No time: the wait is never how long the buff has been gone
 local function fromText(rec)
   local who, e = rec.giverName or "?", rec.entry
-  local how = rec.pp and " (set in PallyPower)." or " (shared out by Cute Auras)."
+  local stop = rec.pp and " (set in PallyPower)." or "."
   if rec.low then
     local r, isGroup = S.RankOf(e, rec.onId)
     local theirs = isGroup and (L.SpellName(rec.onId, e.groupName) .. " rank " .. r) or ("Rank " .. tostring(r))
-    return theirs .. " on you; " .. who .. (rec.shared and " gives rank " or " can give rank ") .. tostring(S.RankOf(e, rec.best))
-      .. (rec.shared and how or ".")
+    local best = tostring(S.RankOf(e, rec.best))
+    if rec.shared then return theirs .. " on you. " .. who .. " gives rank " .. best .. stop end
+    return theirs .. " on you. Ask " .. who .. " for rank " .. best .. "."
   end
-  local miss = rec.any and "No blessing on you." or "Missing."
-  if rec.any then return miss .. " " .. who .. " can give one." end
-  return miss .. " " .. who .. (rec.shared and (" gives it" .. how) or " can give it.")
+  if rec.any then return "No blessing on you. Ask " .. who .. "." end
+  if rec.shared then return "Missing. " .. who .. " gives it" .. stop end
+  return "Missing. Ask " .. who .. "."
 end
 Bf.FromText = fromText
 -- (quiet: one whose wait ends after Not now on yours stays quiet with it, never bringing back what you put off)
 B.Add({ key = "from", part = "mine", order = 125, groups = { "mine", "group", "from" }, quiet = true,
   read = function(add, ctx)
+    givenMoved()
     local As = A.Assign
     local me = A.Roster.Me()
     local ready = fromReady
     fromReady = false
+    if not ctx.group then
+      for k in pairs(fromMet) do fromMet[k] = nil end
+      for k in pairs(fromOnAt) do fromOnAt[k] = nil end
+    end
     if A.Settings().others == false or not ctx.group or not me or B.Away() then fromWipe() return end
     -- (yours as kept until your own UNIT_AURA: a group refresh, a member's aura or the 3 s look, reads none again)
     local names, ids, hidden = auras("player")
@@ -509,19 +628,22 @@ B.Add({ key = "from", part = "mine", order = 125, groups = { "mine", "group", "f
     for k in pairs(fromSeen) do fromSeen[k] = nil end
     for i = #fromList, 1, -1 do fromList[i] = nil end
     local nextAt, sight = nil, false
-    -- (missing or at less power than best, the rank the giver casts on you: on the list once its wait is over; its giver
-    -- out of sight (unseen): no wait, the 5 s look kept going)
+    -- (missing or at less power than best, the rank the giver casts on you: on the list once its wait is over, at once
+    -- as you first see its giver; its giver out of sight (unseen): no wait, the 5 s look kept going)
     local function consider(key, entry, m, best, shared, any, unseen, pp)
       if B.Never("from:" .. key) then return end
       local on = not any and S.On(entry, names, ids) or nil
       local low = on ~= nil and S.Low(entry, on.id, me.level, best)
-      if on and not low then return end
+      if on and not low then fromOnAt[key] = ctx.t return end
       if unseen then sight = true return end
       fromSeen[key] = true
       local since = fromSince[key] or ctx.t
       fromSince[key] = since
       if ready then fromAsked[key] = true end
-      if not fromAsked[key] and ctx.t - since < FROM_WAIT then
+      -- (lacked since you first saw its giver in the group, a moment ago: no wait)
+      local met = fromMet[m.guid] or ctx.t
+      if ctx.t - met < FROM_NEW and (fromOnAt[key] or -1) < met then fromNew[key] = true end
+      if not fromAsked[key] and not fromNew[key] and ctx.t - since < FROM_WAIT then
         if not nextAt or since + FROM_WAIT < nextAt then nextAt = since + FROM_WAIT end
         return
       end
@@ -548,21 +670,25 @@ B.Add({ key = "from", part = "mine", order = 125, groups = { "mine", "group", "f
           local best = k and (k[key] or 0) > 0 and rankFor(e, k[key], nil, me.level) or nil
           if best then consider(key, e, m, best, true, nil, unseen) end
         elseif not e.opt then
-          -- (the one whose rank is the strongest, then the first by GUID: a level 30 priest is never named over a 60)
           local on = S.On(e, names, ids)
-          local pick, pickBest, pickAt, away, awayBest
-          for _, m in ipairs(A.Roster.members) do
-            if m.class == e.class and not A.Comm.Running(m.guid) then
-              local best, at = rankFor(e, nil, m.level, me.level)
-              if best and (not on or S.Low(e, on.id, me.level, best)) then
-                local can, unseen = canGive(m)
-                if can and (not pick or at > pickAt or (at == pickAt and m.guid < pick.guid)) then pick, pickBest, pickAt = m, best, at
-                elseif unseen then away, awayBest = m, best end
+          -- (none while yours asks it, keptUp; else the one whose rank is the strongest, then the first by GUID: a
+          -- level 30 priest is never named over a 60)
+          if not keptUp(key, on, ids) then
+            local pick, pickBest, pickAt, away, awayBest
+            for _, m in ipairs(A.Roster.members) do
+              if m.class == e.class and not A.Comm.Running(m.guid) then
+                local best, at = rankFor(e, nil, m.level, me.level)
+                if best and (not on or S.Low(e, on.id, me.level, best)) then
+                  local can, unseen = canGive(m)
+                  if can and (not pick or at > pickAt or (at == pickAt and m.guid < pick.guid)) then pick, pickBest, pickAt = m, best, at
+                  elseif unseen then away, awayBest = m, best end
+                end
               end
             end
+            if pick then consider(key, e, pick, pickBest, false)
+            elseif away then consider(key, e, away, awayBest, false, nil, true)
+            elseif on then fromOnAt[key] = ctx.t end
           end
-          if pick then consider(key, e, pick, pickBest, false)
-          elseif away then consider(key, e, away, awayBest, false, nil, true) end
         end
       end
     end
@@ -588,6 +714,7 @@ B.Add({ key = "from", part = "mine", order = 125, groups = { "mine", "group", "f
         if S.On(e, names, ids) then any = true end
         if e.levels[1] > 0 and (not lowest or e.levels[1] < lowest) then lowest = e.levels[1] end
       end
+      if any then fromOnAt.bless = ctx.t end
       if not any and lowest then
         local pick, away
         for _, m in ipairs(A.Roster.members) do
@@ -609,13 +736,26 @@ B.Add({ key = "from", part = "mine", order = 125, groups = { "mine", "group", "f
       end
     end
     for k in pairs(fromSince) do if not fromSeen[k] then fromSince[k], fromAsked[k] = nil, nil end end
-    -- (missing before a lower rank, then the order looked at)
-    table.sort(fromList, function(a, b)
-      if (a.low == true) ~= (b.low == true) then return not a.low end
-      return a.i < b.i
-    end)
-    for i = 1, math.min(#fromList, FROM_MAX) do
+    for k in pairs(fromNew) do if not fromSeen[k] then fromNew[k] = nil end end
+    -- (each member first in sight in your group noted; one who left let go: new again if they come back)
+    for g in pairs(fromMet) do if not A.Roster.ByGUID(g) then fromMet[g] = nil end end
+    for _, m in ipairs(A.Roster.members) do
+      if not m.me and not fromMet[m.guid] and canGive(m) then fromMet[m.guid] = ctx.t end
+    end
+    -- (each giver's first in the order without a second of theirs; three picked, the shown ones first, then in order)
+    table.sort(fromList, fromByLow)
+    for k in pairs(fromPer) do fromPer[k] = nil end
+    for _, x in ipairs(fromList) do
+      x.dup, x.was = fromPer[x.m.guid] == true, fromShown[x.key] == true
+      fromPer[x.m.guid] = true
+    end
+    table.sort(fromList, fromByKept)
+    for i = #fromList, FROM_MAX + 1, -1 do fromList[i] = nil end
+    table.sort(fromList, fromByOrder)
+    for k in pairs(fromShown) do fromShown[k] = nil end
+    for i = 1, #fromList do
       local x = fromList[i]
+      fromShown[x.key] = true
       local rec = add()
       rec.key = "from:" .. x.key
       rec.tex, rec.lit = L.SpellIcon(x.entry.ranks[1], x.entry.icon), false
@@ -1360,8 +1500,22 @@ function Bf:Init()
   A.OnUnit("UNIT_SPELLCAST_SUCCEEDED", { "player" }, onCast)
   A.OnUnit("UNIT_SPELLCAST_SUCCEEDED", { "player" }, onBlind, "buffs: a cast in a fight")
   A.On("UNIT_HEALTH", onDeath, "buffs: a death in a fight")
-  -- (a fight starts the buffs from others' waits again: 30 s out of it; a ready check ends them)
-  A.On("PLAYER_REGEN_DISABLED", function() fromWipe(); fromReady = false end)
+  -- (a fight pauses the buffs from others' waits: its length added back after it, so 30 s out of a fight in all, and
+  -- one shown before a pull is shown after it; a ready check's at once ends at the pull)
+  local fightAt
+  A.On("PLAYER_REGEN_DISABLED", function()
+    fightAt = A.Now()
+    for k in pairs(fromAsked) do fromAsked[k] = nil end
+    fromReady = false
+  end)
+  A.On("PLAYER_REGEN_ENABLED", function()
+    local d = fightAt and A.Now() - fightAt or 0
+    fightAt = nil
+    if d <= 0 then return end
+    for k, v in pairs(fromSince) do fromSince[k] = v + d end
+    for g, v in pairs(fromMet) do fromMet[g] = v + d end
+    for k, v in pairs(fromOnAt) do fromOnAt[k] = v + d end
+  end)
   A.On("READY_CHECK", function() fromReady = true; B.Dirty("from") end)
   A.OnUnit("UNIT_INVENTORY_CHANGED", { "player" }, function() watchWeapons(); B.Dirty("mine") end)
   A.Camp.Watch(function() watchWeapons() end)

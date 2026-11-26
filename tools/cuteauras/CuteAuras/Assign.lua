@@ -137,9 +137,10 @@ local function compute()
       local gives = {}
       giver[key] = gives
       if e.single then
-        -- (one target a buffer: the tanks in GUID order, the k-th to the k-th buffer)
+        -- (one target a buffer: the tanks online in GUID order, the k-th to the k-th buffer; one gone offline never
+        -- keeps it from a tank who is here)
         local tanks = {}
-        for _, m in ipairs(members) do if wants(e, m) then tanks[#tanks + 1] = m end end
+        for _, m in ipairs(members) do if wants(e, m) and m.online ~= false then tanks[#tanks + 1] = m end end
         table.sort(tanks, byGUID)
         for i, m in ipairs(tanks) do
           local b = buffers[i]

@@ -794,12 +794,16 @@ local function gearPage(p)
   -- (a stripe in the first biome's colour under where you stand)
   p.stripe = p:CreateTexture(nil, "ARTWORK"); p.stripe:SetPoint("TOPLEFT", p.here, "BOTTOMLEFT", 0, -3); p.stripe:SetSize(600, 2); p.stripe:Hide()
   check(p, 0, -22, "Biome gear on the bar", function() return G.Settings().on ~= false end, function(v) G.Settings().on = v; A.Bar.Dirty("gear") end)
-  check(p, 300, -22, "Swap for me (out of a fight)", function() return A.Char().gearAuto == true end, function(v) A.Char().gearAuto = v or nil; A.Bar.Dirty("gear") end)
+  local swap = check(p, 300, -22, "Swap for me (out of a fight)", function() return A.Char().gearAuto == true end, function(v) A.Char().gearAuto = v or nil; A.Bar.Dirty("gear") end,
+    "Puts these on for you, out of a fight. Waits on a flight path.")
+  -- (its note on one line: the room to the page's right edge)
+  swap:SetWidth(302); swap.note:SetWidth(280)
   -- the places, as the piece rows' and the defaults' columns (x 356 on, 50 apart): the consumables' words
   local CTX = A.Consume.PLACES
   -- the defaults, right above the rows' own toggles: they are that column's head too
   p.defaultsRow = CreateFrame("Frame", nil, p)
-  p.defaultsRow:SetSize(600, 18); p.defaultsRow:SetPoint("TOPLEFT", p, "TOPLEFT", 0, -50)
+  -- (under the Swap for me note)
+  p.defaultsRow:SetSize(600, 18); p.defaultsRow:SetPoint("TOPLEFT", p, "TOPLEFT", 0, -54)
   p.defaults = L.Label(p.defaultsRow, 11, C.DIM, "RIGHT"); p.defaults:SetPoint("RIGHT", p.defaultsRow, "LEFT", 346, 0); p.defaults:SetWidth(340)
   p.defaults:SetText("By default:")
   p.defaultChips = {}
@@ -899,7 +903,10 @@ local function gearPage(p)
       r:ClearAllPoints(); r:SetPoint("TOPLEFT", self, "TOPLEFT", 0, -80 - (i - 1) * 34)
       L.Art(r.icon.icon, L.ItemIcon(piece.id, 134400))
       r.name:SetText(L.ItemName(piece.id, "Item " .. piece.id))
-      r.sub:SetText((piece.where == "worn" and "Worn" or "In your bags") .. ", " .. G.ColoredList(piece.biomes))
+      -- (a worn piece that would go back here with no piece known to go back to: say so; your own piece on once is kept)
+      local noBack = piece.where == "worn" and not G.Keeps(piece, here) and not G.Back(piece.inv, piece.id)
+      r.sub:SetText(noBack and "Worn. Put your own piece on once."
+        or ((piece.where == "worn" and "Worn" or "In your bags") .. ", " .. G.ColoredList(piece.biomes)))
       -- (the piece's first biome as a bar at its left)
       if not r.side then r.side = r:CreateTexture(nil, "ARTWORK"); r.side:SetPoint("TOPLEFT", r, "TOPLEFT", -6, 0); r.side:SetSize(2, 28) end
       local pc = G.COLOR[piece.biomes[1] or ""] or C.DIM
@@ -1099,6 +1106,8 @@ function A.Diag()
   local hw = {}
   for k in pairs(here) do hw[#hw + 1] = k end
   A.Say("Biome here: " .. (#hw > 0 and table.concat(hw, ", ") or "none") .. "; biome pieces " .. #A.Gear.Scan() .. "; context " .. A.Gear.Context())
+  -- (Swap for me: on or off, what it last did and why; each biome piece's gates)
+  for _, l in ipairs(A.Gear.DiagLines()) do A.Say(l) end
   local kinds, times = A.ErrorCount()
   A.Say(string.format("Comm sent %d, heard %d; bar refreshes %d; errors %d (%d times)", A.Comm.sent, A.Comm.heard, A.Bar.refreshes, kinds, times))
   -- (after the last fight: the refreshes the client refused while it still restricted, and when one went through)

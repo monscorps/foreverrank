@@ -4,7 +4,7 @@
 -- This file: the namespace, the saved settings (CuteAurasDB), events, the guards for the client's secret values, the
 -- work kept for after a fight, and the slash commands. Each other file adds one part (see the toc's order).
 local ADDON, A = ...
-A.version = "0.2.3"
+A.version = "0.2.4"
 A.NAME = "Cute Auras"
 A.ADDON = ADDON
 CuteAuras = A -- (for /dump and for QuestBank's and Cute's step-aside, which ask C_AddOns first)
@@ -320,7 +320,7 @@ function A.Say(msg)
 end
 
 -- /cauras (and /cuteauras): the window; move: the pieces' handles; test: sample alerts; grid: the blessings;
--- consumables: what is asked where;
+-- consumables: what is asked where; gear: the Biome gear tab;
 -- minimap: the minimap button shown or hidden; diag: what the client answers; errors: the last errors (errors clear:
 -- forget them)
 SLASH_CUTEAURAS1, SLASH_CUTEAURAS2 = "/cauras", "/cuteauras"
@@ -330,6 +330,7 @@ SlashCmdList.CUTEAURAS = A.Safe(function(msg)
   elseif msg == "test" then if A.Alerts then A.Alerts.Test() end
   elseif msg == "grid" or msg == "blessings" then if A.Window then A.Window.Open("blessings") end
   elseif msg == "consumables" or msg == "consume" then if A.Window then A.Window.Open("consume") end
+  elseif msg == "gear" then if A.Window then A.Window.Open("gear") end
   elseif msg == "diag" then if A.Diag then A.Diag() end
   elseif msg == "errors" then
     if #A.errors == 0 then A.Say("No errors.") end

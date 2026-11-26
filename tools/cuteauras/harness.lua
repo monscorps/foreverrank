@@ -577,7 +577,10 @@ local function newClient(o)
     IsItemDataCachedByID = function(id) return not item(id).uncached end,
     RequestLoadItemDataByID = function(id) c.loadAsked = c.loadAsked or {}; c.loadAsked[id] = (c.loadAsked[id] or 0) + 1 end,
     GetItemIconByID = function(id) return 200000 + id % 1000 end,
-    IsUsableItem = function(id) return item(id).usable ~= false end,
+    -- (the client's "can you use it": true only for an item with a Use, and false while its reagent or fire is
+    -- missing (it.usable false); a piece of armor with no Use answers false. The camp's kits and blueprints and the
+    -- food here have a Use in the client, their spell not always written down: an item that is no gear counts as one)
+    IsUsableItem = function(id) local it = item(id); if it.usable == false then return false end return it.spell ~= nil or (it.equipLoc or "") == "" end,
     -- (an item's range to a unit: nil for a unit not there, as the client answers)
     IsItemInRange = function(id, u) local x = U(u); if not x then return nil end return not x.far end,
     -- (the server's answer a moment later: the swap made, PLAYER_EQUIPMENT_CHANGED for each slot it changed; or
@@ -585,7 +588,8 @@ local function newClient(o)
     -- hand without dual wield; a piece not yet bound asks the bind popup first and waits)
     EquipItemByName = function(id, slot)
       c.equips[#c.equips + 1] = { id, slot }
-      c.timers[#c.timers + 1] = { at = c.clock + 0.2, fn = function() c.serverEquip(id, slot) end }
+      -- (c.equipDelay: a server slower to answer than its usual 0.2 s)
+      c.timers[#c.timers + 1] = { at = c.clock + (c.equipDelay or 0.2), fn = function() c.serverEquip(id, slot) end }
     end,
     GetItemUniquenessByID = function(id) local it = item(id); return it.unique or (it.limitCat ~= nil), it.limitCat and "Limit" or nil, it.limitMax, it.limitCat end,
     IsBound = function(loc) for _, b in ipairs(c.bags) do if b.bag == loc.bag and b.slot == loc.slot then return not b.boe end end return true end,
@@ -630,11 +634,14 @@ local function newClient(o)
   -- (a weapon's oil, stone or poison: c.enchant[slot] true while one is on)
   env.GetWeaponEnchantInfo = function() local e = c.enchant or {}; return e[16] == true, 0, 0, 0, e[17] == true, 0, 0, 0 end
   env.GetInventoryItemCooldown = function(_, slot) local e = c.equipCD and c.equipCD[slot]; if e then return e[1], e[2], 1 end return 0, 0, 1 end
+  -- (an item the client has no data for yet, it.uncached: its tooltip the one red line the game shows then,
+  -- RETRIEVING_ITEM_INFO, ContainerFrame.lua)
+  local function retrieving(id) if item(id).uncached then return { lines = { { leftText = "Retrieving item information", leftColor = { r = 1, g = 0.125, b = 0.125 } } } } end end
   env.C_TooltipInfo = {
     -- (an item's tooltip as the client gives it once loaded: its name and at least one more line)
-    GetBagItem = function(bag, slot) for _, b in ipairs(c.bags) do if b.bag == bag and b.slot == slot then return { lines = c.tooltips[b.id] or { { leftText = item(b.id).name or "x" }, { leftText = "Use: something." } } } end end end,
-    GetItemByID = function(id) return { lines = c.tooltips[id] or { { leftText = item(id).name or "x" }, { leftText = "Use: something." } } } end,
-    GetInventoryItem = function(_, slot) local id = c.equipped[slot]; return { lines = id and c.tooltips[id] or { { leftText = "x" } } } end,
+    GetBagItem = function(bag, slot) for _, b in ipairs(c.bags) do if b.bag == bag and b.slot == slot then return retrieving(b.id) or { lines = c.tooltips[b.id] or { { leftText = item(b.id).name or "x" }, { leftText = "Use: something." } } } end end end,
+    GetItemByID = function(id) return retrieving(id) or { lines = c.tooltips[id] or { { leftText = item(id).name or "x" }, { leftText = "Use: something." } } } end,
+    GetInventoryItem = function(_, slot) local id = c.equipped[slot]; return (id and retrieving(id)) or { lines = id and c.tooltips[id] or { { leftText = "x" } } } end,
   }
   env.GetProfessions = function() local p = c.profs; return p[1] and 1 or nil, p[2] and 2 or nil, nil, p[3] and 3 or nil, p[4] and 4 or nil, nil end
   env.GetProfessionInfo = function(i) local p = c.profs[i]; if not p then return nil end return p[1], 0, p[2], 300 end
@@ -2781,12 +2788,13 @@ end)
 test("biome gear: a gated aura teaches a place only once the place has settled; old bare-name places let go; the tab forgets them", function()
   local me = member({ name = "Wanderer", class = "HUNTER", level = 30, auras = { { id = 1306905, exp = 0 } } })
   local db = { acct = { biomePlaces = { ["Loch Modan"] = { snowy = true } } } }
-  local c = client({ me = me, zone = "Dun Morogh", db = db })
-  c.subzone = "Kharanos"
+  -- (Rimehold, a zone the data doesn't name: a biome the data gives a place is never kept for it, 0.2.4)
+  local c = client({ me = me, zone = "Rimehold", db = db })
+  c.subzone = "Frostcairn"
   load(c)
   tick(c, 5)
   local places = db.acct.biomePlaces
-  assert(places["Dun Morogh|Kharanos"] and places["Dun Morogh|Kharanos"].snowy, "learned where it settled")
+  assert(places["Rimehold|Frostcairn"] and places["Rimehold|Frostcairn"].snowy, "learned where it settled")
   assert(places["Loch Modan"] == nil, "a place kept by its bare name before is let go")
   -- ride into Loch Modan: the zone text changes at once, Fang of the Forlorn's Snowy aura goes a moment later
   c.zone, c.subzone = "Loch Modan", "Thelsamar"
@@ -4200,10 +4208,9 @@ local function fromKeys(c)
 end
 local function tipOf(c, b) c.hover(b); return c.env.GameTooltip.lines end
 
-test("from others: a priest not running Cute Auras, Fortitude missing 30 s: greyed, the priest's name, no click; gone as it lands", function()
+test("from others: a priest not running Cute Auras, Fortitude missing at the join: at once, greyed, the priest's name, no click; gone as it lands", function()
   local c, M, P = fromParty()
-  tick(c, 29)
-  assert(fromKeys(c) == "", "not before 30 s: " .. fromKeys(c))
+  -- (0.2.4: what a member you meet can give you shows at once, not after 30 s)
   tick(c, 2)
   local rec = find(shown(c, "mine"), "from:fort")
   assert(rec and rec.word == "Bprie" and rec.class == "PRIEST" and rec.status == nil and rec.lit == false and rec.click == nil,
@@ -4218,7 +4225,7 @@ test("from others: a priest not running Cute Auras, Fortitude missing 30 s: grey
   c.click(b)
   assert(#c.casts == 0, "a click casts nothing")
   local lines = tipOf(c, b)
-  assert(lines[1] == "Power Word: Fortitude" and lines[2] == "Missing. Bprie can give it.", "the tooltip: " .. tostring(lines[2]))
+  assert(lines[1] == "Power Word: Fortitude" and lines[2] == "Missing. Ask Bprie.", "the tooltip: " .. tostring(lines[2]))
   for _, l in ipairs(lines) do assert(not l:find("^Click"), "no click line: " .. l) end
   -- (after your own buffs: an Upgrade or a Buff of yours stands before it; Ice Armor removed, not a hole the read stops at)
   table.remove(M.auras, 2)
@@ -4240,11 +4247,17 @@ end)
 
 test("from others: a ready check shows it at once; the giver offline, dead or out of sight: nothing, the wait again after", function()
   local c, M, P = fromParty()
-  tick(c, 5)
+  -- (Fortitude lands after the join and ends: its wait, which a ready check ends; one missing at the join shows at once)
+  tick(c, 2)
+  M.auras[#M.auras + 1] = { id = 10938, exp = c.clock + 3600, dur = 3600 }
+  fire(c, "UNIT_AURA", "player"); tick(c, 1)
+  table.remove(M.auras)
+  fire(c, "UNIT_AURA", "player"); tick(c, 2)
+  assert(fromKeys(c) == "", "ended: its wait: " .. fromKeys(c))
   fire(c, "READY_CHECK"); tick(c, 4)
   local rec = find(shown(c, "mine"), "from:fort")
   assert(rec and rec.word == "Bprie", "at a ready check, at once: " .. fromKeys(c))
-  assert(tipOf(c, icon(c, "own", "from:fort"))[2] == "Missing. Bprie can give it.", "its line")
+  assert(tipOf(c, icon(c, "own", "from:fort"))[2] == "Missing. Ask Bprie.", "its line")
   fire(c, "READY_CHECK_FINISHED"); tick(c, 12)
   tick(c, 30)
   assert(fromKeys(c) == "from:fort=Bprie", "missing 30 s: " .. fromKeys(c))
@@ -4271,24 +4284,29 @@ test("from others: a ready check shows it at once; the giver offline, dead or ou
   noErrors(c)
 end)
 
-test("from others: nothing in a fight; 30 s out of it again after; nothing dead, on a taxi, or with the setting off", function()
+test("from others: nothing in a fight, its wait paused by one, a shown one kept; nothing dead, on a taxi, or with the setting off", function()
   local c, M, P = fromParty()
-  tick(c, 20)
+  tick(c, 2)
+  assert(fromKeys(c) == "from:fort=Bprie", "missing at the join: at once: " .. fromKeys(c))
+  -- (0.2.4: a fight pauses the wait, 30 s out of a fight in all; 0.2.3 started it again after each)
+  M.auras[#M.auras + 1] = { id = 10938, exp = c.clock + 3600, dur = 3600 }
+  fire(c, "UNIT_AURA", "player"); tick(c, 1)
+  table.remove(M.auras)
+  fire(c, "UNIT_AURA", "player"); tick(c, 20)
+  assert(fromKeys(c) == "", "it ended 20 s ago: its wait: " .. fromKeys(c))
   fight(c, true)
   tick(c, 40)
   assert(fromKeys(c) == "", "in a fight: nothing: " .. fromKeys(c))
   fight(c, false)
   tick(c, 3)
-  assert(fromKeys(c) == "", "out of it: its 30 s start again: " .. fromKeys(c))
-  tick(c, 30)
-  assert(fromKeys(c) == "from:fort=Bprie", "30 s out of the fight: " .. fromKeys(c))
-  -- shown, then a fight: your part hides with it, and no read changes it
+  assert(fromKeys(c) == "", "23 s out of a fight: still its wait: " .. fromKeys(c))
+  tick(c, 8)
+  assert(fromKeys(c) == "from:fort=Bprie", "30 s out of a fight in all: " .. fromKeys(c))
+  -- shown, then a fight: your part hides with it, and no read changes it; after it, still shown
   fight(c, true); tick(c, 1)
   assert(not c.env.CuteAurasBarOwn:IsShown(), "in a fight your part is hidden")
   fight(c, false); tick(c, 3)
-  assert(fromKeys(c) == "", "after it: the wait again")
-  tick(c, 30)
-  assert(fromKeys(c) == "from:fort=Bprie", "back: " .. fromKeys(c))
+  assert(fromKeys(c) == "from:fort=Bprie", "after it: still shown: " .. fromKeys(c))
   -- dead, on a taxi: nothing, and the wait again after
   M.dead = true
   fire(c, "PLAYER_DEAD"); tick(c, 1)
@@ -4338,7 +4356,7 @@ test("from others: the share-out's priest is named (every client the same), not 
   assert(rec and rec.word == "Cpri", "the share-out's priest, not Bnoca (first by GUID, no Cute Auras): " .. fromKeys(cm))
   assert(find(shown(cm, "mine"), "from:spirit").word == "Cpri", "Divine Spirit from Cpri too: " .. fromKeys(cm))
   local line = tipOf(cm, icon(cm, "own", "from:fort"))[2]
-  assert(line == "Missing. Cpri gives it (shared out by Cute Auras).", line)
+  assert(line == "Missing. Cpri gives it.", line)
   -- the giver's own client: its own Fortitude is its duty, never a reminder; the other priest's names Cpri
   assert(not find(shown(c2, "mine"), "from:fort") and find(shown(c2, "group"), "duty:fort"), "never yourself: " .. fromKeys(c2))
   assert(find(shown(c3, "mine"), "from:fort").word == "Cpri", "the other priest is reminded of Cpri: " .. fromKeys(c3))
@@ -4365,11 +4383,11 @@ test("from others: the share-out's paladin for your blessing (a lower rank too);
   assert(fromKeys(cm) == "from:bless:wisdom=Cpal", "Wisdom from Cpal; no Blessing from Bnopal while the share-out gives one: " .. fromKeys(cm))
   local b = icon(cm, "own", "from:bless:wisdom")
   local lines = tipOf(cm, b)
-  assert(lines[1] == "Blessing of Wisdom" and lines[2] == "Missing. Cpal gives it (shared out by Cute Auras).", tostring(lines[2]))
+  assert(lines[1] == "Blessing of Wisdom" and lines[2] == "Missing. Cpal gives it.", tostring(lines[2]))
   -- Wisdom 4 from another paladin, gone since: a lower rank than Cpal's 6; Greater Wisdom 2, as strong: fine
   M.auras[3] = { id = 19853, exp = cm.clock + 3000, dur = 3600 }
   fire(cm, "UNIT_AURA", "player"); tickAll(2)
-  assert(tipOf(cm, b)[2] == "Rank 4 on you; Cpal gives rank 6 (shared out by Cute Auras).", "the lower rank, at once (it was waiting already)")
+  assert(tipOf(cm, b)[2] == "Rank 4 on you. Cpal gives rank 6.", "the lower rank, at once (it was waiting already)")
   M.auras[3] = { id = 25918, exp = cm.clock + 3000, dur = 3600 }
   fire(cm, "UNIT_AURA", "player"); tickAll(2)
   assert(fromKeys(cm) == "", "Greater Wisdom 2: fine: " .. fromKeys(cm))
@@ -4423,13 +4441,13 @@ test("from others: rank 3 Fortitude on a level 60 with a level 60 priest: Rank 3
   fire(c, "UNIT_AURA", "player"); tick(c, 31)
   local rec = find(shown(c, "mine"), "from:fort")
   assert(rec and rec.word == "Bprie" and rec.lit == false, "a lower rank counts: " .. fromKeys(c))
-  assert(tipOf(c, icon(c, "own", "from:fort"))[2] == "Rank 3 on you; Bprie can give rank 6.", "its line")
+  assert(tipOf(c, icon(c, "own", "from:fort"))[2] == "Rank 3 on you. Ask Bprie for rank 6.", "its line")
   M.auras[#M.auras] = fort(c, 21564)
   fire(c, "UNIT_AURA", "player"); tick(c, 1)
   assert(fromKeys(c) == "", "Prayer of Fortitude 2, as strong as rank 6: fine: " .. fromKeys(c))
   M.auras[#M.auras] = fort(c, 21562)
   fire(c, "UNIT_AURA", "player"); tick(c, 31)
-  assert(tipOf(c, icon(c, "own", "from:fort"))[2] == "Prayer of Fortitude rank 1 on you; Bprie can give rank 6.", "Prayer 1 at 60: low")
+  assert(tipOf(c, icon(c, "own", "from:fort"))[2] == "Prayer of Fortitude rank 1 on you. Ask Bprie for rank 6.", "Prayer 1 at 60: low")
   noErrors(c)
   -- a priest of 30 knows rank 3 at most: nothing more to give
   local d, M2 = fromParty({ priest = { level = 30 } })
@@ -4446,7 +4464,7 @@ test("from others: rank 3 Fortitude on a level 60 with a level 60 priest: Rank 3
   local e, M3 = fromParty({ priest = { level = 30 }, more = { H } })
   M3.auras[#M3.auras + 1] = fort(e, 1245)
   fire(e, "UNIT_AURA", "player"); tick(e, 31)
-  assert(fromKeys(e) == "from:fort=Hprie" and tipOf(e, icon(e, "own", "from:fort"))[2] == "Rank 3 on you; Hprie can give rank 6.", "the level 60 priest: " .. fromKeys(e))
+  assert(fromKeys(e) == "from:fort=Hprie" and tipOf(e, icon(e, "own", "from:fort"))[2] == "Rank 3 on you. Ask Hprie for rank 6.", "the level 60 priest: " .. fromKeys(e))
   noErrors(e)
 end)
 
@@ -4490,7 +4508,7 @@ test("from others: three at most, missing first; Never hides one (a from: key of
   assert(fromKeys(c) == "from:motw=Edru,from:spirit=Bprie,from:bless=Fpal", "three, missing first, by key, then blessings: " .. fromKeys(c))
   local bl = find(shown(c, "mine"), "from:bless")
   assert(bl.name == "Blessing" and bl.tex == c.A.Look.SpellIcon(19742, 135970), "Blessing, Wisdom's icon (a mage's first wish)")
-  assert(tipOf(c, icon(c, "own", "from:bless"))[2] == "No blessing on you. Fpal can give one.", "its line")
+  assert(tipOf(c, icon(c, "own", "from:bless"))[2] == "No blessing on you. Ask Fpal.", "its line")
   -- the priest runs Cute Auras: the share-out's answer is the same priest, the same three
   local cp = client({ me = P, group = c.o.group, spec = 56 })
   knowAll(cp, "PRIEST", 60)
@@ -4533,7 +4551,7 @@ test("from others: a group refresh (a member's aura, a member offline, the 3 s l
   noErrors(c)
 end)
 
-test("from others: a giver out of sight from the start, back in sight with no event: the 5 s look sees them, named 30 s on", function()
+test("from others: a giver out of sight from the start, back in sight with no event: the 5 s look sees them, named at once", function()
   local W = member({ name = "Awar", class = "WARRIOR", level = 60, guid = "Player-1-Z1" })
   local P = member({ name = "Bprie", class = "PRIEST", level = 60, guid = "Player-1-Z2", visible = false })
   local c = client({ me = W, group = { W, P } })
@@ -4541,10 +4559,9 @@ test("from others: a giver out of sight from the start, back in sight with no ev
   tick(c, 40)
   assert(fromKeys(c) == "", "out of sight: nothing: " .. fromKeys(c))
   P.visible = nil
-  tick(c, 29)
-  assert(fromKeys(c) == "", "back in sight: its 30 s first: " .. fromKeys(c))
-  tick(c, 7)
-  assert(fromKeys(c) == "from:fort=Bprie", "named within 5 s of its 30: " .. fromKeys(c))
+  -- (0.2.4: first in sight in your group, what they can give you shows at once; 0.2.3 waited 30 s)
+  tick(c, 6)
+  assert(fromKeys(c) == "from:fort=Bprie", "first in sight: named within one 5 s look: " .. fromKeys(c))
   noErrors(c)
 end)
 
@@ -4554,7 +4571,7 @@ test("from others: the priest who gives the strongest rank is named, not a level
   local c = fromParty({ priest = { level = 30 }, more = { H, G } })
   tick(c, 31)
   assert(fromKeys(c) == "from:fort=Gprie", "a level 60, the first by GUID of the two, not Bprie (30, first of all): " .. fromKeys(c))
-  assert(tipOf(c, icon(c, "own", "from:fort"))[2] == "Missing. Gprie can give it.", "its line")
+  assert(tipOf(c, icon(c, "own", "from:fort"))[2] == "Missing. Ask Gprie.", "its line")
   -- (Gprie out of sight: Hprie, the other 60, at the next look)
   G.visible = false
   tick(c, 6)
@@ -4595,9 +4612,14 @@ test("from others: Not now just after a fight stays quiet when a reminder of ano
   table.remove(M.auras, 2)
   fire(c, "UNIT_AURA", "player"); tick(c, 31)
   assert(find(shown(c, "mine"), "self:armor") and fromKeys(c) == "from:fort=Bprie", "both: " .. keysOf(shown(c, "mine")))
+  -- (Fortitude lands and ends just before the pull: its 30 s, which the fight pauses (0.2.4; 0.2.3 started it again))
+  M.auras[#M.auras + 1] = { id = 10938, exp = c.clock + 3600, dur = 3600 }
+  fire(c, "UNIT_AURA", "player"); tick(c, 1)
+  table.remove(M.auras)
+  fire(c, "UNIT_AURA", "player"); tick(c, 1)
   fight(c, true); tick(c, 5)
   fight(c, false); tick(c, 3)
-  assert(find(shown(c, "mine"), "self:armor") and fromKeys(c) == "", "after the fight: your Buff; Fortitude waits again: " .. keysOf(shown(c, "mine")))
+  assert(find(shown(c, "mine"), "self:armor") and fromKeys(c) == "", "after the fight: your Buff; Fortitude waits: " .. keysOf(shown(c, "mine")))
   c.A.Bar.Menu(icon(c, "own", "self:armor"))
   local chose = false
   for _, e in ipairs(c.menus[#c.menus]) do if e.text == "Not now" then e.fn(); chose = true end end
@@ -4736,7 +4758,7 @@ test("from others: a level 40 takes Fortitude 5 at most (rank 6 lands on 50 and 
   fire(c, "UNIT_AURA", "player"); tick(c, 31)
   assert(fromKeys(c) == "from:fort=Bprie", "Fortitude 4: rank 5 is theirs to give: " .. fromKeys(c))
   local line = tipOf(c, icon(c, "own", "from:fort"))[2]
-  assert(line == "Rank 4 on you; Bprie can give rank 5.", line)
+  assert(line == "Rank 4 on you. Ask Bprie for rank 5.", line)
   -- the priest runs Cute Auras (no Fortitude of their own: their duty shows, its list with the mage)
   P.auras = {}
   local cp = client({ me = P, group = group, spec = 56 })
@@ -4744,7 +4766,7 @@ test("from others: a level 40 takes Fortitude 5 at most (rank 6 lands on 50 and 
   load(cp)
   tickAll(12)
   line = tipOf(c, icon(c, "own", "from:fort"))[2]
-  assert(line == "Rank 4 on you; Bprie gives rank 5 (shared out by Cute Auras).", line)
+  assert(line == "Rank 4 on you. Bprie gives rank 5.", line)
   local b = icon(cp, "group", "duty:fort")
   local fly = cp.env[b:GetName() .. "Fly"]
   assert(rowOf(fly, "Amag") and rowOf(fly, "Amag").state.__text == "Low rank", "the priest's list: rank 4 on the 40 is low")
@@ -4753,6 +4775,316 @@ test("from others: a level 40 takes Fortitude 5 at most (rank 6 lands on 50 and 
   assert(fromKeys(c) == "", "Fortitude 5, the share-out's priest of 60: nothing asked: " .. fromKeys(c))
   assert(rowOf(fly, "Amag").state.__text == "on", "the priest's list: rank 5 on the 40 is on, not Low rank: " .. rowOf(fly, "Amag").state.__text)
   noErrors(c); noErrors(cp)
+end)
+
+----------------------------------------------------------------------------
+-- 0.2.4: Thorns you keep on yourself, and what a group you join can give you (the owner, 2026-11-26: "When a druid
+-- plays and removes thorns it dosnt auto popup he's missing it? Same if he joins a party and what buffs others in
+-- party can give him?")
+----------------------------------------------------------------------------
+-- (a level 40 druid on Auto, a healer by the class's guess, with Mark of the Wild 5 and, unless o.noThorns, Thorns 4
+-- of their own on; o.me, o.group, o.db: the client's)
+local function thornsDruid(o)
+  o = o or {}
+  local me = o.me or member({ name = "Fernleaf", class = "DRUID", level = 40, guid = "Player-1-TD1" })
+  local c = client({ me = me, group = o.group, db = o.db })
+  knowAll(c, "DRUID", 40)
+  me.auras = { { id = 8907, src = "player", exp = c.clock + 3500, dur = 3600 } }
+  if not o.noThorns then me.auras[2] = { id = 8914, src = "player", exp = c.clock + 590, dur = 600 } end
+  load(c)
+  tick(c, 1)
+  return c, me
+end
+-- (every Thorns icon on the bar, yours then the group's)
+local function thornsKeys(c)
+  local t = {}
+  for _, part in ipairs({ "mine", "group" }) do
+    for _, r in ipairs(shown(c, part)) do if r.key:lower():find("thorns", 1, true) then t[#t + 1] = r.key end end
+  end
+  return table.concat(t, ",")
+end
+local function auraGone(c, m, id)
+  for i = #m.auras, 1, -1 do if m.auras[i].id == id then table.remove(m.auras, i) end end
+  fire(c, "UNIT_AURA", m == c.o.me and "player" or tokenOf(c, m))
+end
+
+test("0.2.4 Thorns on yourself: learned at its first cast, in yours the moment it is cancelled or runs out, cast on you; forgotten when ignored; another's never", function()
+  local c, me = thornsDruid()
+  assert(c.A.Roster.MyRole() == "healer" and c.A.Assign.GiverOf("thorns", me.guid) == nil, "Auto: a healer by the class's guess, no Thorns from the share-out")
+  local h = c.A.Char().habit
+  assert(h.Thorns and h.Thorns.hits == 2 and h.Thorns.miss == 0 and h.Thorns.id == 8914, "on you, cast on yourself: learned at once")
+  assert(thornsKeys(c) == "", "on: nothing: " .. thornsKeys(c))
+  -- cancelled: in yours at once
+  auraGone(c, me, 8914); tick(c, 0.2)
+  assert(thornsKeys(c) == "habit:Thorns", "cancelled: one icon, at once: " .. thornsKeys(c))
+  local rec = find(shown(c, "mine"), "habit:Thorns")
+  assert(rec.word == "Buff" and rec.lit == true and rec.status == nil and rec.click.spell == "Thorns" and rec.click.unit == "player", "Buff, its click Thorns on you")
+  local b = icon(c, "own", "habit:Thorns")
+  assert(b and b:IsShown() and b:GetAttribute("type1") == "spell" and b:GetAttribute("spell") == "Thorns" and b:GetAttribute("unit") == "player",
+    "the secure button casts Thorns by name (your highest rank) on you")
+  FITS(b.word, "Thorns' word")
+  local lines = tipOf(c, b)
+  assert(lines[1] == "Thorns" and lines[2] == "You keep this one up." and lines[3] == "Click: cast it.", table.concat(lines, " | "))
+  c.casts = {}
+  c.click(b)
+  assert(#c.casts == 1 and c.casts[1].spell == "Thorns" and c.casts[1].unit == "player", "a click casts it on you")
+  -- recast: gone; it runs out: back at once
+  me.auras[2] = { id = 8914, src = "player", exp = c.clock + 3, dur = 600 }
+  fire(c, "UNIT_AURA", "player"); tick(c, 0.2)
+  assert(thornsKeys(c) == "", "recast: gone: " .. thornsKeys(c))
+  tick(c, 3)
+  auraGone(c, me, 8914); tick(c, 0.2)
+  assert(thornsKeys(c) == "habit:Thorns", "ran out: at once: " .. thornsKeys(c))
+  -- cast again, cancelled in a fight: nothing read or changed in it; asked 1 s after it
+  me.auras[2] = { id = 8914, src = "player", exp = c.clock + 600, dur = 600 }
+  fire(c, "UNIT_AURA", "player"); tick(c, 0.2)
+  assert(thornsKeys(c) == "", "recast: gone")
+  fight(c, true); tick(c, 2)
+  auraGone(c, me, 8914); tick(c, 5)
+  assert(thornsKeys(c) == "", "in the fight: nothing read: " .. thornsKeys(c))
+  fight(c, false); tick(c, 1.5)
+  assert(thornsKeys(c) == "habit:Thorns", "1 s after it: asked: " .. thornsKeys(c))
+  -- ignored: ten minutes a miss, twenty forgotten, as your other habits
+  tick(c, 601)
+  assert(h.Thorns and h.Thorns.miss == 1 and thornsKeys(c) == "habit:Thorns", "ten minutes ignored: a miss, still asked")
+  tick(c, 600)
+  assert(h.Thorns == nil and thornsKeys(c) == "", "twice ignored: forgotten: " .. thornsKeys(c))
+  noErrors(c)
+  -- a druid who never casts it on themselves: another druid's Thorns on them, then gone: never asked
+  local d, dm = thornsDruid({ me = member({ name = "Mossbeard", class = "DRUID", level = 40, guid = "Player-1-TD2" }), noThorns = true })
+  dm.auras[2] = { id = 8914, src = "party1", exp = d.clock + 600, dur = 600 }
+  fire(d, "UNIT_AURA", "player"); tick(d, 1)
+  auraGone(d, dm, 8914); tick(d, 700)
+  assert(d.A.Char().habit.Thorns == nil and thornsKeys(d) == "", "another's Thorns: not yours to keep up: " .. thornsKeys(d))
+  noErrors(d)
+end)
+
+test("0.2.4 Thorns: a tank druid keeps the duty's icon alone, a lower rank too; a healer druid in a party: their own in yours, the tank's as the duty", function()
+  local c, me = thornsDruid({ db = { chars = { ["Player-1-TD1"] = { role = "tank" } } } })
+  assert(c.A.Roster.MyRole() == "tank" and c.A.Assign.GiverOf("thorns", me.guid) == me.guid, "Tank chosen: the share-out gives you your own Thorns")
+  assert(c.A.Char().habit.Thorns, "learned all the same")
+  auraGone(c, me, 8914); tick(c, 1)
+  assert(thornsKeys(c) == "duty:thorns", "cancelled: the duty's icon alone: " .. thornsKeys(c))
+  assert(find(shown(c, "group"), "duty:thorns").word == "You", "the duty's word: You")
+  -- a lower rank on you: the duty's Rank 3 on you, no Upgrade in yours
+  me.auras[2] = { id = 1075, src = "player", exp = c.clock + 590, dur = 600 }
+  fire(c, "UNIT_AURA", "player"); tick(c, 1)
+  assert(thornsKeys(c) == "duty:thorns", "a lower rank: the duty's icon alone: " .. thornsKeys(c))
+  noErrors(c)
+  -- a healer druid with a tank (the group's TANK mark, no Cute Auras): one icon each
+  local W = member({ name = "Stonebrow", class = "WARRIOR", level = 40, guid = "Player-1-TD4", assigned = "TANK" })
+  local DR = member({ name = "Fernleaf", class = "DRUID", level = 40, guid = "Player-1-TD3" })
+  local d = thornsDruid({ me = DR, group = { DR, W } })
+  W.auras = { { id = 8907, src = "player", exp = d.clock + 3500, dur = 3600 }, { id = 8914, src = "player", exp = d.clock + 590, dur = 600 } }
+  fire(d, "UNIT_AURA", tokenOf(d, W)); tick(d, 1)
+  assert(d.A.Roster.MyRole() == "healer" and d.A.Assign.GiverOf("thorns", W.guid) == DR.guid and d.A.Assign.GiverOf("thorns", DR.guid) == nil,
+    "the tank's Thorns yours to give, none to you")
+  assert(thornsKeys(d) == "", "both on: nothing: " .. thornsKeys(d))
+  auraGone(d, DR, 8914); tick(d, 0.2)
+  assert(thornsKeys(d) == "habit:Thorns", "yours gone: in yours at once: " .. thornsKeys(d))
+  auraGone(d, W, 8914); tick(d, 1)
+  assert(thornsKeys(d) == "habit:Thorns,duty:thorns", "the tank's gone too: " .. thornsKeys(d))
+  assert(find(shown(d, "group"), "duty:thorns").word == "Stonebrow", "the duty names the tank")
+  noErrors(d)
+end)
+
+test("0.2.4 Earth Shield on yourself, a shaman's tank buff: the same rule as Thorns", function()
+  local me = member({ name = "Tidecall", class = "SHAMAN", level = 60, guid = "Player-1-TS1" })
+  local c = client({ me = me })
+  knowAll(c, "SHAMAN", 60)
+  me.auras = { { id = 408514, src = "player", exp = c.clock + 600, dur = 600 } }
+  load(c); tick(c, 1)
+  local h = c.A.Char().habit
+  assert(h["Earth Shield"] and h["Earth Shield"].hits == 2, "cast on yourself: learned at once")
+  auraGone(c, me, 408514); tick(c, 0.2)
+  local rec = find(shown(c, "mine"), "habit:Earth Shield")
+  assert(rec and rec.word == "Buff" and rec.click.spell == "Earth Shield" and rec.click.unit == "player", "gone: in yours at once: " .. keysOf(shown(c, "mine")))
+  noErrors(c)
+end)
+
+test("0.2.4 Earth Shield, one target at a time: while your duty puts it on the tank, yours never asks it on you as well", function()
+  local me = member({ name = "Tidecall", class = "SHAMAN", level = 60, guid = "Player-1-TS1" })
+  local W = member({ name = "Stonebrow", class = "WARRIOR", level = 60, guid = "Player-1-TS2", assigned = "TANK" })
+  local c = client({ me = me, group = { me, W } })
+  knowAll(c, "SHAMAN", 60)
+  me.auras = { { id = 408514, src = "player", exp = c.clock + 600, dur = 600 } }
+  load(c); tick(c, 1)
+  local As = c.A.Assign
+  assert(c.A.Char().habit["Earth Shield"] and c.A.Char().habit["Earth Shield"].hits == 2, "cast on yourself: learned at once")
+  assert(As.GiverOf("earthshield", W.guid) == me.guid and As.GiverOf("earthshield", me.guid) == nil, "yours to give the tank, none to you")
+  local function esKeys()
+    local t = {}
+    for _, part in ipairs({ "mine", "group" }) do
+      for _, r in ipairs(shown(c, part)) do if r.key:lower():find("earth", 1, true) then t[#t + 1] = r.key end end
+    end
+    return table.concat(t, ",")
+  end
+  -- moved to the tank: nothing asks it back on you
+  auraGone(c, me, 408514)
+  W.auras = { { id = 408514, src = "player", exp = c.clock + 600, dur = 600 } }
+  fire(c, "UNIT_AURA", tokenOf(c, W)); tick(c, 1)
+  assert(esKeys() == "", "on the tank: no icon: " .. esKeys())
+  tick(c, 120)
+  assert(esKeys() == "", "two minutes on: still none: " .. esKeys())
+  -- the tank's runs out: the duty alone
+  auraGone(c, W, 408514); tick(c, 1)
+  assert(esKeys() == "duty:earthshield", "the tank's gone: the duty alone: " .. esKeys())
+  noErrors(c)
+end)
+
+test("0.2.4 Thorns another gives you, a tank: yours asks it while nobody else will (its giver dead or out of sight, buffs from others off, on Never)", function()
+  local H = member({ name = "Bramblewick", class = "DRUID", level = 40, guid = "Player-1-AA1" })
+  local T = member({ name = "Oakhide", class = "DRUID", level = 40, guid = "Player-1-BB2" })
+  local grp = { H, T }
+  local ct = thornsDruid({ me = T, group = grp, db = { chars = { ["Player-1-BB2"] = { role = "tank" } } } })
+  local ch = client({ me = H, group = grp })
+  knowAll(ch, "DRUID", 40)
+  H.auras = { { id = 8907, src = "player", exp = ch.clock + 3500, dur = 3600 }, { id = 8914, src = "player", exp = ch.clock + 590, dur = 600 } }
+  load(ch)
+  tickAll(10)
+  assert(ct.A.Assign.GiverOf("thorns", T.guid) == H.guid, "the share-out names the other druid as the tank's giver")
+  assert(ct.A.Char().habit.Thorns and ct.A.Char().habit.Thorns.hits == 2, "the tank's own Thorns learned")
+  local function keys() ct.A.Bar.Dirty("all"); tick(ct, 0.2); return thornsKeys(ct) end
+  -- the giver alive and in sight: theirs asks it, after its wait
+  auraGone(ct, T, 8914); tick(ct, 1)
+  assert(thornsKeys(ct) == "", "its wait: nothing yet: " .. thornsKeys(ct))
+  tick(ct, 31)
+  assert(thornsKeys(ct) == "from:thorns", "their buff from others: " .. thornsKeys(ct))
+  -- dead: yours asks it
+  H.dead = true; fire(ct, "UNIT_FLAGS", tokenOf(ct, H)); tick(ct, 1)
+  assert(thornsKeys(ct) == "habit:Thorns", "the giver dead: yours: " .. thornsKeys(ct))
+  local rec = find(shown(ct, "mine"), "habit:Thorns")
+  assert(rec.click.spell == "Thorns" and rec.click.unit == "player", "cast on you")
+  H.dead = false; fire(ct, "UNIT_FLAGS", tokenOf(ct, H)); tick(ct, 1)
+  assert(not thornsKeys(ct):find("habit", 1, true), "back alive: theirs again, never two: " .. thornsKeys(ct))
+  -- out of sight (no event says it): yours within the 5 s look
+  H.visible = false; tick(ct, 6)
+  assert(thornsKeys(ct) == "habit:Thorns", "the giver out of sight: yours: " .. thornsKeys(ct))
+  H.visible = nil; tick(ct, 6)
+  assert(not thornsKeys(ct):find("habit", 1, true), "back in sight: not yours: " .. thornsKeys(ct))
+  -- buffs from others off, or theirs on Never: yours
+  ct.A.Settings().others = false
+  assert(keys() == "habit:Thorns", "buffs from others off: yours: " .. thornsKeys(ct))
+  ct.A.Settings().others = nil
+  assert(ct.A.Bar.SetNever("from:thorns", "Thorns", true), "theirs on Never")
+  assert(keys() == "habit:Thorns", "theirs on Never: yours: " .. thornsKeys(ct))
+  noErrors(ct); noErrors(ch)
+end)
+
+-- (a level 40 druid, their own Mark of the Wild and Thorns on, solo; four level 40s in a party: a priest, a mage, a
+-- paladin and a warrior; o.run: all four running Cute Auras, a client each. g.join(): the druid joins them)
+local function joinFour(o)
+  o = o or {}
+  local P = member({ name = "Velwyn", class = "PRIEST", level = 40, guid = "Player-1-J1" })
+  local M = member({ name = "Quillon", class = "MAGE", level = 40, guid = "Player-1-J2" })
+  local PAL = member({ name = "Brannoc", class = "PALADIN", level = 40, guid = "Player-1-J3" })
+  local W = member({ name = "Torvald", class = "WARRIOR", level = 40, guid = "Player-1-J4" })
+  local DR = member({ name = "Fernleaf", class = "DRUID", level = 40, guid = "Player-1-J5" })
+  local four = { P, M, PAL, W }
+  local cd = client({ me = DR })
+  knowAll(cd, "DRUID", 40)
+  DR.auras = { { id = 8907, src = "player", exp = cd.clock + 3500, dur = 3600 }, { id = 8914, src = "player", exp = cd.clock + 590, dur = 600 } }
+  if o.run then
+    for _, x in ipairs({ { P, "PRIEST" }, { M, "MAGE" }, { PAL, "PALADIN" }, { W, "WARRIOR" } }) do
+      local c = client({ me = x[1], group = four })
+      knowAll(c, x[2], 40)
+    end
+  end
+  for _, c in ipairs(WORLD) do load(c) end
+  tickAll(10)
+  local g = { cd = cd, P = P, M = M, PAL = PAL, W = W, DR = DR }
+  function g.join()
+    local five = { P, M, PAL, W, DR }
+    for _, c in ipairs(WORLD) do c.o.group = five; seat(c) end
+    for _, c in ipairs(WORLD) do fire(c, "GROUP_ROSTER_UPDATE") end
+  end
+  return g
+end
+
+test("0.2.4 from others: a druid joins four without Cute Auras: what they can give shows at once, each giver once (the blessing before Divine Spirit); one that ends later waits 30 s", function()
+  local g = joinFour()
+  local c = g.cd
+  assert(fromKeys(c) == "", "solo: nothing")
+  g.join(); tick(c, 2)
+  assert(fromKeys(c) == "from:fort=Velwyn,from:int=Quillon,from:bless=Brannoc", "at once; Velwyn's second, Divine Spirit, after the blessing: " .. fromKeys(c))
+  local function line(key) return tipOf(c, icon(c, "own", key))[2] end
+  assert(line("from:fort") == "Missing. Ask Velwyn.", line("from:fort"))
+  assert(line("from:int") == "Missing. Ask Quillon.", line("from:int"))
+  assert(line("from:bless") == "No blessing on you. Ask Brannoc.", line("from:bless"))
+  tick(c, 30)
+  assert(fromKeys(c) == "from:fort=Velwyn,from:int=Quillon,from:bless=Brannoc", "30 s on: the same three: " .. fromKeys(c))
+  -- Velwyn gives Fortitude: Divine Spirit in its place at once; then Divine Spirit
+  g.DR.auras[3] = { id = 2791, src = "party1", exp = c.clock + 3600, dur = 3600 }
+  fire(c, "UNIT_AURA", "player"); tick(c, 1)
+  assert(fromKeys(c) == "from:int=Quillon,from:spirit=Velwyn,from:bless=Brannoc", "Fortitude on: Divine Spirit at once: " .. fromKeys(c))
+  g.DR.auras[4] = { id = 14818, src = "party1", exp = c.clock + 3600, dur = 3600 }
+  fire(c, "UNIT_AURA", "player"); tick(c, 1)
+  assert(fromKeys(c) == "from:int=Quillon,from:bless=Brannoc", "both on: " .. fromKeys(c))
+  -- Fortitude ends: 30 s out of a fight, as before
+  table.remove(g.DR.auras, 3)
+  fire(c, "UNIT_AURA", "player"); tick(c, 20)
+  assert(fromKeys(c) == "from:int=Quillon,from:bless=Brannoc", "it ended 20 s ago: its wait: " .. fromKeys(c))
+  tick(c, 11)
+  assert(fromKeys(c) == "from:fort=Velwyn,from:int=Quillon,from:bless=Brannoc", "30 s on: " .. fromKeys(c))
+  noErrors(c)
+end)
+
+test("0.2.4 from others: a druid joins four running Cute Auras: at once, then the share-out's words once the hellos are in", function()
+  local g = joinFour({ run = true })
+  local c = g.cd
+  g.join(); tickAll(2)
+  assert(fromKeys(c) ~= "", "at once: " .. fromKeys(c))
+  tickAll(6)
+  local As = c.A.Assign
+  assert(As.GiverOf("fort", g.DR.guid) == g.P.guid and As.GiverOf("int", g.DR.guid) == g.M.guid and As.BlesserFor(c.A.Roster.Me(), "wisdom") == g.PAL.guid,
+    "the share-out: Fortitude from Velwyn, Intellect from Quillon, Wisdom from Brannoc")
+  assert(fromKeys(c) == "from:fort=Velwyn,from:int=Quillon,from:bless:wisdom=Brannoc", "the share-out's, each giver once: " .. fromKeys(c))
+  local function line(key) return tipOf(c, icon(c, "own", key))[2] end
+  assert(line("from:fort") == "Missing. Velwyn gives it.", line("from:fort"))
+  assert(line("from:int") == "Missing. Quillon gives it.", line("from:int"))
+  assert(line("from:bless:wisdom") == "Missing. Brannoc gives it.", line("from:bless:wisdom"))
+  for _, x in ipairs(WORLD) do noErrors(x) end
+end)
+
+test("0.2.4 from others: three at most: one shown stays when a giver comes into sight; that giver's buff takes the next free place, at once", function()
+  local D1 = member({ name = "Edru", class = "DRUID", level = 60, guid = "Player-1-F5", visible = false })
+  local PB = member({ name = "Fpal", class = "PALADIN", level = 60, guid = "Player-1-F6" })
+  local c, M = fromParty({ more = { D1, PB }, noSpirit = true, noTank = true })
+  tick(c, 2)
+  assert(fromKeys(c) == "from:fort=Bprie,from:bless=Fpal,from:spirit=Bprie", "at once, the druid out of sight: " .. fromKeys(c))
+  D1.visible = nil
+  tick(c, 6)
+  assert(fromKeys(c) == "from:fort=Bprie,from:bless=Fpal,from:spirit=Bprie", "the druid in sight: none of the three pushed out: " .. fromKeys(c))
+  M.auras[#M.auras + 1] = { id = 10938, exp = c.clock + 3600, dur = 3600 }
+  fire(c, "UNIT_AURA", "player"); tick(c, 1)
+  assert(fromKeys(c) == "from:motw=Edru,from:spirit=Bprie,from:bless=Fpal", "Fortitude on: Mark of the Wild in the free place: " .. fromKeys(c))
+  noErrors(c)
+end)
+
+test("0.2.4 from others: pulls 25 s apart pause the wait, never start it again; a ready check's at once ends at the pull", function()
+  local c, M = fromParty()
+  tick(c, 2)
+  local function fortOn() M.auras[#M.auras + 1] = { id = 10938, exp = c.clock + 3600, dur = 3600 }; fire(c, "UNIT_AURA", "player"); tick(c, 1) end
+  local function fortOff() table.remove(M.auras); fire(c, "UNIT_AURA", "player") end
+  fortOn(); fortOff()
+  tick(c, 25)
+  fight(c, true); tick(c, 10); fight(c, false)
+  tick(c, 3)
+  assert(fromKeys(c) == "", "28 s out of a fight: its wait: " .. fromKeys(c))
+  tick(c, 3)
+  assert(fromKeys(c) == "from:fort=Bprie", "30 s out of a fight in all (0.2.3: never, its wait started again at each pull): " .. fromKeys(c))
+  -- a ready check ends the wait; the pull ends that, the wait going on from where it was
+  fortOn(); fortOff(); tick(c, 2)
+  assert(fromKeys(c) == "", "ended again: its wait: " .. fromKeys(c))
+  fire(c, "READY_CHECK"); tick(c, 4)
+  assert(fromKeys(c) == "from:fort=Bprie", "a ready check: at once: " .. fromKeys(c))
+  fight(c, true); tick(c, 10); fight(c, false); tick(c, 2)
+  assert(fromKeys(c) == "", "after the pull: its wait, 8 s of it gone: " .. fromKeys(c))
+  tick(c, 20)
+  assert(fromKeys(c) == "", "28 s out of a fight: " .. fromKeys(c))
+  tick(c, 3)
+  assert(fromKeys(c) == "from:fort=Bprie", "30 s out of a fight in all: " .. fromKeys(c))
+  noErrors(c)
 end)
 
 ----------------------------------------------------------------------------
@@ -5814,7 +6146,7 @@ test("PallyPower: Ysolde's SELF lists them on every client; their row fixes thei
   local rm, rk = recs["from:bless:might"], recs["from:bless:kings"]
   assert(rm and rm.word == "Ysolde", "Might from Ysolde on the bar: " .. fromKeys(c))
   assert(c.A.Buffs.FromText(rm) == "Missing. Ysolde gives it (set in PallyPower).", c.A.Buffs.FromText(rm))
-  assert(rk and c.A.Buffs.FromText(rk) == "Missing. Orren gives it (shared out by Cute Auras).", rk and c.A.Buffs.FromText(rk))
+  assert(rk and c.A.Buffs.FromText(rk) == "Missing. Orren gives it.", rk and c.A.Buffs.FromText(rk))
   -- a lower Might on Tamsin: Ysolde gives rank 7
   table.insert(g.TA.auras, { id = 19837, src = "party9", exp = c.clock + 3000, dur = 3600 })
   fire(c, "UNIT_AURA", "player")
@@ -5822,7 +6154,7 @@ test("PallyPower: Ysolde's SELF lists them on every client; their row fixes thei
   recs = {}
   for _, r in ipairs(shown(c, "mine")) do recs[r.key] = r end
   rm = recs["from:bless:might"]
-  assert(rm and c.A.Buffs.FromText(rm) == "Rank 5 on you; Ysolde gives rank 7 (set in PallyPower).", rm and c.A.Buffs.FromText(rm))
+  assert(rm and c.A.Buffs.FromText(rm) == "Rank 5 on you. Ysolde gives rank 7 (set in PallyPower).", rm and c.A.Buffs.FromText(rm))
   for _, x in ipairs(g.all) do noErrors(x, "SELF heard") end
 end)
 
@@ -7805,7 +8137,7 @@ do
     fight(c, false)
     -- (the first line names the version)
     -- (the rebuff's count says what it counts: alerts are icons now, not cards)
-    assert(lines[1]:find("^0%.2%.3, group true, members 4, running Cute Auras 2, duties %d+, rebuff slots 3, rebuffs shown %d+$"), lines[1])
+    assert(lines[1]:find("^0%.2%.4, group true, members 4, running Cute Auras 2, duties %d+, rebuff slots 3, rebuffs shown %d+$"), lines[1])
     noErrors(c); noErrors(g.c2)
   end)
 
@@ -7849,12 +8181,12 @@ do
     noErrors(c)
   end)
 
-  test("the version: 0.2.3 in Core.lua and the toc; the toc loads the spec's files in the spec's order", function()
+  test("the version: 0.2.4 in Core.lua and the toc; the toc loads the spec's files in the spec's order", function()
     local c = client({ me = member({ name = "Verso", class = "MAGE", level = 60 }) })
     load(c)
-    assert(c.A.version == "0.2.3", c.A.version)
+    assert(c.A.version == "0.2.4", c.A.version)
     local toc = assert(io.open(DIR .. "CuteAuras.toc")):read("*a")
-    assert(toc:match("\n## Version: ([^\n]+)\n") == "0.2.3", "the toc's Version: " .. tostring(toc:match("\n## Version: ([^\n]+)\n")))
+    assert(toc:match("\n## Version: ([^\n]+)\n") == "0.2.4", "the toc's Version: " .. tostring(toc:match("\n## Version: ([^\n]+)\n")))
     local files = {}
     for f in toc:gmatch("\n([%w_]+)%.lua") do files[#files + 1] = f end
     assert(table.concat(files, ", ") == "Core, Data, Look, Spells, Roster, Comm, PallySync, Assign, Bar, Camp, Buffs, Consume, Gear, Alerts, Rebuff, Hands, Window, Minimap",
@@ -10892,5 +11224,1507 @@ do
     for _, x in ipairs(g.all) do noErrors(x, "a leader's 0 under a member's own cell") end
   end)
 end
+
+----------------------------------------------------------------------------
+-- 0.2.4: biome gear swapped where it should be (the owner: "Running into new biome areas didn't change auto for me")
+----------------------------------------------------------------------------
+do
+  -- (in the snow, or elsewhere: the Frost Cloak in the bags, no Use, so IsUsableItem false as the client answers for
+  -- plain armor; the plain cloak worn)
+  local function snowCloak(o)
+    o = o or {}
+    local me = member({ name = "Fenna", class = o.class or "MAGE", level = 55, auras = o.auras })
+    local c = client({ me = me, zone = o.zone or "Winterspring", db = o.db })
+    biomeItem(c, 990030, "Frost Cloak", "INVTYPE_CLOAK", "Snowy")
+    c.items[5002] = { name = "Plain Cloak", equipLoc = "INVTYPE_CLOAK" }
+    c.equipped[15] = 5002
+    c.bags = { { id = 990030, bag = 0, slot = 1 } }
+    return c, me
+  end
+  local function gearRow(c, id)
+    for _, x in ipairs(c.A.Window.pages.gear.rows) do if x.id == id and x:IsShown() then return x end end
+  end
+  -- (a click on a gear icon, the game running its macro: each /equipslot asked of the server; delay: its answer that
+  -- many seconds late)
+  local function clickSwap(c, rec, delay)
+    assert(rec, "an icon to click")
+    c.click(icon(c, "own", rec.key))
+    for slot, id in rec.click.macro:gmatch("/equipslot (%d+) item:(%d+)") do
+      local s, i = tonumber(slot), tonumber(id)
+      if delay then c.timers[#c.timers + 1] = { at = c.clock + delay, fn = function() c.serverEquip(i, s) end }
+      else c.serverEquip(i, s) end
+    end
+  end
+
+  test("0.2.4 biome gear: a piece with no Use is offered and put on (can you wear it, never can you use it); a red line or a level still never", function()
+    local c = snowCloak()
+    -- (a Use trinket whose reagent is missing: the game's IsUsableItem false, yet you can wear it)
+    c.items[249469] = { name = "Frozen Heart of the Mountain", equipLoc = "INVTYPE_TRINKET", spell = 1249110, usable = false }
+    biomeItem(c, 990050, "Frost Mail", "INVTYPE_CHEST", "Snowy")
+    c.tooltips[990050][3] = { leftText = "Mail", leftColor = { r = 1, g = 0.125, b = 0.125 } }
+    biomeItem(c, 990051, "High Frost Ring", "INVTYPE_FINGER", "Snowy", { minLevel = 58 })
+    c.items[5000] = { name = "Plain Charm", equipLoc = "INVTYPE_TRINKET" }
+    c.equipped[13] = 5000
+    c.bags = { { id = 990030, bag = 0, slot = 1 }, { id = 249469, bag = 0, slot = 2 }, { id = 990050, bag = 0, slot = 3 }, { id = 990051, bag = 0, slot = 4 } }
+    load(c)
+    local CI = c.env.C_Item
+    assert(CI.IsUsableItem(990030) == false and CI.IsUsableItem(5002) == false, "armor with no Use: IsUsableItem false, as the client answers")
+    assert(CI.IsUsableItem(249469) == false, "a Use trinket with its reagent missing: false")
+    tick(c, 2)
+    local gear = shown(c, "gear")
+    assert(find(gear, "gear:in:15"), "the cloak with no Use offered: " .. keysOf(gear))
+    assert(find(gear, "gear:in:14"), "the trinket offered for the empty slot, its reagent aside: " .. keysOf(gear))
+    assert(#gear == 2, "never the mail (a red line) nor the ring (level 58): " .. keysOf(gear))
+    c.A.Window.Open("gear")
+    assert(gearRow(c, 990030).state.__text == "Works here", "the cloak's row: " .. gearRow(c, 990030).state.__text)
+    assert(gearRow(c, 990050).state.__text == "Can't wear" and gearRow(c, 990051).state.__text == "Level 58", "the mail and the ring say why")
+    -- (asked as a use, the camp's and the consumables' way, the game's word still counts)
+    assert(c.A.Spells.Usable(249469, 0, 2) == false, "as a use: IsUsableItem's false kept")
+    c.A.Char().gearAuto = true
+    c.A.Bar.Dirty("gear"); tick(c, 8)
+    assert(c.equipped[15] == 990030 and c.equipped[14] == 249469, "Swap for me puts both on: " .. tostring(c.equipped[15]) .. ", " .. tostring(c.equipped[14]))
+    assert(#c.uiErrors == 0, "nothing refused")
+    noErrors(c)
+  end)
+
+  test("0.2.4 Swap for me off: the Swap icon's tooltip says where it is; the box says what it does; /cauras gear opens the tab", function()
+    local c = snowCloak()
+    load(c)
+    tick(c, 2)
+    local rec = find(shown(c, "gear"), "gear:in:15")
+    assert(rec, "the cloak's swap: " .. keysOf(shown(c, "gear")))
+    c.A.Bar.Tip(icon(c, "own", rec.key), rec)
+    local said = table.concat(c.env.GameTooltip.lines, " | ")
+    assert(said:find("Swap for me is off: Biome gear tab.", 1, true), "off: the tooltip says where: " .. said)
+    assert(TEXT_WIDTH("Swap for me is off: Biome gear tab.", 12) <= c.env.GameTooltip:GetWidth(), "one line in the tooltip")
+    c.A.Window.Open("settings")
+    c.env.SlashCmdList.CUTEAURAS("gear")
+    local page = c.A.Window.pages.gear
+    assert(c.A.Window.frame:IsShown() and page:IsShown(), "/cauras gear opens the Biome gear tab")
+    local box = widget(page, "Swap for me (out of a fight)")
+    assert(box and box.note and box.note.__text == "Puts these on for you, out of a fight. Waits on a flight path.", "the box's note: " .. tostring(box and box.note and box.note.__text))
+    FITS(box.note, "the box's note")
+    -- (the note inside the page, and clear of the defaults' row under it: the box at y -22, its label 12 high, the
+    -- note 2 under it and 10 high)
+    assert(box.__points[1][4] + 22 + box.note.__w <= 612, "the note inside the page")
+    local noteBottom = box.__points[1][5] - 4 - 12 - 2 - 10
+    assert(page.defaultsRow.__points[1][5] <= noteBottom - 2, "the defaults' row under the note: " .. page.defaultsRow.__points[1][5] .. " vs " .. noteBottom)
+    c.click(box)
+    assert(c.A.Char().gearAuto == true, "ticked")
+    c.A.Bar.Tip(icon(c, "own", rec.key), rec)
+    said = table.concat(c.env.GameTooltip.lines, " | ")
+    assert(not said:find("Swap for me is off", 1, true), "on: no such line: " .. said)
+    noErrors(c)
+  end)
+
+  test("0.2.4 Swap for me: a flight path over the border swaps nothing on the way; landing swaps while you stand still; mounted too", function()
+    local c = snowCloak({ zone = "Elwynn Forest" })
+    load(c)
+    c.A.Char().gearAuto = true
+    tick(c, 2)
+    c.taxi = true
+    fire(c, "PLAYER_CONTROL_LOST")
+    c.zone = "Winterspring"; fire(c, "ZONE_CHANGED_NEW_AREA")
+    tick(c, 8)
+    assert(#c.equips == 0, "nothing on the way")
+    c.taxi = false
+    fire(c, "PLAYER_CONTROL_GAINED")
+    tick(c, 1)
+    assert(#c.equips == 1 and c.equipped[15] == 990030, "landed, standing still: the cloak on: " .. #c.equips)
+    -- (no mount rule: mounted, the swap back as on foot)
+    c.env.IsMounted = function() return true end
+    tick(c, 3)
+    c.zone = "Elwynn Forest"; fire(c, "ZONE_CHANGED_NEW_AREA")
+    tick(c, 2)
+    assert(#c.equips == 2 and c.equipped[15] == 5002, "mounted: the plain cloak back on: " .. #c.equips)
+    noErrors(c)
+  end)
+
+  test("0.2.4 Biome gear tab: a worn biome piece with no piece to go back to says so in its room; your own piece on once, and it reads as before", function()
+    local c = snowCloak({ zone = "Elwynn Forest" })
+    c.equipped[15] = 990030
+    c.bags = { { id = 5002, bag = 0, slot = 1 } }
+    load(c)
+    tick(c, 2)
+    assert(#shown(c, "gear") == 0, "no swap back: no piece known to go back to: " .. keysOf(shown(c, "gear")))
+    c.A.Window.Open("gear")
+    local row = gearRow(c, 990030)
+    assert(row and row.sub.__text == "Worn. Put your own piece on once.", "its row says so: " .. tostring(row and row.sub.__text))
+    FITS(row.sub, "the line")
+    assert(row.state.__text == "Not here", "and not here: " .. row.state.__text)
+    -- (the plain cloak on by hand, then the Frost Cloak again: the plain one is kept to go back to)
+    c.equipNow(5002, 15); tick(c, 1)
+    c.equipNow(990030, 15); tick(c, 2)
+    assert(find(shown(c, "gear"), "gear:back:15"), "now it goes back: " .. keysOf(shown(c, "gear")))
+    c.A.Window.pages.gear:Sync()
+    row = gearRow(c, 990030)
+    assert(row.sub.__text == "Worn, " .. c.A.Gear.Colored("snowy"), "its row as before: " .. row.sub.__text)
+    noErrors(c)
+  end)
+
+  test("0.2.4 biome gear: a bag piece read before the client had its data is read again when its data comes in", function()
+    local c = snowCloak()
+    c.items[990030].uncached = true
+    load(c)
+    tick(c, 3)
+    assert(#shown(c, "gear") == 0, "its tooltip not in yet: no swap")
+    assert(c.loadAsked and (c.loadAsked[990030] or 0) >= 1, "its data asked for")
+    c.items[990030].uncached = nil
+    fire(c, "GET_ITEM_INFO_RECEIVED", 990030, true)
+    tick(c, 1)
+    assert(find(shown(c, "gear"), "gear:in:15"), "read again with no bag event: " .. keysOf(shown(c, "gear")))
+    -- (a client that can't yet say the piece is gear at all: IsEquippableItem false until its data is in)
+    local CI = c.env.C_Item
+    local equippable = CI.IsEquippableItem
+    CI.IsEquippableItem = function(id) if (c.items[id] or {}).uncached then return false end return equippable(id) end
+    biomeItem(c, 990031, "Frost Hood", "INVTYPE_HEAD", "Snowy", { uncached = true })
+    c.items[4000] = { name = "Plain Hood", equipLoc = "INVTYPE_HEAD" }
+    c.equipped[1] = 4000
+    bagsOf(c, { 990030, 990031 })
+    tick(c, 2)
+    assert(not find(shown(c, "gear"), "gear:in:1"), "the hood not yet: " .. keysOf(shown(c, "gear")))
+    c.items[990031].uncached = nil
+    fire(c, "GET_ITEM_INFO_RECEIVED", 990031, true)
+    tick(c, 1)
+    assert(find(shown(c, "gear"), "gear:in:1"), "the hood read once its data came in: " .. keysOf(shown(c, "gear")))
+    noErrors(c)
+  end)
+
+  test("0.2.4 Swap for me: a server answer 2 s late is ours, never a change by hand; a refused swap is tried again after its minute with nothing else going on", function()
+    local c = snowCloak()
+    load(c)
+    local G = c.A.Gear
+    c.A.Char().gearAuto = true
+    c.equipDelay = 2
+    c.A.Bar.Dirty("gear"); tick(c, 5)
+    assert(c.equipped[15] == 990030, "on, the server's answer 2 s on")
+    assert(G.held[15] == nil, "not taken as a change by hand")
+    assert(c.A.Char().gearHome[15] == 5002, "the piece it replaced kept to go back to: " .. tostring(c.A.Char().gearHome[15]))
+    assert(next(G.failed) == nil, "nothing left as refused")
+    c.equipDelay = nil
+    c.zone = "Elwynn Forest"; fire(c, "ZONE_CHANGED_NEW_AREA"); tick(c, 5)
+    assert(c.equipped[15] == 5002, "back in Elwynn: the plain cloak back on")
+    -- refused: tried once, then again once its minute is up, with no event at all meanwhile
+    c.refuse = { [990030] = true }
+    c.zone = "Winterspring"; fire(c, "ZONE_CHANGED_NEW_AREA")
+    local n = #c.equips
+    tick(c, 5)
+    assert(#c.equips == n + 1 and #c.uiErrors == 1, "tried once, refused: " .. (#c.equips - n))
+    c.refuse = nil
+    tick(c, 50)
+    assert(#c.equips == n + 1, "not again within its minute")
+    tick(c, 15)
+    assert(#c.equips == n + 2 and c.equipped[15] == 990030, "its minute up: tried again, on: " .. (#c.equips - n))
+    noErrors(c)
+  end)
+
+  test("0.2.4 biome gear: in a place the data doesn't name, a learned biome holds across a subzone border until a read there says otherwise", function()
+    local db = {}
+    local me = member({ name = "Fenna", class = "HUNTER", level = 40, auras = { { id = 1287704, exp = 0 } } })
+    local c = client({ me = me, zone = "Hollow Reach", db = db })
+    c.subzone = "Ashen Ford"
+    biomeItem(c, 990060, "Grove Band", "INVTYPE_FINGER", "Forest")
+    biomeItem(c, 990061, "Grove Boots", "INVTYPE_FEET", "Forest")
+    c.items[6000] = { name = "Plain Boots", equipLoc = "INVTYPE_FEET" }
+    c.equipped[11], c.equipped[8] = 990060, 6000
+    c.bags = { { id = 990061, bag = 0, slot = 1 } }
+    load(c)
+    c.A.Char().gearAuto = true
+    local G = c.A.Gear
+    assert(not G.Here().forest, "a place the data doesn't name: nothing yet")
+    tick(c, 8)
+    assert(G.Here().forest and c.equipped[8] == 990061, "learned once it settled, the boots on")
+    local places = c.env.CuteAurasDB.acct.biomePlaces
+    local n = #c.equips
+    -- a subzone border, the same forest: the ring's aura stays on
+    c.subzone = "Bramble Rise"; fire(c, "ZONE_CHANGED")
+    tick(c, 0.5)
+    assert(G.Here().forest, "the new subzone keeps the zone's forest at once")
+    tick(c, 8)
+    assert(#c.equips == n and c.equipped[8] == 990061, "the boots never came off: " .. (#c.equips - n) .. " swaps")
+    assert(places["Hollow Reach|Bramble Rise"] and places["Hollow Reach|Bramble Rise"].forest == true, "learned there too")
+    -- another, where the server takes the aura off a moment after the border: one swap back, once it settled
+    c.subzone = "Cinder Flat"; fire(c, "ZONE_CHANGED")
+    tick(c, 1)
+    me.auras = {}; fire(c, "UNIT_AURA", "player")
+    tick(c, 8)
+    assert(not G.Here().forest and c.equipped[8] == 6000 and #c.equips == n + 1, "a read there said otherwise: the plain boots back, once: " .. (#c.equips - n))
+    -- over the border again: the forest at once, the boots on; and into Cinder Flat again: off at once, once
+    c.subzone = "Bramble Rise"; fire(c, "ZONE_CHANGED")
+    tick(c, 0.5)
+    me.auras = { { id = 1287704, exp = 0 } }; fire(c, "UNIT_AURA", "player")
+    tick(c, 5)
+    assert(c.equipped[8] == 990061 and #c.equips == n + 2, "Bramble Rise again: the boots on: " .. (#c.equips - n))
+    c.subzone = "Cinder Flat"; fire(c, "ZONE_CHANGED")
+    tick(c, 1)
+    me.auras = {}; fire(c, "UNIT_AURA", "player")
+    tick(c, 8)
+    assert(c.equipped[8] == 6000 and #c.equips == n + 3, "Cinder Flat again: off, once: " .. (#c.equips - n))
+    noErrors(c)
+  end)
+
+  test("0.2.4 biome gear: a two-hander's server answer 2 s late is ours in both hands: the off hand it pushed off comes back with back", function()
+    local me = member({ name = "Grumtoe", class = "WARRIOR", level = 55 })
+    local c = client({ me = me, zone = "Winterspring" })
+    biomeItem(c, 990041, "Rime Maul", "INVTYPE_2HWEAPON", "Snowy", { classID = 2 })
+    c.items[7001] = { name = "Plain Blade", equipLoc = "INVTYPE_WEAPON", classID = 2 }
+    c.items[7002] = { name = "Plain Buckler", equipLoc = "INVTYPE_SHIELD", classID = 4 }
+    c.equipped[16], c.equipped[17] = 7001, 7002
+    c.bags = { { id = 990041, bag = 0, slot = 1 } }
+    load(c)
+    local G = c.A.Gear
+    c.A.Char().gearAuto = true
+    -- (Swap for me leaves both hands to a click: the maul's clicked, the server's answer 2 s late)
+    c.A.Bar.Dirty("gear"); tick(c, 2)
+    clickSwap(c, find(shown(c, "gear"), "gear:in:16"), 2); tick(c, 5)
+    assert(c.equipped[16] == 990041 and c.equipped[17] == nil, "the maul on, the buckler to the bags")
+    local home = c.A.Char().gearHome
+    assert(home[16] == 7001 and home[17] == 7002, "both kept for back: " .. tostring(home[16]) .. ", " .. tostring(home[17]))
+    assert(G.held[16] == nil and G.held[17] == nil, "neither hand taken as a change by hand: " .. tostring(G.held[17]))
+    assert(next(G.failed) == nil, "nothing left as refused")
+    c.zone = "Elwynn Forest"; fire(c, "ZONE_CHANGED_NEW_AREA"); tick(c, 5)
+    clickSwap(c, find(shown(c, "gear"), "gear:back:16")); tick(c, 2)
+    assert(c.equipped[16] == 7001 and c.equipped[17] == 7002,
+      "back in Elwynn: the blade and the buckler on: " .. tostring(c.equipped[16]) .. ", " .. tostring(c.equipped[17]))
+    -- (round 5: the pieces back put on stay kept for back; let go here, so a refused swap's own word shows)
+    assert(home[16] == 7001 and home[17] == 7002, "the blade and the buckler it put back still kept: " .. tostring(home[16]) .. ", " .. tostring(home[17]))
+    home[16], home[17] = nil, nil
+    -- (a refused one still counts refused: the slot it would empty kept as it was, nothing kept for back)
+    c.refuse = { [990041] = true }
+    c.zone = "Winterspring"; fire(c, "ZONE_CHANGED_NEW_AREA"); tick(c, 2)
+    clickSwap(c, find(shown(c, "gear"), "gear:in:16"), 2); tick(c, 5)
+    assert(#c.uiErrors == 1 and c.equipped[16] == 7001 and c.equipped[17] == 7002, "refused: once, both hands as they were")
+    assert(G.held[17] == nil and home[17] == nil, "the buckler neither held nor kept: " .. tostring(home[17]))
+    assert(#c.equips == 0, "Swap for me left both hands to the clicks: " .. #c.equips)
+    noErrors(c)
+  end)
+
+  -- (Hollow Reach, a zone the data doesn't name: Ashen Ford learned forest, Deepdelve underground; the forest ring's
+  -- aura 1287704, the underground one 1318480)
+  local function hollow(o)
+    local me = member({ name = o.name or "Fenna", class = "HUNTER", level = 40, auras = o.auras or {} })
+    local c = client({ me = me, zone = "Hollow Reach", db = o.db or {} })
+    c.subzone = o.subzone or "Ashen Ford"
+    biomeItem(c, 990060, "Grove Band", "INVTYPE_FINGER", "Forest")
+    biomeItem(c, 990061, "Grove Boots", "INVTYPE_FEET", "Forest")
+    biomeItem(c, 990062, "Delver Boots", "INVTYPE_FEET", "Underground")
+    c.items[6000] = { name = "Plain Boots", equipLoc = "INVTYPE_FEET" }
+    c.equipped[11], c.equipped[8] = 990060, o.feet or 6000
+    c.bags = {}
+    for i, id in ipairs(o.bags or {}) do c.bags[i] = { id = id, bag = 0, slot = i } end
+    return c, me
+  end
+  local function hollowDB(guid, home)
+    return { acct = { biomePlacesKeyed = true, biomePlaces = { ["Hollow Reach|Ashen Ford"] = { forest = true }, ["Hollow Reach|Deepdelve"] = { underground = true } } },
+      chars = { [guid] = { gearAuto = true, gearHome = home or {} } } }
+  end
+
+  test("0.2.4 biome gear: a subzone carries its zone's biome only while that biome's aura is on you; in without it (another zone, a neighbour that isn't, a login) nothing is carried or swapped", function()
+    local c, me = hollow({ auras = { { id = 1287704, exp = 0 } }, bags = { 990061 } })
+    load(c)
+    c.A.Char().gearAuto = true
+    local G = c.A.Gear
+    tick(c, 8)
+    assert(G.Here().forest and c.equipped[8] == 990061, "Ashen Ford learned forest, the boots on")
+    -- another zone the data doesn't name: the aura goes, the plain boots back
+    c.zone, c.subzone = "Dustmere", "Saltpan"; fire(c, "ZONE_CHANGED_NEW_AREA")
+    tick(c, 1); me.auras = {}; fire(c, "UNIT_AURA", "player"); tick(c, 8)
+    assert(c.equipped[8] == 6000, "away: the plain boots back")
+    local n = #c.equips
+    -- into Cinder Flat, never learned, no forest aura on you as you come in: nothing carried, the plain boots stay
+    c.zone, c.subzone = "Hollow Reach", "Cinder Flat"; fire(c, "ZONE_CHANGED_NEW_AREA")
+    tick(c, 0.5)
+    assert(not G.Here().forest and not G.carried.forest, "in with no forest aura: no forest carried")
+    tick(c, 60)
+    assert(#c.equips == n and c.equipped[8] == 6000 and not G.Here().forest, "a minute on: nothing swapped: " .. (#c.equips - n))
+    -- on to Ember Hollow, the aura still off: the same
+    c.subzone = "Ember Hollow"; fire(c, "ZONE_CHANGED")
+    tick(c, 0.5)
+    assert(not G.Here().forest, "a neighbour with no forest aura: nothing carried")
+    tick(c, 30)
+    assert(#c.equips == n and c.equipped[8] == 6000, "nothing swapped: " .. (#c.equips - n))
+    noErrors(c)
+    -- a login in Cinder Flat, the boots on, the aura off: no forest carried, the plain boots back on
+    local d = hollow({ name = "Wrenna", subzone = "Cinder Flat", feet = 990061, bags = { 6000 }, db = hollowDB("Player-1-Wrenna", { [8] = 6000 }) })
+    load(d)
+    tick(d, 0.5)
+    assert(not d.A.Gear.Here().forest, "a login with no forest aura on: nothing carried")
+    tick(d, 10)
+    assert(d.equipped[8] == 6000, "the Grove Boots off again: " .. tostring(d.equipped[8]))
+    noErrors(d)
+  end)
+
+  test("0.2.4 biome gear: a biome learned in one subzone (a cave's underground) is never carried into another without its aura; one whose aura is on as you cross is", function()
+    -- in Ashen Ford, forest its own word, the forest aura on: no underground, the Delver Boots stay in the bags
+    local c, me = hollow({ name = "Pell", auras = { { id = 1287704, exp = 0 } }, bags = { 990062 }, db = hollowDB("Player-1-Pell") })
+    load(c)
+    local G = c.A.Gear
+    tick(c, 0.5)
+    assert(G.Here().forest and not G.Here().underground, "Ashen Ford: forest, never the cave's underground")
+    tick(c, 8)
+    assert(#c.equips == 0 and c.equipped[8] == 6000, "the Delver Boots never put on: " .. #c.equips)
+    -- over the border into Bramble Rise with the forest aura on: forest carried, still no underground
+    c.subzone = "Bramble Rise"; fire(c, "ZONE_CHANGED")
+    tick(c, 0.5)
+    assert(G.Here().forest and G.carried.forest and not G.Here().underground, "the forest carried, the aura on as you crossed")
+    tick(c, 8)
+    assert(#c.equips == 0 and c.equipped[8] == 6000, "nothing put on: " .. #c.equips)
+    assert(c.env.CuteAurasDB.acct.biomePlaces["Hollow Reach|Bramble Rise"].forest == true, "its aura still on once it settled: learned")
+    -- straight from the cave with its aura on: carried, then judged by a read there
+    c.subzone = "Deepdelve"; fire(c, "ZONE_CHANGED")
+    me.auras = { { id = 1318480, exp = 0 } }; fire(c, "UNIT_AURA", "player")
+    tick(c, 8)
+    assert(c.equipped[8] == 990062, "the cave: the Delver Boots on")
+    local n = #c.equips
+    c.subzone = "Ember Hollow"; fire(c, "ZONE_CHANGED")
+    tick(c, 0.5)
+    assert(G.Here().underground and c.equipped[8] == 990062, "in from the cave with its aura on: carried, the boots kept on")
+    tick(c, 1); me.auras = {}; fire(c, "UNIT_AURA", "player")
+    tick(c, 8)
+    assert(not G.Here().underground and c.equipped[8] == 6000 and #c.equips == n + 1, "the aura went: not here, the plain boots back, once: " .. (#c.equips - n))
+    noErrors(c)
+  end)
+
+  test("0.2.4 /cauras diag: Swap for me's line and each piece's after Biome here, item ids and numbers only", function()
+    local c, me = snowCloak()
+    c.items[249469] = { name = "Frozen Heart of the Mountain", equipLoc = "INVTYPE_TRINKET", spell = 1249110 }
+    c.items[5000] = { name = "Plain Charm", equipLoc = "INVTYPE_TRINKET" }
+    c.equipped[13], c.equipped[14] = 5000, 249469
+    load(c)
+    tick(c, 2)
+    local function diag()
+      c.chat = {}
+      c.env.SlashCmdList.CUTEAURAS("diag")
+      local lines = {}
+      for _, l in ipairs(c.chat) do lines[#lines + 1] = (l:gsub("^|cffff9ad5Cute Auras|r ", "")) end
+      local at
+      for i, l in ipairs(lines) do if l:find("^Biome here: ") then at = i end end
+      assert(at, "the Biome here line: " .. table.concat(lines, " / "))
+      for _, l in ipairs({ lines[at + 1], lines[at + 2] }) do
+        for _, word in ipairs({ "Frost", "Cloak", "Frozen", "Charm", me.name, "Winterspring", "Elwynn" }) do
+          assert(not l:find(word, 1, true), "no name in the diag: " .. l)
+        end
+      end
+      return lines[at + 1], lines[at + 2], lines[at + 3]
+    end
+    local l1, l2, l3 = diag()
+    assert(l1:match("^Swap for me: off; bar gear on; here [%a,]*snowy[%a,]*; icons 1; last off, %d+ s ago$"), l1)
+    assert(l2 == "Piece 249469 worn 14: works here yes; wear yes (IsUsableItem true); bound yes; shows here yes; back none / "
+      .. "Piece 990030 bag: works here yes; wear yes (IsUsableItem false); bound yes; shows here yes; back none / read early 0", l2)
+    assert(l3:find("^Comm sent "), "today's lines go on after them: " .. l3)
+    c.A.Char().gearAuto = true
+    c.A.Bar.Dirty("gear"); tick(c, 4)
+    l1 = diag()
+    assert(l1:match("^Swap for me: on; bar gear on; here [%a,]*snowy[%a,]*; icons 0; last put 990030 on 15, %d+ s ago$"), l1)
+    -- (a piece read before its data: counted)
+    biomeItem(c, 990031, "Frost Hood", "INVTYPE_HEAD", "Snowy", { uncached = true })
+    bagsOf(c, { 5002, 990031 })
+    tick(c, 2)
+    local _, l2b = diag()
+    assert(l2b:find("/ read early 1$"), l2b)
+    -- (on a taxi: why it waited)
+    c.taxi = true
+    c.zone = "Elwynn Forest"; fire(c, "ZONE_CHANGED_NEW_AREA"); tick(c, 4)
+    l1 = diag()
+    assert(l1:match("; last waited: taxi, %d+ s ago$"), l1)
+    noErrors(c)
+  end)
+
+  -- review round 2
+  -- (a level 55 warrior in Elwynn, the Rime Maul for the snow in the bags; o.worn, o.bags, o.db: the client's)
+  local function maulWarrior(o)
+    local me = member({ name = "Grumtoe", class = "WARRIOR", level = 55 })
+    local c = client({ me = me, zone = o.zone or "Elwynn Forest", db = o.db })
+    biomeItem(c, 990041, "Rime Maul", "INVTYPE_2HWEAPON", "Snowy", { classID = 2 })
+    c.items[7001] = { name = "Plain Blade", equipLoc = "INVTYPE_WEAPON", classID = 2 }
+    c.items[7002] = { name = "Plain Buckler", equipLoc = "INVTYPE_SHIELD", classID = 4 }
+    c.items[7003] = { name = "Plain Greatsword", equipLoc = "INVTYPE_2HWEAPON", classID = 2 }
+    c.equipped[16], c.equipped[17] = o.worn[1], o.worn[2]
+    c.bags = {}
+    for i, id in ipairs(o.bags) do c.bags[i] = { id = id, bag = 0, slot = i } end
+    return c, me
+  end
+  -- (the swaps asked of the server since the n-th, "id:slot" each)
+  local function callsSince(c, n)
+    local t = {}
+    for i = n + 1, #c.equips do t[#t + 1] = c.equips[i][1] .. ":" .. c.equips[i][2] end
+    return table.concat(t, ",")
+  end
+
+  test("0.2.4 biome gear: back from a two-hander for here puts your plain two-hander back alone, never a shield worn long before beside it", function()
+    local c = maulWarrior({ worn = { 7001 }, bags = { 990041, 7002, 7003 } })
+    load(c)
+    c.A.Char().gearAuto = true
+    tick(c, 2)
+    local home = c.A.Char().gearHome
+    -- sword and board by hand, then the plain greatsword by hand (the buckler to the bags)
+    c.equipNow(7002, 17); tick(c, 1)
+    assert(home[17] == 7002, "the buckler on by hand: the off hand's piece")
+    c.equipNow(7003, 16); tick(c, 1)
+    assert(c.equipped[16] == 7003 and c.equipped[17] == nil, "the greatsword on, the buckler off")
+    -- (round 5: a two-hander on by hand forgets no off hand, as a fishing pole worn a moment must not; back never puts
+    -- it on beside a two-hander)
+    assert(home[16] == 7003 and home[17] == 7002, "a plain two-hander on by hand: the greatsword kept, the buckler not forgotten: " .. tostring(home[17]))
+    -- the snow: the maul's click for the greatsword; out of it: the greatsword's back, alone (Swap for me leaves both
+    -- to a click)
+    c.zone = "Winterspring"; fire(c, "ZONE_CHANGED_NEW_AREA"); tick(c, 6)
+    clickSwap(c, find(shown(c, "gear"), "gear:in:16")); tick(c, 2)
+    assert(c.equipped[16] == 990041, "the maul on in the snow")
+    c.zone = "Elwynn Forest"; fire(c, "ZONE_CHANGED_NEW_AREA"); tick(c, 6)
+    local back = find(shown(c, "gear"), "gear:back:16")
+    assert(back and back.click.macro == "/equipslot 16 item:7003", "the greatsword back alone: " .. tostring(back and back.click.macro))
+    clickSwap(c, back); tick(c, 2)
+    assert(c.equipped[16] == 7003 and c.equipped[17] == nil, "the greatsword on, no buckler: " .. tostring(c.equipped[17]))
+    -- the blade by hand over the greatsword (the off hand empty), the snow and out: the blade back, still no buckler
+    c.equipNow(7001, 16); tick(c, 1)
+    c.zone = "Winterspring"; fire(c, "ZONE_CHANGED_NEW_AREA"); tick(c, 6)
+    clickSwap(c, find(shown(c, "gear"), "gear:in:16")); tick(c, 2)
+    assert(c.equipped[16] == 990041, "the maul on over the blade")
+    c.zone = "Elwynn Forest"; fire(c, "ZONE_CHANGED_NEW_AREA"); tick(c, 6)
+    back = find(shown(c, "gear"), "gear:back:16")
+    assert(back and back.click.macro == "/equipslot 16 item:7001", "the blade back alone, as you wore it: " .. tostring(back and back.click.macro))
+    clickSwap(c, back); tick(c, 2)
+    assert(c.equipped[16] == 7001 and c.equipped[17] == nil, "the blade on, no buckler: " .. tostring(c.equipped[17]))
+    assert(#c.equips == 0, "Swap for me left both hands to the clicks: " .. callsSince(c, 0))
+    noErrors(c)
+    -- a shield kept for the off hand by an older version, the greatsword worn: back is the greatsword alone, a click too
+    local d = maulWarrior({ worn = { 7003 }, bags = { 990041, 7002 },
+      db = { chars = { ["Player-1-Grumtoe"] = { gearHome = { [16] = 7001, [17] = 7002 } } } } })
+    load(d)
+    tick(d, 2)
+    d.zone = "Winterspring"; fire(d, "ZONE_CHANGED_NEW_AREA"); tick(d, 1)
+    local r = find(shown(d, "gear"), "gear:in:16")
+    assert(r, "the maul offered: " .. keysOf(shown(d, "gear")))
+    d.click(icon(d, "own", r.key))
+    d.equipNow(990041, 16)
+    tick(d, 2)
+    assert(d.A.Char().gearHome[16] == 7003, "the greatsword kept for back")
+    d.zone = "Elwynn Forest"; fire(d, "ZONE_CHANGED_NEW_AREA"); tick(d, 1)
+    back = find(shown(d, "gear"), "gear:back:16")
+    assert(back and back.equip17 == nil and back.click.macro == "/equipslot 16 item:7003",
+      "the greatsword back alone: " .. tostring(back and back.click.macro))
+    noErrors(d)
+  end)
+
+  test("0.2.4 biome gear: a two-hander over an off hand only with a free slot in a plain bag, never one in a quiver, soul or herb bag", function()
+    local c = maulWarrior({ zone = "Winterspring", worn = { 7001, 7002 }, bags = { 990041 } })
+    -- (the backpack full; bag 1 an herb bag with 6 free slots, its family 32: the buckler can't go there, and the
+    -- server says the bags are full)
+    local free = { [0] = { 0, 0 }, [1] = { 6, 32 } }
+    c.env.C_Container.GetContainerNumFreeSlots = function(bag) local f = free[bag]; if f then return f[1], f[2] end return 0, 0 end
+    c.refuse = { [990041] = true }
+    load(c)
+    c.A.Char().gearAuto = true
+    c.A.Bar.Dirty("gear"); tick(c, 70)
+    assert(#shown(c, "gear") == 0, "no room for the buckler: no swap: " .. keysOf(shown(c, "gear")))
+    assert(#c.equips == 0 and #c.uiErrors == 0, "never tried: " .. #c.equips .. " tries, " .. #c.uiErrors .. " red errors")
+    -- a quiver's and a soul bag's free slots: the same
+    free[1], free[2] = { 4, 1 }, { 3, 4 }
+    fire(c, "BAG_UPDATE_DELAYED"); tick(c, 5)
+    assert(#shown(c, "gear") == 0 and #c.equips == 0, "a quiver or a soul bag: no swap: " .. keysOf(shown(c, "gear")))
+    -- one free slot in a plain bag (family 0): the maul offered (Swap for me leaves it to a click), the click puts it
+    -- on, the buckler to the bags
+    free[3] = { 1, 0 }
+    c.refuse = nil
+    fire(c, "BAG_UPDATE_DELAYED"); tick(c, 5)
+    local r = find(shown(c, "gear"), "gear:in:16")
+    assert(r and #c.equips == 0, "a plain bag's free slot: the maul offered: " .. keysOf(shown(c, "gear")))
+    clickSwap(c, r); tick(c, 2)
+    assert(c.equipped[16] == 990041 and c.equipped[17] == nil and #c.uiErrors == 0, "a plain bag's free slot: the maul on: " .. tostring(c.equipped[16]))
+    noErrors(c)
+  end)
+
+  test("0.2.4 Swap for me: a piece not yet bound to you never takes the slot from your bound one for here", function()
+    local c = snowCloak()
+    c.items[990030].ilvl = 40
+    biomeItem(c, 990032, "Glacier Shroud", "INVTYPE_CLOAK", "Snowy", { ilvl = 48 })
+    c.bags[2] = { id = 990032, bag = 0, slot = 2, boe = true }
+    load(c)
+    tick(c, 2)
+    -- Swap for me off: the higher item level offered, a click of yours
+    local gear = shown(c, "gear")
+    assert(#gear == 1 and gear[1].item == 990032 and gear[1].unbound, "off: the higher item level for a click: " .. keysOf(gear))
+    -- on: the bound cloak for here put on, nothing to bind
+    c.A.Char().gearAuto = true
+    c.A.Bar.Dirty("gear"); tick(c, 10)
+    assert(c.equipped[15] == 990030 and c.bindPopups == 0, "the bound Frost Cloak on for you: " .. tostring(c.equipped[15]) .. ", " .. c.bindPopups .. " bind popups")
+    assert(callsSince(c, 0) == "990030:15", "one swap: " .. callsSince(c, 0))
+    assert(c.A.Char().gearHome[15] == 5002, "the plain cloak kept for back")
+    noErrors(c)
+  end)
+
+  test("0.2.4 Thorns: a tank druid who keeps it up and gives the group none sees theirs alone, never a druid without Cute Auras as well", function()
+    for _, how in ipairs({ "its duty on Never", "buffs you give the group off", "the defaults" }) do
+      local me = member({ name = "Briarhusk", class = "DRUID", level = 40, guid = "Player-1-TE1" })
+      local R = member({ name = "Lichenmoss", class = "DRUID", level = 40, guid = "Player-1-TE2" })
+      local db = { chars = { ["Player-1-TE1"] = { role = "tank" } }, settings = { never = {} } }
+      if how == "its duty on Never" then db.settings.never["duty:thorns"] = "Thorns" end
+      if how == "buffs you give the group off" then db.settings.group = false end
+      local c = thornsDruid({ me = me, group = { me, R }, db = db })
+      local mine = how == "the defaults" and "duty:thorns" or "habit:Thorns"
+      assert(c.A.Char().habit.Thorns and c.A.Char().habit.Thorns.hits == 2, how .. ": your own Thorns learned")
+      auraGone(c, me, 8914); tick(c, 0.2)
+      assert(thornsKeys(c) == mine, how .. ": gone: yours at once: " .. thornsKeys(c))
+      tick(c, 32)
+      assert(thornsKeys(c) == mine, how .. ": half a minute on, yours alone: " .. thornsKeys(c))
+      noErrors(c)
+    end
+    -- a tank druid who never keeps it up on themselves, its duty on Never: the other druid's asks it
+    local me = member({ name = "Briarhusk", class = "DRUID", level = 40, guid = "Player-1-TE3" })
+    local R = member({ name = "Lichenmoss", class = "DRUID", level = 40, guid = "Player-1-TE4" })
+    local c = thornsDruid({ me = me, group = { me, R }, noThorns = true,
+      db = { chars = { ["Player-1-TE3"] = { role = "tank" } }, settings = { never = { ["duty:thorns"] = "Thorns" } } } })
+    tick(c, 32)
+    assert(c.A.Char().habit.Thorns == nil and thornsKeys(c) == "from:thorns", "not yours to keep up: theirs: " .. thornsKeys(c))
+    noErrors(c)
+  end)
+
+  test("0.2.4 Swap for me: a swap of its own in a subzone the zone's biome is carried into keeps what you came in with, so a read there still says not here", function()
+    local db = { acct = { biomePlacesKeyed = true, biomePlaces = { ["Hollow Reach|Ashen Ford"] = { forest = true } } },
+      chars = { ["Player-1-Quilla"] = { gearAuto = true, gearHome = {} } } }
+    local me = member({ name = "Quilla", class = "HUNTER", level = 40, guid = "Player-1-Quilla" })
+    local c = client({ me = me, zone = "Hollow Reach", db = db })
+    c.subzone = "Ember Hollow"
+    biomeItem(c, 990060, "Grove Band", "INVTYPE_FINGER", "Forest")
+    biomeItem(c, 990061, "Grove Boots", "INVTYPE_FEET", "Forest")
+    biomeItem(c, 990063, "Grove Gloves", "INVTYPE_HAND", "Forest")
+    c.items[6000] = { name = "Plain Boots", equipLoc = "INVTYPE_FEET" }
+    c.items[6001] = { name = "Plain Gloves", equipLoc = "INVTYPE_HAND" }
+    c.items[6002] = { name = "Plain Band", equipLoc = "INVTYPE_FINGER" }
+    c.equipped[11], c.equipped[8], c.equipped[10] = 6002, 6000, 6001
+    c.bags = { { id = 990060, bag = 0, slot = 1 }, { id = 990061, bag = 0, slot = 2 }, { id = 990063, bag = 0, slot = 3 } }
+    load(c)
+    tick(c, 8)
+    -- (the server: the forest's aura on you while you stand in Ashen Ford with a forest piece worn, off elsewhere)
+    local GROVE = { [990060] = true, [990061] = true, [990063] = true }
+    local function walk(seconds)
+      for _ = 1, math.floor(seconds * 10 + 0.5) do
+        tick(c, 0.1)
+        local wornGrove = false
+        for s = 1, 18 do if GROVE[c.equipped[s] or 0] then wornGrove = true end end
+        local want = c.subzone == "Ashen Ford" and wornGrove
+        if want ~= (#me.auras > 0) then me.auras = want and { { id = 1287704, exp = 0 } } or {}; fire(c, "UNIT_AURA", "player") end
+      end
+    end
+    local function groveOn(n)
+      for i = n + 1, #c.equips do if GROVE[c.equips[i][1]] then return true end end
+      return false
+    end
+    local places = c.env.CuteAurasDB.acct.biomePlaces
+    -- through Ashen Ford while the set goes on, one piece each 3 s: on into Cinder Flat 2 s in, the band on, the rest
+    -- still in the bags
+    c.subzone = "Ashen Ford"; fire(c, "ZONE_CHANGED"); walk(2)
+    assert(#me.auras == 1 and c.equipped[8] == 6000, "the band on, its aura on, the boots still in the bags")
+    c.subzone = "Cinder Flat"; fire(c, "ZONE_CHANGED"); walk(30)
+    assert(places["Hollow Reach|Cinder Flat"] and places["Hollow Reach|Cinder Flat"].forest == false,
+      "a read there said not here, a swap of its own there or not: " .. tostring(places["Hollow Reach|Cinder Flat"] and places["Hollow Reach|Cinder Flat"].forest))
+    assert(c.equipped[8] == 6000 and c.equipped[10] == 6001, "the plain boots and gloves on")
+    -- the next pass the same way: nothing for the forest put on in Cinder Flat, the boots from Ashen Ford back, once
+    c.subzone = "Ashen Ford"; fire(c, "ZONE_CHANGED"); walk(2)
+    assert(c.equipped[8] == 990061, "Ashen Ford again: the boots on")
+    local n = #c.equips
+    c.subzone = "Cinder Flat"; fire(c, "ZONE_CHANGED"); walk(30)
+    assert(not groveOn(n) and callsSince(c, n) == "6000:8", "Cinder Flat: the plain boots back, nothing put on: " .. callsSince(c, n))
+    noErrors(c)
+  end)
+
+  -- review round 3
+  test("0.2.4 biome gear: back to a two-hander over a worn off hand waits for a free bag slot, never offered to be refused at each border; the off hand it pushes off is ours", function()
+    local me = member({ name = "Quillon", class = "MAGE", level = 55 })
+    local c = client({ me = me, zone = "Winterspring" })
+    biomeItem(c, 990070, "Rime Scepter", "INVTYPE_WEAPONMAINHAND", "Snowy", { classID = 2 })
+    biomeItem(c, 990071, "Rime Orb", "INVTYPE_HOLDABLE", "Snowy", { classID = 4 })
+    c.items[7004] = { name = "Plain Staff", equipLoc = "INVTYPE_2HWEAPON", classID = 2 }
+    c.equipped[16] = 7004
+    c.bags = { { id = 990070, bag = 0, slot = 1 }, { id = 990071, bag = 0, slot = 2 } }
+    load(c)
+    local G = c.A.Gear
+    c.A.Char().gearAuto = true
+    -- (Swap for me leaves both hands to a click: the scepter's, then the orb's)
+    c.A.Bar.Dirty("gear"); tick(c, 2)
+    clickSwap(c, find(shown(c, "gear"), "gear:in:16")); tick(c, 2)
+    clickSwap(c, find(shown(c, "gear"), "gear:in:17")); tick(c, 2)
+    assert(c.equipped[16] == 990070 and c.equipped[17] == 990071, "in the snow: the scepter, then the orb beside it")
+    assert(c.A.Char().gearHome[16] == 7004, "the staff kept for back")
+    -- (the bags full: the staff back has no room for the orb, and the server would say so)
+    c.freeSlots = 0
+    c.refuse = { [7004] = true }
+    c.zone = "Elwynn Forest"; fire(c, "ZONE_CHANGED_NEW_AREA")
+    local n = #c.equips
+    tick(c, 10)
+    for i = 1, 5 do c.subzone = "Glade " .. i; fire(c, "ZONE_CHANGED"); tick(c, 5) end
+    tick(c, 60)
+    assert(callsSince(c, n) == "" and #c.uiErrors == 0, "never tried with no room: " .. callsSince(c, n) .. "; " .. #c.uiErrors .. " red errors")
+    assert(not find(shown(c, "gear"), "gear:back:16"), "no swap back shown: " .. keysOf(shown(c, "gear")))
+    -- a bag slot freed: the staff's back offered, its click puts the staff on, the orb to the bags, as a swap of ours
+    c.freeSlots, c.refuse = nil, nil
+    fire(c, "BAG_UPDATE_DELAYED"); tick(c, 5)
+    local back = find(shown(c, "gear"), "gear:back:16")
+    assert(back and callsSince(c, n) == "", "room now: the staff's back offered, left to a click: " .. keysOf(shown(c, "gear")))
+    clickSwap(c, back); tick(c, 2)
+    assert(c.equipped[16] == 7004 and c.equipped[17] == nil, "room now: the staff back: " .. tostring(c.equipped[16]))
+    assert(G.held[17] == nil and next(G.failed) == nil, "the orb it pushed off is ours, never a change by hand: " .. tostring(G.held[17]))
+    noErrors(c)
+  end)
+
+  test("0.2.4 Swap for me: a worn piece whose biome aura is on you stays on until the place settles, so a place the data doesn't name (or a biome it doesn't give one) is learned from it", function()
+    local me = member({ name = "Tamsin", class = "HUNTER", level = 40 })
+    local c = client({ me = me, zone = "Elwynn Forest" })
+    biomeItem(c, 990060, "Grove Band", "INVTYPE_FINGER", "Forest")
+    c.items[6002] = { name = "Plain Band", equipLoc = "INVTYPE_FINGER" }
+    c.items[6003] = { name = "Other Band", equipLoc = "INVTYPE_FINGER" }
+    c.equipped[11], c.equipped[12] = 6002, 6003
+    c.bags = { { id = 990060, bag = 0, slot = 1 } }
+    load(c)
+    c.A.Char().gearAuto = true
+    local G = c.A.Gear
+    -- (the server: the forest's aura on you while the band is worn in a forest place, Elwynn and Hollow Reach's Ashen
+    -- Ford alike; the haunted one while the shawl is worn in Elwynn's Mirkwell)
+    local FOREST = { ["Elwynn Forest"] = true, ["Hollow Reach|Ashen Ford"] = true }
+    local function walk(seconds)
+      for _ = 1, math.floor(seconds * 10 + 0.5) do
+        tick(c, 0.1)
+        local auras = {}
+        if (FOREST[c.zone] or FOREST[c.zone .. "|" .. c.subzone]) and c.equipped[11] == 990060 then auras[#auras + 1] = { id = 1287704, exp = 0 } end
+        if c.zone == "Elwynn Forest" and c.subzone == "Mirkwell" and c.equipped[15] == 990064 then auras[#auras + 1] = { id = 1307199, exp = 0 } end
+        if #auras ~= #me.auras then me.auras = auras; fire(c, "UNIT_AURA", "player") end
+      end
+    end
+    walk(5)
+    assert(c.equipped[11] == 990060 and c.A.Char().gearHome[11] == 6002, "Elwynn: the band on, the plain band kept for back")
+    local n = #c.equips
+    local places = c.env.CuteAurasDB.acct.biomePlaces
+    -- into a zone the data doesn't name, its forest only the server's aura shows: the band stays on, the place learned
+    c.zone, c.subzone = "Hollow Reach", "Ashen Ford"; fire(c, "ZONE_CHANGED_NEW_AREA")
+    walk(10)
+    assert(callsSince(c, n) == "" and c.equipped[11] == 990060, "the band kept on while its aura is: " .. callsSince(c, n))
+    assert(places["Hollow Reach|Ashen Ford"] and places["Hollow Reach|Ashen Ford"].forest == true and G.Here().forest, "Ashen Ford learned forest")
+    -- on into Cinder Flat, where the server takes the aura off: the plain band back, once, after a read there said so
+    c.subzone = "Cinder Flat"; fire(c, "ZONE_CHANGED")
+    walk(10)
+    assert(callsSince(c, n) == "6002:11" and places["Hollow Reach|Cinder Flat"].forest == false, "Cinder Flat: the plain band back once: " .. callsSince(c, n))
+    noErrors(c)
+    -- a login in a haunted subzone of Elwynn, which the data names forest alone, the shawl on (the plain cloak kept for
+    -- back): it stays on there, and Mirkwell is learned haunted
+    me = member({ name = "Tamsin", class = "HUNTER", level = 40, guid = "Player-1-TM1" })
+    c = client({ me = me, zone = "Elwynn Forest", db = { chars = { ["Player-1-TM1"] = { gearAuto = true, gearHome = { [15] = 5002 } } } } })
+    c.subzone = "Mirkwell"
+    biomeItem(c, 990064, "Gloom Shawl", "INVTYPE_CLOAK", "Haunted")
+    c.items[5002] = { name = "Plain Cloak", equipLoc = "INVTYPE_CLOAK" }
+    c.equipped[15] = 990064
+    c.bags = { { id = 5002, bag = 0, slot = 1 } }
+    me.auras = { { id = 1307199, exp = 0 } }
+    load(c)
+    walk(10)
+    places = c.env.CuteAurasDB.acct.biomePlaces
+    assert(callsSince(c, 0) == "" and c.equipped[15] == 990064, "the shawl kept on in Mirkwell: " .. callsSince(c, 0))
+    assert(places["Elwynn Forest|Mirkwell"] and places["Elwynn Forest|Mirkwell"].haunted == true and c.A.Gear.Here().haunted, "Mirkwell learned haunted")
+    noErrors(c)
+  end)
+
+  test("0.2.4 Swap for me: a slot you changed by hand stays yours over a /reload in the same place, until the biomes where you stand change", function()
+    local db = {}
+    local c = snowCloak({ db = db })
+    load(c)
+    c.A.Char().gearAuto = true
+    c.A.Bar.Dirty("gear"); tick(c, 5)
+    assert(c.equipped[15] == 990030, "Swap for me puts the Frost Cloak on")
+    c.equipNow(5002, 15); tick(c, 30)
+    assert(c.equipped[15] == 5002 and c.A.Gear.held[15], "your own cloak back on by hand: left alone")
+    -- (a /reload: the same saved data, the same gear and bags)
+    local d = snowCloak({ db = db })
+    d.equipped[15], d.bags = c.equipped[15], c.bags
+    load(d)
+    tick(d, 30)
+    assert(#d.equips == 0 and d.equipped[15] == 5002, "after the reload, still yours: " .. callsSince(d, 0))
+    -- out of the snow and back: the biomes changed, so Swap for me puts it on again
+    d.zone = "Elwynn Forest"; fire(d, "ZONE_CHANGED_NEW_AREA"); tick(d, 5)
+    d.zone = "Winterspring"; fire(d, "ZONE_CHANGED_NEW_AREA"); tick(d, 5)
+    assert(callsSince(d, 0) == "990030:15" and d.equipped[15] == 990030, "the snow again: the Frost Cloak on: " .. callsSince(d, 0))
+    noErrors(d)
+  end)
+
+  test("0.2.4 biome gear: a timed biome aura that runs out after a subzone border never saves not here for it; one on once it settled still proves the biome", function()
+    -- (Photosynthesized, the Mysticbloom Seed's forest buff: timed, 10 min, and the forest's gated aura)
+    local c, me = hollow({ name = "Odile", db = hollowDB("Player-1-Odile") })
+    load(c)
+    tick(c, 5)
+    -- the seed's buff on in Ashen Ford, 2 s left as you cross into Bramble Rise: it runs out there
+    me.auras = { { id = 1302875, exp = c.clock + 3 } }; fire(c, "UNIT_AURA", "player"); tick(c, 1)
+    c.subzone = "Bramble Rise"; fire(c, "ZONE_CHANGED"); tick(c, 2)
+    me.auras = {}; fire(c, "UNIT_AURA", "player"); tick(c, 8)
+    local places = c.env.CuteAurasDB.acct.biomePlaces
+    local word = places["Hollow Reach|Bramble Rise"] and places["Hollow Reach|Bramble Rise"].forest
+    assert(word == nil, "no word on the forest from a buff that ran out: " .. tostring(word))
+    -- the seed used again in Bramble Rise: on there, it proves the forest
+    me.auras = { { id = 1302875, exp = c.clock + 600 } }; fire(c, "UNIT_AURA", "player"); tick(c, 5)
+    word = places["Hollow Reach|Bramble Rise"] and places["Hollow Reach|Bramble Rise"].forest
+    assert(word == true, "a timed aura on once it settled: learned: " .. tostring(word))
+    noErrors(c)
+  end)
+
+  test("0.2.4 biome gear: a place the data names is never stored; with 200 places learned, a new one takes the place of the one longest unheard of", function()
+    -- in Elwynn, which the data names forest, the band's aura on through six subzones: nothing kept for them
+    local me = member({ name = "Pellow", class = "HUNTER", level = 40, auras = { { id = 1287704, exp = 0 } } })
+    local c = client({ me = me, zone = "Elwynn Forest", db = {} })
+    biomeItem(c, 990060, "Grove Band", "INVTYPE_FINGER", "Forest")
+    c.equipped[11] = 990060
+    load(c)
+    for i = 1, 6 do c.subzone = "Glade " .. i; fire(c, "ZONE_CHANGED"); tick(c, 5) end
+    assert(c.A.Gear.LearnedCount() == 0, "nothing kept where the data names the forest: " .. c.A.Gear.LearnedCount())
+    noErrors(c)
+    -- 200 places learned before (an older version's, in zones the data names), Ashen Ford heard of lately
+    local places = { ["Hollow Reach|Ashen Ford"] = { forest = true, seen = 7 } }
+    for i = 1, 199 do places["Elwynn Forest|Glade " .. i] = { forest = true } end
+    local db = { acct = { biomePlacesKeyed = true, biomePlaces = places, biomeSeen = 7 },
+      chars = { ["Player-1-Pellow2"] = { gearAuto = true, gearHome = { [8] = 6000 } } } }
+    me = member({ name = "Pellow", class = "HUNTER", level = 40, guid = "Player-1-Pellow2", auras = { { id = 1287704, exp = 0 } } })
+    c = client({ me = me, zone = "Hollow Reach", db = db })
+    c.subzone = "Ember Hollow"
+    biomeItem(c, 990061, "Grove Boots", "INVTYPE_FEET", "Forest")
+    biomeItem(c, 990063, "Grove Gloves", "INVTYPE_HAND", "Forest")
+    c.items[6000] = { name = "Plain Boots", equipLoc = "INVTYPE_FEET" }
+    c.items[6001] = { name = "Plain Gloves", equipLoc = "INVTYPE_HAND" }
+    c.equipped[8], c.equipped[10] = 990061, 6001
+    c.bags = { { id = 6000, bag = 0, slot = 1 }, { id = 990063, bag = 0, slot = 2 } }
+    load(c)
+    tick(c, 20)
+    local word = places["Hollow Reach|Ember Hollow"] and places["Hollow Reach|Ember Hollow"].forest
+    assert(word == true and c.A.Gear.Here().forest, "Ember Hollow learned with 200 kept: " .. tostring(word))
+    assert(c.equipped[8] == 990061 and c.equipped[10] == 990063, "the boots kept on, the gloves put on: " .. callsSince(c, 0))
+    assert(c.A.Gear.LearnedCount() == 200 and places["Hollow Reach|Ashen Ford"], "still 200, Ashen Ford kept: " .. c.A.Gear.LearnedCount())
+    noErrors(c)
+  end)
+
+  -- review round 4
+  test("0.2.4 Swap for me: a piece for here not yet bound to you leaves the slot to back, so the piece you wore before it goes back on", function()
+    local c = snowCloak({ zone = "Elwynn Forest", db = { chars = { ["Player-1-Fenna"] = { gearAuto = true, gearHome = { [15] = 5002 } } } } })
+    c.equipped[15] = 990030
+    biomeItem(c, 990204, "Grove Cape", "INVTYPE_CLOAK", "Forest")
+    c.bags = { { id = 5002, bag = 0, slot = 1 }, { id = 990204, bag = 0, slot = 2, boe = true } }
+    load(c)
+    tick(c, 10)
+    assert(callsSince(c, 0) == "5002:15" and c.equipped[15] == 5002 and c.bindPopups == 0,
+      "the plain cloak back, the cape left in the bags: " .. callsSince(c, 0) .. "; " .. c.bindPopups .. " bind popups; last " .. tostring(c.A.Gear.last.what))
+    -- the cape still offered over it, for a click of yours
+    local gear = shown(c, "gear")
+    assert(#gear == 1 and gear[1].key == "gear:in:15" and gear[1].item == 990204 and gear[1].unbound, "the cape for a click: " .. keysOf(gear))
+    tick(c, 30)
+    assert(callsSince(c, 0) == "5002:15", "nothing more: " .. callsSince(c, 0))
+    noErrors(c)
+  end)
+
+  test("0.2.4 Swap for me: three swaps it leaves to you fill the gear icons, and the piece you wore before still goes back on", function()
+    local c = snowCloak({ zone = "Elwynn Forest", db = { chars = { ["Player-1-Fenna"] = { gearAuto = true, gearHome = { [15] = 5002 } } } } })
+    c.equipped[15] = 990030
+    biomeItem(c, 990201, "Grove Hood", "INVTYPE_HEAD", "Forest")
+    biomeItem(c, 990202, "Grove Vest", "INVTYPE_CHEST", "Forest")
+    biomeItem(c, 990203, "Grove Gloves", "INVTYPE_HAND", "Forest")
+    c.bags = { { id = 5002, bag = 0, slot = 1 }, { id = 990201, bag = 0, slot = 2, boe = true },
+      { id = 990202, bag = 0, slot = 3, boe = true }, { id = 990203, bag = 0, slot = 4, boe = true } }
+    load(c)
+    tick(c, 10)
+    assert(keysOf(shown(c, "gear")) == "gear:in:1,gear:in:5,gear:in:10", "the three not yet bound shown: " .. keysOf(shown(c, "gear")))
+    assert(callsSince(c, 0) == "5002:15" and c.equipped[15] == 5002 and c.bindPopups == 0,
+      "the plain cloak back past the three icons: " .. callsSince(c, 0) .. "; last " .. tostring(c.A.Gear.last.what))
+    noErrors(c)
+    -- (Never on the Frost Cloak: its back never done, shown or not)
+    local d = snowCloak({ zone = "Elwynn Forest", db = { chars = { ["Player-1-Fenna"] = { gearAuto = true, gearHome = { [15] = 5002 } } },
+      settings = { never = { ["gear:990030"] = "Frost Cloak" } } } })
+    d.equipped[15] = 990030
+    biomeItem(d, 990201, "Grove Hood", "INVTYPE_HEAD", "Forest")
+    biomeItem(d, 990202, "Grove Vest", "INVTYPE_CHEST", "Forest")
+    biomeItem(d, 990203, "Grove Gloves", "INVTYPE_HAND", "Forest")
+    d.bags = { { id = 5002, bag = 0, slot = 1 }, { id = 990201, bag = 0, slot = 2, boe = true },
+      { id = 990202, bag = 0, slot = 3, boe = true }, { id = 990203, bag = 0, slot = 4, boe = true } }
+    load(d)
+    tick(d, 10)
+    assert(callsSince(d, 0) == "" and d.equipped[15] == 990030, "Never on it: left on: " .. callsSince(d, 0))
+    noErrors(d)
+  end)
+
+  test("0.2.4 Swap for me: at a border a trinket whose aura is still on waits out the settle, so a new one for here never goes over your ready on-use trinket", function()
+    local me = member({ name = "Marrowby", class = "MAGE", level = 55 })
+    local c = client({ me = me, zone = "Winterspring" })
+    biomeItem(c, 990101, "Rime Charm", "INVTYPE_TRINKET", "Snowy")
+    biomeItem(c, 990102, "Gloom Charm", "INVTYPE_TRINKET", "Haunted")
+    c.items[5101] = { name = "Plain Charm", equipLoc = "INVTYPE_TRINKET" }
+    c.items[5102] = { name = "Ready Idol", equipLoc = "INVTYPE_TRINKET", spell = 12345 }
+    c.equipped[13], c.equipped[14] = 5101, 5102
+    c.bags = { { id = 990101, bag = 0, slot = 1 }, { id = 990102, bag = 0, slot = 2 } }
+    load(c)
+    c.A.Char().gearAuto = true
+    -- (the server: each charm's aura while it is worn in its place, put on or taken off lag seconds after a border)
+    local lagUntil = -1
+    local function walk(seconds)
+      for _ = 1, math.floor(seconds * 10 + 0.5) do
+        tick(c, 0.1)
+        if c.clock >= lagUntil then
+          local auras = {}
+          if c.zone == "Winterspring" and (c.equipped[13] == 990101 or c.equipped[14] == 990101) then auras[#auras + 1] = { id = 1306905, exp = 0 } end
+          if c.zone == "Duskwood" and (c.equipped[13] == 990102 or c.equipped[14] == 990102) then auras[#auras + 1] = { id = 1307199, exp = 0 } end
+          if #auras ~= #me.auras or (auras[1] and auras[1].id ~= me.auras[1].id) then me.auras = auras; fire(c, "UNIT_AURA", "player") end
+        end
+      end
+    end
+    for _, lag in ipairs({ 0.6, 0, 2.5 }) do
+      c.zone = "Winterspring"; fire(c, "ZONE_CHANGED_NEW_AREA"); walk(15)
+      assert(c.equipped[13] == 990101 and c.equipped[14] == 5102, "the snow: the Rime Charm over the plain one, the idol kept: " .. tostring(c.equipped[13]) .. ", " .. tostring(c.equipped[14]))
+      local n = #c.equips
+      c.zone = "Duskwood"; lagUntil = c.clock + lag; fire(c, "ZONE_CHANGED_NEW_AREA")
+      walk(15)
+      assert(callsSince(c, n) == "990102:13" and c.equipped[14] == 5102,
+        "lag " .. lag .. ": the Gloom Charm over the Rime Charm, the idol kept on: " .. callsSince(c, n))
+      assert(c.A.Char().gearHome[13] == 5101 and c.A.Char().gearHome[14] == nil, "the plain charm still kept for back, nothing for the idol")
+    end
+    noErrors(c)
+  end)
+
+  test("0.2.4 biome gear: a two-hander going back takes no off hand for here first; full bags hold that back and the off hand's swap shows", function()
+    local function caster(o)
+      local me = member({ name = "Tessaly", class = "MAGE", level = 55 })
+      local c = client({ me = me, zone = "Winterspring" })
+      biomeItem(c, 990070, "Rime Scepter", "INVTYPE_WEAPONMAINHAND", "Snowy", { classID = 2 })
+      biomeItem(c, 990071, "Rime Orb", "INVTYPE_HOLDABLE", "Snowy", { classID = 4 })
+      biomeItem(c, 990072, "Dusk Orb", "INVTYPE_HOLDABLE", "Haunted", { classID = 4 })
+      c.items[7004] = { name = "Plain Staff", equipLoc = "INVTYPE_2HWEAPON", classID = 2 }
+      c.equipped[16] = 7004
+      c.bags = { { id = 990070, bag = 0, slot = 1 }, { id = 990071, bag = 0, slot = 2 }, { id = 990072, bag = 0, slot = 3 } }
+      load(c)
+      c.A.Char().gearAuto = true
+      -- (Swap for me leaves both hands to a click: the scepter's, then the orb's)
+      c.A.Bar.Dirty("gear"); tick(c, 2)
+      clickSwap(c, find(shown(c, "gear"), "gear:in:16")); tick(c, 2)
+      clickSwap(c, find(shown(c, "gear"), "gear:in:17")); tick(c, 2)
+      assert(c.equipped[16] == 990070 and c.equipped[17] == 990071, "the snow: the scepter and the orb")
+      return c
+    end
+    local c = caster()
+    c.zone = "Duskwood"; fire(c, "ZONE_CHANGED_NEW_AREA"); tick(c, 20)
+    assert(keysOf(shown(c, "gear")) == "gear:back:16" and #c.equips == 0, "the staff back alone, left to a click: " .. keysOf(shown(c, "gear")))
+    clickSwap(c, find(shown(c, "gear"), "gear:back:16")); tick(c, 5)
+    assert(c.equipped[16] == 7004 and c.equipped[17] == nil and #shown(c, "gear") == 0,
+      "the staff back, no orb on and off: " .. keysOf(shown(c, "gear")))
+    noErrors(c)
+    -- Swap for me off: the staff back alone offered, no orb beside the scepter to click first
+    c = caster()
+    c.A.Char().gearAuto = false
+    c.zone = "Duskwood"; fire(c, "ZONE_CHANGED_NEW_AREA"); tick(c, 5)
+    assert(keysOf(shown(c, "gear")) == "gear:back:16", "off: the staff back alone: " .. keysOf(shown(c, "gear")))
+    noErrors(c)
+    -- the bags full: no staff back yet, so the Dusk Orb's swap over the Rime Orb shows, and its click puts it on
+    c = caster()
+    c.freeSlots = 0
+    c.zone = "Duskwood"; fire(c, "ZONE_CHANGED_NEW_AREA"); tick(c, 20)
+    assert(keysOf(shown(c, "gear")) == "gear:in:17" and #c.equips == 0, "full bags: the Dusk Orb offered: " .. keysOf(shown(c, "gear")))
+    clickSwap(c, find(shown(c, "gear"), "gear:in:17")); tick(c, 2)
+    assert(c.equipped[16] == 990070 and c.equipped[17] == 990072, "full bags: the Dusk Orb on beside the scepter: " .. tostring(c.equipped[17]))
+    noErrors(c)
+  end)
+
+  -- review round 5
+  -- (a fishing pole: a plain two-hander, class 2 subclass 20, worn a moment to fish)
+  local function pole(c) c.items[7010] = { name = "Plain Pole", equipLoc = "INVTYPE_2HWEAPON", classID = 2, subID = 20 } end
+
+  test("0.2.4 biome gear: a fishing pole on by hand never forgets your off hand, so a biome shield put back on still comes off", function()
+    for _, how in ipairs({ "by hand", "a click" }) do
+      local c = maulWarrior({ zone = "Winterspring", worn = { 7001, 7002 }, bags = { 990042, 7010 } })
+      biomeItem(c, 990042, "Rime Buckler", "INVTYPE_SHIELD", "Snowy", { classID = 4 })
+      pole(c)
+      load(c)
+      c.A.Char().gearAuto = true
+      -- (Swap for me leaves the off hand to a click)
+      c.A.Bar.Dirty("gear"); tick(c, 2)
+      clickSwap(c, find(shown(c, "gear"), "gear:in:17")); tick(c, 6)
+      local home = c.A.Char().gearHome
+      assert(c.equipped[17] == 990042 and home[17] == 7002, how .. ": the snow: the Rime Buckler on, the plain one kept for back")
+      -- fishing: the pole on by hand (the Rime Buckler to the bags), then the blade and the Rime Buckler again
+      c.equipNow(7010, 16); tick(c, 2)
+      c.equipNow(7001, 16); tick(c, 2)
+      if how == "a click" then
+        local r = find(shown(c, "gear"), "gear:in:17")
+        assert(r, how .. ": the Rime Buckler offered: " .. keysOf(shown(c, "gear")))
+        c.click(icon(c, "own", r.key))
+      end
+      c.equipNow(990042, 17); tick(c, 2)
+      assert(home[16] == 7001 and home[17] == 7002, how .. ": the blade and the buckler still kept: " .. tostring(home[16]) .. ", " .. tostring(home[17]))
+      c.zone = "Elwynn Forest"; fire(c, "ZONE_CHANGED_NEW_AREA"); tick(c, 10)
+      local back = find(shown(c, "gear"), "gear:back:17")
+      assert(back and back.click.macro == "/equipslot 17 item:7002", how .. ": out of the snow: the plain buckler's back: " .. keysOf(shown(c, "gear")))
+      clickSwap(c, back); tick(c, 2)
+      assert(c.equipped[16] == 7001 and c.equipped[17] == 7002 and #c.equips == 0,
+        how .. ": out of the snow: the plain buckler back by its click: " .. callsSince(c, 0))
+      noErrors(c)
+    end
+  end)
+
+  test("0.2.4 biome gear: a fishing pole worn over the biome two-hander is never what back puts on", function()
+    for _, how in ipairs({ "by hand", "a click" }) do
+      local c = maulWarrior({ zone = "Winterspring", worn = { 7001, 7002 }, bags = { 990041, 7010 } })
+      pole(c)
+      load(c)
+      c.A.Char().gearAuto = true
+      -- (Swap for me leaves both hands to a click)
+      c.A.Bar.Dirty("gear"); tick(c, 2)
+      clickSwap(c, find(shown(c, "gear"), "gear:in:16")); tick(c, 6)
+      local home = c.A.Char().gearHome
+      assert(c.equipped[16] == 990041 and home[16] == 7001 and home[17] == 7002, how .. ": the snow: the maul on, the blade and buckler kept")
+      -- fishing: the pole on by hand, then the maul again
+      c.equipNow(7010, 16); tick(c, 2)
+      if how == "a click" then
+        local r = find(shown(c, "gear"), "gear:in:16")
+        assert(r, how .. ": the maul offered over the pole: " .. keysOf(shown(c, "gear")))
+        c.click(icon(c, "own", r.key))
+      end
+      c.equipNow(990041, 16); tick(c, 2)
+      assert(home[16] == 7001 and home[17] == 7002, how .. ": the pole never kept: " .. tostring(home[16]) .. ", " .. tostring(home[17]))
+      c.zone = "Elwynn Forest"; fire(c, "ZONE_CHANGED_NEW_AREA"); tick(c, 10)
+      local back = find(shown(c, "gear"), "gear:back:16")
+      assert(back and back.click.macro == "/equipslot 16 item:7001\n/equipslot 17 item:7002",
+        how .. ": out of the snow: the blade and the buckler back, never the pole: " .. tostring(back and back.click.macro))
+      clickSwap(c, back); tick(c, 2)
+      assert(c.equipped[16] == 7001 and c.equipped[17] == 7002 and #c.equips == 0,
+        how .. ": both on by its click: " .. tostring(c.equipped[16]) .. ", " .. tostring(c.equipped[17]))
+      noErrors(c)
+    end
+  end)
+
+  test("0.2.4 Swap for me: a fishing pole worn over a biome one-hander never goes on at the border with your off hand in the bags", function()
+    local c = maulWarrior({ zone = "Winterspring", worn = { 7001, 7002 }, bags = { 990043, 7010 } })
+    biomeItem(c, 990043, "Rime Blade", "INVTYPE_WEAPONMAINHAND", "Snowy", { classID = 2 })
+    pole(c)
+    load(c)
+    c.A.Char().gearAuto = true
+    c.A.Bar.Dirty("gear"); tick(c, 8)
+    local home = c.A.Char().gearHome
+    assert(c.equipped[16] == 990043 and c.equipped[17] == 7002 and home[16] == 7001, "the snow: the Rime Blade on, the plain blade kept")
+    -- fishing: the pole on by hand (the buckler to the bags), then the Rime Blade and the buckler again by hand
+    c.equipNow(7010, 16); tick(c, 2)
+    c.equipNow(990043, 16); tick(c, 1)
+    c.equipNow(7002, 17); tick(c, 2)
+    assert(home[16] == 7001 and home[17] == 7002, "the pole never kept: " .. tostring(home[16]) .. ", " .. tostring(home[17]))
+    local n = #c.equips
+    c.zone = "Elwynn Forest"; fire(c, "ZONE_CHANGED_NEW_AREA"); tick(c, 10)
+    assert(callsSince(c, n) == "7001:16" and c.equipped[16] == 7001 and c.equipped[17] == 7002,
+      "out of the snow: the plain blade back, the buckler kept on: " .. callsSince(c, n))
+    noErrors(c)
+  end)
+
+  test("0.2.4 biome gear: after a back the piece it put on stays kept, so the biome piece on by hand next time still goes back", function()
+    local c = snowCloak()
+    load(c)
+    tick(c, 2)
+    local home = c.A.Char().gearHome
+    -- Swap for me off: a click on the Frost Cloak's swap in the snow, then on its back in Elwynn
+    local r = find(shown(c, "gear"), "gear:in:15")
+    c.click(icon(c, "own", r.key)); c.equipNow(990030, 15); tick(c, 2)
+    assert(home[15] == 5002, "the plain cloak kept for back")
+    c.zone = "Elwynn Forest"; fire(c, "ZONE_CHANGED_NEW_AREA"); tick(c, 5)
+    r = find(shown(c, "gear"), "gear:back:15")
+    assert(r, "its back offered: " .. keysOf(shown(c, "gear")))
+    c.click(icon(c, "own", r.key)); c.equipNow(5002, 15); tick(c, 2)
+    assert(home[15] == 5002, "the plain cloak it put back still kept: " .. tostring(home[15]))
+    -- the snow again, the Frost Cloak on from the bags by hand; out of it: its back offered, the tab as before
+    c.zone = "Winterspring"; fire(c, "ZONE_CHANGED_NEW_AREA"); tick(c, 5)
+    c.equipNow(990030, 15); tick(c, 2)
+    c.zone = "Elwynn Forest"; fire(c, "ZONE_CHANGED_NEW_AREA"); tick(c, 5)
+    assert(find(shown(c, "gear"), "gear:back:15"), "its back offered again: " .. keysOf(shown(c, "gear")))
+    c.A.Window.Open("gear")
+    local row = gearRow(c, 990030)
+    assert(row and row.sub.__text ~= "Worn. Put your own piece on once.", "never asked to put your own piece on: " .. tostring(row and row.sub.__text))
+    noErrors(c)
+    -- with Swap for me on: its own back, then the Frost Cloak by hand in the snow: back on in Elwynn
+    local d = snowCloak()
+    load(d)
+    d.A.Char().gearAuto = true
+    d.A.Bar.Dirty("gear"); tick(d, 5)
+    d.zone = "Elwynn Forest"; fire(d, "ZONE_CHANGED_NEW_AREA"); tick(d, 5)
+    assert(d.equipped[15] == 5002 and d.A.Char().gearHome[15] == 5002, "its back done, the plain cloak still kept")
+    d.zone = "Winterspring"; fire(d, "ZONE_CHANGED_NEW_AREA"); tick(d, 1)
+    d.equipNow(990030, 15); tick(d, 5)
+    local n = #d.equips
+    d.zone = "Elwynn Forest"; fire(d, "ZONE_CHANGED_NEW_AREA"); tick(d, 5)
+    assert(callsSince(d, n) == "5002:15" and d.equipped[15] == 5002, "on by hand, back off at the border: " .. callsSince(d, n))
+    noErrors(d)
+  end)
+
+  test("0.2.4 Swap for me: after a fight it waits for the bar's read, never putting on a swap found before the fight in another place", function()
+    for _, how in ipairs({ "still restricting", "auras secret" }) do
+      local me = member({ name = "Wrenna", class = "HUNTER", level = 40 })
+      local c = client({ me = me, zone = "Tanaris" })
+      biomeItem(c, 990061, "Grove Boots", "INVTYPE_FEET", "Forest")
+      biomeItem(c, 990063, "Grove Cloak", "INVTYPE_CLOAK", "Forest")
+      c.items[6000] = { name = "Plain Boots", equipLoc = "INVTYPE_FEET" }
+      c.items[5002] = { name = "Plain Cloak", equipLoc = "INVTYPE_CLOAK" }
+      c.equipped[8], c.equipped[15] = 6000, 5002
+      c.bags = { { id = 990061, bag = 0, slot = 1 }, { id = 990063, bag = 0, slot = 2 } }
+      load(c)
+      c.A.Char().gearAuto = true
+      tick(c, 5)
+      -- into Elwynn: the boots on, the cloak's swap waits its 3 s; a fight then, back over the border in it
+      c.zone = "Elwynn Forest"; fire(c, "ZONE_CHANGED_NEW_AREA"); tick(c, 1)
+      assert(c.equipped[8] == 990061 and c.equipped[15] == 5002, how .. ": the boots on, the cloak still to go")
+      fight(c, true); tick(c, 3)
+      c.zone = "Tanaris"; fire(c, "ZONE_CHANGED_NEW_AREA"); tick(c, 10)
+      if how == "still restricting" then c.restrict = { [c.env.Enum.AddOnRestrictionType.Combat] = true } else c.secretAuras = true end
+      local n = #c.equips
+      fight(c, false); tick(c, 2.5)
+      assert(callsSince(c, n) == "", how .. ": nothing put on before a read: " .. callsSince(c, n))
+      assert(c.A.Gear.last.what == "waited: the bar's read", how .. ": the diag's word: " .. tostring(c.A.Gear.last.what))
+      if how == "still restricting" then c.lift(c.env.Enum.AddOnRestrictionType.Combat) else c.secretAuras = nil end
+      tick(c, 10)
+      assert(callsSince(c, n) == "6000:8" and c.equipped[8] == 6000 and c.equipped[15] == 5002,
+        how .. ": read again: the plain boots back alone: " .. callsSince(c, n))
+      noErrors(c)
+    end
+  end)
+
+  -- review round 6
+  -- (the desert's one-hander and shield, for Tanaris)
+  local function dune(c)
+    biomeItem(c, 990080, "Dune Blade", "INVTYPE_WEAPON", "Desert", { classID = 2 })
+    biomeItem(c, 990081, "Dune Shield", "INVTYPE_SHIELD", "Desert", { classID = 4 })
+  end
+  local function goZone(c, zone, t) c.zone = zone; fire(c, "ZONE_CHANGED_NEW_AREA"); tick(c, t or 10) end
+
+  test("0.2.4 biome gear: the off hand a biome two-hander pushed off goes back on with a biome one-hander's click over it; one emptied by hand never", function()
+    local function snowDesert(bags)
+      local c = maulWarrior({ worn = { 7001, 7002 }, bags = bags or { 990041, 990080, 7010 } })
+      dune(c)
+      pole(c)
+      load(c)
+      tick(c, 2)
+      return c
+    end
+    -- sword and board; the snow: the maul's click, the buckler to the bags; the desert: the Dune Blade's click over
+    -- the maul, the buckler with it (Swap for me leaves both to a click); out: Swap for me puts the blade back beside
+    -- the buckler, a one-hander for a one-hander
+    local c = snowDesert()
+    c.A.Char().gearAuto = true
+    local home = c.A.Char().gearHome
+    goZone(c, "Winterspring")
+    clickSwap(c, find(shown(c, "gear"), "gear:in:16")); tick(c, 2)
+    assert(c.equipped[16] == 990041 and c.equipped[17] == nil and home[16] == 7001 and home[17] == 7002,
+      "the snow: the maul on, the buckler to the bags, both kept for back")
+    goZone(c, "Tanaris")
+    local r = find(shown(c, "gear"), "gear:in:16")
+    assert(r and r.click.macro == "/equipslot 16 item:990080\n/equipslot 17 item:7002" and #c.equips == 0,
+      "the desert: the Dune Blade's click, the buckler with it: " .. tostring(r and r.click.macro))
+    clickSwap(c, r); tick(c, 2)
+    assert(c.equipped[16] == 990080 and c.equipped[17] == 7002, "the desert: the Dune Blade on, the buckler back on with it")
+    local n = #c.equips
+    goZone(c, "Elwynn Forest")
+    assert(callsSince(c, n) == "7001:16" and c.equipped[16] == 7001 and c.equipped[17] == 7002,
+      "out: the blade back beside the buckler: " .. callsSince(c, n))
+    assert(home[16] == 7001 and home[17] == 7002, "both still kept: " .. tostring(home[16]) .. ", " .. tostring(home[17]))
+    noErrors(c)
+    -- Swap for me off: the Dune Blade's click puts the buckler on with it
+    c = snowDesert()
+    goZone(c, "Winterspring", 1)
+    r = find(shown(c, "gear"), "gear:in:16")
+    c.click(icon(c, "own", r.key)); c.equipNow(990041, 16); tick(c, 2)
+    goZone(c, "Tanaris", 1)
+    r = find(shown(c, "gear"), "gear:in:16")
+    assert(r and r.equip17 == 7002 and r.click.macro == "/equipslot 16 item:990080\n/equipslot 17 item:7002",
+      "the Dune Blade's click: the buckler with it: " .. tostring(r and r.click.macro))
+    c.click(icon(c, "own", r.key)); c.equipNow(990080, 16); c.equipNow(7002, 17); tick(c, 2)
+    assert(c.A.Char().gearHome[17] == 7002 and c.A.Gear.held[17] == nil, "the buckler's swap ours, still kept, never held")
+    noErrors(c)
+    -- a fishing pole a moment in the snow, the maul back on by hand: the off hand still the maul's to give back
+    c = snowDesert()
+    c.A.Char().gearAuto = true
+    goZone(c, "Winterspring")
+    clickSwap(c, find(shown(c, "gear"), "gear:in:16")); tick(c, 2)
+    c.equipNow(7010, 16); tick(c, 2)
+    c.equipNow(990041, 16); tick(c, 2)
+    goZone(c, "Tanaris")
+    r = find(shown(c, "gear"), "gear:in:16")
+    assert(r and r.equip17 == 7002 and #c.equips == 0, "after fishing: the Dune Blade's click, the buckler with it: " .. tostring(r and r.click.macro))
+    noErrors(c)
+    -- the blade on by hand over the maul, the off hand left empty: yours, so the desert puts no buckler on
+    c = snowDesert()
+    c.A.Char().gearAuto = true
+    goZone(c, "Winterspring")
+    clickSwap(c, find(shown(c, "gear"), "gear:in:16")); tick(c, 2)
+    c.equipNow(7001, 16); tick(c, 2)
+    n = #c.equips
+    goZone(c, "Tanaris")
+    assert(callsSince(c, n) == "990080:16" and c.equipped[17] == nil, "a one-hander by hand: the Dune Blade alone: " .. callsSince(c, n))
+    noErrors(c)
+    -- a Dune Shield for the desert in the bags: it takes the off hand, never the buckler put on to come off
+    c = snowDesert({ 990041, 990080, 990081 })
+    c.A.Char().gearAuto = true
+    goZone(c, "Winterspring")
+    clickSwap(c, find(shown(c, "gear"), "gear:in:16")); tick(c, 2)
+    goZone(c, "Tanaris")
+    r = find(shown(c, "gear"), "gear:in:16")
+    assert(r and r.equip17 == nil and r.click.macro == "/equipslot 16 item:990080", "the Dune Blade's click alone: " .. tostring(r and r.click.macro))
+    clickSwap(c, r); tick(c, 2)
+    clickSwap(c, find(shown(c, "gear"), "gear:in:17")); tick(c, 2)
+    assert(c.equipped[16] == 990080 and c.equipped[17] == 990081 and #c.equips == 0, "the Dune Shield, never the buckler first: " .. tostring(c.equipped[17]))
+    -- out: Swap for me puts the blade back, the buckler's back is a click
+    goZone(c, "Elwynn Forest")
+    clickSwap(c, find(shown(c, "gear"), "gear:back:17")); tick(c, 2)
+    assert(c.equipped[16] == 7001 and c.equipped[17] == 7002, "out: sword and board: " .. tostring(c.equipped[16]) .. ", " .. tostring(c.equipped[17]))
+    assert(callsSince(c, 0) == "7001:16", "the blade's back by Swap for me alone: " .. callsSince(c, 0))
+    noErrors(c)
+  end)
+
+  test("0.2.4 biome gear: out of a biome one-hander and shield, the plain two-hander you wore goes back alone, never the shield from before it first", function()
+    local function desertTank()
+      local c = maulWarrior({ worn = { 7001 }, bags = { 7002, 7003, 990080, 990081 } })
+      dune(c)
+      load(c)
+      c.A.Char().gearAuto = true
+      tick(c, 2)
+      -- sword and board, then the greatsword, by hand: both kept (round 5)
+      c.equipNow(7002, 17); tick(c, 1)
+      c.equipNow(7003, 16); tick(c, 1)
+      local home = c.A.Char().gearHome
+      assert(home[16] == 7003 and home[17] == 7002, "the greatsword by hand, the buckler not forgotten")
+      -- (Swap for me leaves both hands to a click: the Dune Blade's over the greatsword, then the Dune Shield's)
+      goZone(c, "Tanaris")
+      clickSwap(c, find(shown(c, "gear"), "gear:in:16")); tick(c, 2)
+      clickSwap(c, find(shown(c, "gear"), "gear:in:17")); tick(c, 2)
+      assert(c.equipped[16] == 990080 and c.equipped[17] == 990081,
+        "the desert: the Dune Blade and the Dune Shield: " .. tostring(c.equipped[16]) .. ", " .. tostring(c.equipped[17]))
+      return c
+    end
+    local c = desertTank()
+    goZone(c, "Elwynn Forest")
+    assert(keysOf(shown(c, "gear")) == "gear:back:16" and #c.equips == 0, "out: the greatsword's back alone, left to a click: " .. keysOf(shown(c, "gear")))
+    clickSwap(c, find(shown(c, "gear"), "gear:back:16")); tick(c, 5)
+    assert(c.equipped[16] == 7003 and c.equipped[17] == nil and #shown(c, "gear") == 0,
+      "out: the greatsword back alone, no buckler on and off: " .. keysOf(shown(c, "gear")))
+    noErrors(c)
+    -- Swap for me off: the greatsword's back alone, no buckler beside it to click first
+    c = desertTank()
+    c.A.Char().gearAuto = false
+    goZone(c, "Elwynn Forest", 5)
+    assert(keysOf(shown(c, "gear")) == "gear:back:16", "off: the greatsword's back alone: " .. keysOf(shown(c, "gear")))
+    noErrors(c)
+    -- full bags: the greatsword can't go back (the Dune Shield would need a free slot), so the buckler's back shows,
+    -- and its click puts it on
+    c = desertTank()
+    c.freeSlots = 0
+    goZone(c, "Elwynn Forest")
+    assert(keysOf(shown(c, "gear")) == "gear:back:17" and #c.equips == 0, "full bags: the buckler's back alone: " .. keysOf(shown(c, "gear")))
+    clickSwap(c, find(shown(c, "gear"), "gear:back:17")); tick(c, 2)
+    assert(c.equipped[16] == 990080 and c.equipped[17] == 7002, "full bags: the buckler back alone: " .. tostring(c.equipped[17]))
+    noErrors(c)
+    -- a staff kept for the main hand and a buckler for the off hand (worn before it); the snow's blade and buckler on:
+    -- out of the snow, the staff back alone
+    c = maulWarrior({ worn = { 7004 }, bags = { 990043, 990042, 7002 },
+      db = { chars = { ["Player-1-Grumtoe"] = { gearAuto = true, gearHome = { [16] = 7004, [17] = 7002 } } } } })
+    c.items[7004] = { name = "Plain Staff", equipLoc = "INVTYPE_2HWEAPON", classID = 2 }
+    biomeItem(c, 990042, "Rime Buckler", "INVTYPE_SHIELD", "Snowy", { classID = 4 })
+    biomeItem(c, 990043, "Rime Blade", "INVTYPE_WEAPON", "Snowy", { classID = 2 })
+    load(c)
+    tick(c, 2)
+    goZone(c, "Winterspring")
+    clickSwap(c, find(shown(c, "gear"), "gear:in:16")); tick(c, 2)
+    clickSwap(c, find(shown(c, "gear"), "gear:in:17")); tick(c, 2)
+    assert(c.equipped[16] == 990043 and c.equipped[17] == 990042, "the snow: the Rime Blade and the Rime Buckler")
+    goZone(c, "Elwynn Forest")
+    local back = find(shown(c, "gear"), "gear:back:16")
+    assert(keysOf(shown(c, "gear")) == "gear:back:16" and back.click.macro == "/equipslot 16 item:7004",
+      "out: the staff's back alone: " .. keysOf(shown(c, "gear")))
+    clickSwap(c, back); tick(c, 2)
+    assert(c.equipped[16] == 7004 and c.equipped[17] == nil and #c.equips == 0, "out: the staff back alone: " .. callsSince(c, 0))
+    noErrors(c)
+  end)
+
+  test("0.2.4 biome gear: a biome shield and a biome two-hander for one place: the first of them alone, never the shield on and pushed off", function()
+    local function snowTank(maulLevel)
+      local c = maulWarrior({ worn = { 7001, 7002 }, bags = { 990041, 990042 } })
+      biomeItem(c, 990042, "Rime Buckler", "INVTYPE_SHIELD", "Snowy", { classID = 4, ilvl = 50 })
+      c.items[990041].ilvl = maulLevel
+      load(c)
+      tick(c, 2)
+      return c
+    end
+    -- the Rime Buckler first (item level 50, the maul 40): its click puts it on, and the maul is never offered to push
+    -- it off (Swap for me leaves both to a click)
+    local c = snowTank(40)
+    c.A.Char().gearAuto = true
+    for i = 1, 3 do
+      goZone(c, "Winterspring", 20)
+      assert(keysOf(shown(c, "gear")) == "gear:in:17", "visit " .. i .. ": the Rime Buckler alone: " .. keysOf(shown(c, "gear")))
+      clickSwap(c, find(shown(c, "gear"), "gear:in:17")); tick(c, 20)
+      assert(c.equipped[16] == 7001 and c.equipped[17] == 990042 and #shown(c, "gear") == 0,
+        "visit " .. i .. ": the Rime Buckler on, no maul after it: " .. keysOf(shown(c, "gear")))
+      goZone(c, "Elwynn Forest")
+      clickSwap(c, find(shown(c, "gear"), "gear:back:17")); tick(c, 2)
+      assert(c.equipped[17] == 7002, "out " .. i .. ": the plain buckler back: " .. tostring(c.equipped[17]))
+    end
+    assert(#c.equips == 0, "Swap for me left them all to the clicks: " .. callsSince(c, 0))
+    noErrors(c)
+    -- Swap for me off: one icon, never both
+    c = snowTank(40)
+    goZone(c, "Winterspring", 5)
+    assert(keysOf(shown(c, "gear")) == "gear:in:17", "off: the Rime Buckler alone: " .. keysOf(shown(c, "gear")))
+    noErrors(c)
+    -- the maul first (item level 50): the maul alone, no shield offered to click first
+    c = snowTank(50)
+    goZone(c, "Winterspring", 5)
+    assert(keysOf(shown(c, "gear")) == "gear:in:16", "off: the maul alone: " .. keysOf(shown(c, "gear")))
+    c.A.Char().gearAuto = true
+    c.A.Bar.Dirty("gear"); tick(c, 20)
+    assert(keysOf(shown(c, "gear")) == "gear:in:16" and #c.equips == 0, "on: the maul alone, left to a click: " .. keysOf(shown(c, "gear")))
+    clickSwap(c, find(shown(c, "gear"), "gear:in:16")); tick(c, 20)
+    assert(c.equipped[16] == 990041 and c.equipped[17] == nil and #shown(c, "gear") == 0, "on: the maul alone: " .. keysOf(shown(c, "gear")))
+    noErrors(c)
+  end)
+
+  test("0.2.4 Swap for me: a slot you changed by hand stays yours through a swim or a dive: water changes no biome you stand in", function()
+    for _, luffa in ipairs({ false, true }) do
+      local label = luffa and "a water piece in the bags" or "no water piece"
+      local c = snowCloak()
+      if luffa then
+        c.items[19141] = { name = "Luffa", equipLoc = "INVTYPE_TRINKET", spell = 23595 }
+        c.items[5000] = { name = "Plain Charm", equipLoc = "INVTYPE_TRINKET" }
+        c.equipped[13] = 5000
+        c.bags[2] = { id = 19141, bag = 0, slot = 2 }
+      end
+      load(c)
+      c.A.Char().gearAuto = true
+      c.A.Bar.Dirty("gear"); tick(c, 5)
+      assert(c.equipped[15] == 990030, label .. ": Swap for me puts the Frost Cloak on")
+      c.equipNow(5002, 15); tick(c, 10)
+      local held = c.A.Gear.held[15]
+      assert(c.equipped[15] == 5002 and held, label .. ": your own cloak on by hand: left alone")
+      -- a dive (the breath bar), then out
+      c.swimming, c.submerged = true, true
+      fire(c, "MIRROR_TIMER_START"); tick(c, 8)
+      assert(c.equipped[15] == 5002 and c.A.Gear.held[15] == held,
+        label .. ": under water, still yours: " .. tostring(c.equipped[15]) .. ", " .. tostring(c.A.Gear.held[15]))
+      if luffa then assert(c.equipped[13] == 19141 or c.equipped[14] == 19141, label .. ": the Luffa on under water") end
+      c.swimming, c.submerged = false, false
+      fire(c, "MIRROR_TIMER_STOP"); tick(c, 8)
+      assert(c.equipped[15] == 5002 and c.A.Gear.held[15] == held, label .. ": ashore, still yours: " .. tostring(c.equipped[15]))
+      noErrors(c)
+    end
+  end)
+
+  -- Swap for me leaves two hands to a click: of the weapons it swaps a one-hander for a one-hander in the main hand
+  -- alone, the off hand as it is (the data's biome weapons are two one-handers, both snowy: 278223 a main hand, 278224
+  -- a one-hand; no biome two-hander, shield, off hand or ranged piece)
+  local LEAVES = "Swap for me leaves this one to you."
+  local function tipOf(c, rec)
+    c.A.Bar.Tip(icon(c, "own", rec.key), rec)
+    return table.concat(c.env.GameTooltip.lines, " | ")
+  end
+
+  test("0.2.4 Swap for me: the snowy one-hander goes on over a plain one-hander at a snowy border and comes off when you leave; the off hand stays as it is", function()
+    for _, x in ipairs({ { 278223, "INVTYPE_WEAPONMAINHAND", 7001 }, { 278224, "INVTYPE_WEAPON", 7005 } }) do
+      local id, mine = x[1], x[3]
+      local c = maulWarrior({ worn = { mine, 7002 }, bags = { id } })
+      c.items[id] = { name = "Rime Edge", equipLoc = x[2], classID = 2 }
+      c.items[7005] = { name = "Plain Mace", equipLoc = "INVTYPE_WEAPONMAINHAND", classID = 2 }
+      load(c)
+      tick(c, 2)
+      goZone(c, "Winterspring", 2)
+      local r = find(shown(c, "gear"), "gear:in:16")
+      assert(r and r.equip17 == nil, id .. ": offered for the main hand alone: " .. keysOf(shown(c, "gear")))
+      c.A.Char().gearAuto = true
+      local said = tipOf(c, r)
+      assert(not said:find(LEAVES, 1, true) and not said:find("Swap for me is off", 1, true), id .. ": one Swap for me does: " .. said)
+      c.A.Bar.Dirty("gear"); tick(c, 8)
+      assert(callsSince(c, 0) == id .. ":16" and c.equipped[16] == id and c.equipped[17] == 7002,
+        id .. ": the snow: on over your one-hander, the buckler kept on: " .. callsSince(c, 0))
+      assert(c.A.Char().gearHome[16] == mine, id .. ": yours kept for back")
+      local n = #c.equips
+      goZone(c, "Elwynn Forest")
+      assert(callsSince(c, n) == mine .. ":16" and c.equipped[16] == mine and c.equipped[17] == 7002,
+        id .. ": out: yours back on, the buckler as it was: " .. callsSince(c, n))
+      assert(#c.uiErrors == 0, id .. ": nothing refused")
+      noErrors(c)
+    end
+  end)
+
+  test("0.2.4 Swap for me leaves two hands to a click: a biome two-hander, a shield, a ranged piece, a two-hander going back or coming off, an off hand put back with it; the icon says so, a click does it", function()
+    assert(TEXT_WIDTH(LEAVES, 12) <= 240, "one line in the tooltip: " .. TEXT_WIDTH(LEAVES, 12))
+    local cases = {
+      { what = "a biome two-hander going on", worn = { 7001, 7002 }, bags = { 990041 }, zone = "Winterspring", key = "gear:in:16",
+        after = { [16] = 990041, [17] = false } },
+      { what = "a biome shield", worn = { 7001, 7002 }, bags = { 990042 }, zone = "Winterspring", key = "gear:in:17",
+        after = { [16] = 7001, [17] = 990042 } },
+      { what = "a biome ranged piece", worn = { 7001, 7002 }, ranged = 7006, bags = { 990044 }, zone = "Winterspring", key = "gear:in:18",
+        why = "left slot 18: ranged, by click", after = { [16] = 7001, [17] = 7002, [18] = 990044 } },
+      { what = "a plain two-hander going back", worn = { 990041 }, bags = { 7003 }, home = { [16] = 7003 }, key = "gear:back:16",
+        macro = "/equipslot 16 item:7003", after = { [16] = 7003 } },
+      { what = "the biome two-hander coming off", worn = { 990041 }, bags = { 7001 }, home = { [16] = 7001 }, key = "gear:back:16",
+        macro = "/equipslot 16 item:7001", after = { [16] = 7001, [17] = false } },
+      { what = "a one-hander with the off hand put back", worn = { 990043 }, bags = { 7001, 7002 }, home = { [16] = 7001, [17] = 7002 },
+        pushed = 7002, key = "gear:back:16", macro = "/equipslot 16 item:7001\n/equipslot 17 item:7002", after = { [16] = 7001, [17] = 7002 } },
+    }
+    for _, x in ipairs(cases) do
+      local db = { chars = { ["Player-1-Grumtoe"] = { gearAuto = true, gearHome = x.home or {}, gearPushed = x.pushed } } }
+      local c = maulWarrior({ zone = x.zone or "Elwynn Forest", worn = x.worn, bags = x.bags, db = db })
+      biomeItem(c, 990042, "Rime Buckler", "INVTYPE_SHIELD", "Snowy", { classID = 4 })
+      biomeItem(c, 990043, "Rime Blade", "INVTYPE_WEAPONMAINHAND", "Snowy", { classID = 2 })
+      biomeItem(c, 990044, "Rime Bow", "INVTYPE_RANGED", "Snowy", { classID = 2 })
+      c.items[7006] = { name = "Plain Bow", equipLoc = "INVTYPE_RANGED", classID = 2 }
+      c.equipped[18] = x.ranged
+      load(c)
+      tick(c, 20)
+      local gear = shown(c, "gear")
+      local r = find(gear, x.key)
+      assert(r and #gear == 1, x.what .. ": its icon shows: " .. keysOf(gear))
+      assert(callsSince(c, 0) == "", x.what .. ": Swap for me leaves it: " .. callsSince(c, 0))
+      local why = x.why or ("left slot " .. r.inv .. ": two hands, by click")
+      assert(c.A.Gear.last.what == why, x.what .. ": the diag's last note: " .. tostring(c.A.Gear.last.what))
+      local said = tipOf(c, r)
+      assert(said:find(LEAVES, 1, true) and not said:find("Swap for me is off", 1, true), x.what .. ": its tooltip: " .. said)
+      -- (Swap for me off: the same icon, the tooltip says where it is turned on, never the line)
+      c.A.Char().gearAuto = nil
+      c.A.Bar.Dirty("gear"); tick(c, 1)
+      gear = shown(c, "gear")
+      r = find(gear, x.key)
+      assert(r and #gear == 1, x.what .. ": off, the same icon: " .. keysOf(gear))
+      said = tipOf(c, r)
+      assert(not said:find(LEAVES, 1, true) and said:find("Swap for me is off", 1, true), x.what .. ": off, its tooltip: " .. said)
+      c.A.Char().gearAuto = true
+      c.A.Bar.Dirty("gear"); tick(c, 1)
+      r = find(shown(c, "gear"), x.key)
+      if x.macro then assert(r.click.macro == x.macro, x.what .. ": its click: " .. r.click.macro) end
+      clickSwap(c, r); tick(c, 3)
+      for slot, id in pairs(x.after) do
+        assert((c.equipped[slot] or false) == id, x.what .. ": a click does it, slot " .. slot .. ": " .. tostring(c.equipped[slot]))
+      end
+      assert(#c.uiErrors == 0 and callsSince(c, 0) == "", x.what .. ": nothing refused, nothing by Swap for me: " .. callsSince(c, 0))
+      noErrors(c)
+    end
+  end)
+
+  -- review round 7
+  test("0.2.4 biome gear: a trinket's back between a biome two-hander and a biome one-hander never forgets the shield the two-hander pushed off", function()
+    -- sword and board, two plain charms; a server-sent Haunted maul, the desert's one-hander, a Wasteland charm
+    local c = maulWarrior({ worn = { 7001, 7002 }, bags = { 990041, 990080, 990090 } })
+    biomeItem(c, 990041, "Grave Maul", "INVTYPE_2HWEAPON", "Haunted", { classID = 2 })
+    dune(c)
+    biomeItem(c, 990090, "Ash Charm", "INVTYPE_TRINKET", "Wasteland")
+    c.items[5101] = { name = "Plain Charm", equipLoc = "INVTYPE_TRINKET" }
+    c.items[5102] = { name = "Other Charm", equipLoc = "INVTYPE_TRINKET" }
+    c.equipped[13], c.equipped[14] = 5101, 5102
+    load(c)
+    c.A.Char().gearAuto = true
+    tick(c, 2)
+    local home = c.A.Char().gearHome
+    -- the plague lands (Haunted and Wasteland): the charm in by Swap for me, the maul's click, the buckler to the bags
+    goZone(c, "Eastern Plaguelands")
+    assert(c.equipped[13] == 990090 or c.equipped[14] == 990090, "the plague lands: the Ash Charm on by itself")
+    clickSwap(c, find(shown(c, "gear"), "gear:in:16")); tick(c, 2)
+    assert(c.equipped[16] == 990041 and c.equipped[17] == nil and home[17] == 7002, "the plague lands: the maul on, the buckler kept")
+    -- Duskwood (Haunted alone): the charm's back by Swap for me, the maul still on
+    goZone(c, "Duskwood")
+    assert(c.equipped[13] == 5101 and c.equipped[14] == 5102 and c.equipped[16] == 990041,
+      "Duskwood: the plain charm back, the maul still on: " .. tostring(c.equipped[13]) .. ", " .. tostring(c.equipped[14]))
+    -- the desert: the Dune Blade's click puts the buckler back on with it
+    goZone(c, "Tanaris")
+    local r = find(shown(c, "gear"), "gear:in:16")
+    assert(r and r.click.macro == "/equipslot 16 item:990080\n/equipslot 17 item:7002",
+      "the desert: the Dune Blade's click, the buckler with it: " .. tostring(r and r.click.macro))
+    clickSwap(c, r); tick(c, 2)
+    assert(c.equipped[16] == 990080 and c.equipped[17] == 7002, "the desert: the Dune Blade and the buckler")
+    goZone(c, "Elwynn Forest")
+    assert(c.equipped[16] == 7001 and c.equipped[17] == 7002,
+      "out: sword and board: " .. tostring(c.equipped[16]) .. ", " .. tostring(c.equipped[17]))
+    noErrors(c)
+  end)
+end
+
+-- review round 5: Thorns you keep up hides only what yours asks
+test("0.2.4 Thorns you keep up: your own rank on, a higher druid without Cute Auras who gives a stronger one is named; yours asks a rank you know first", function()
+  for _, how in ipairs({ "its duty on Never", "buffs you give the group off" }) do
+    local me = member({ name = "Briarhusk", class = "DRUID", level = 40, guid = "Player-1-TK1" })
+    local R = member({ name = "Lichenmoss", class = "DRUID", level = 60, guid = "Player-1-TK2" })
+    local db = { chars = { ["Player-1-TK1"] = { role = "tank" } }, settings = { never = {} } }
+    if how == "its duty on Never" then db.settings.never["duty:thorns"] = "Thorns" end
+    if how == "buffs you give the group off" then db.settings.group = false end
+    local c = thornsDruid({ me = me, group = { me, R }, db = db })
+    assert(c.A.Char().habit.Thorns and c.A.Char().habit.Thorns.hits == 2, how .. ": your own Thorns learned")
+    tick(c, 35)
+    assert(thornsKeys(c) == "from:thorns", how .. ": rank 4 on you, theirs a 5: " .. thornsKeys(c))
+    local r = find(shown(c, "mine"), "from:thorns")
+    assert(c.A.Buffs.FromText(r) == "Rank 4 on you. Ask Lichenmoss for rank 5.", how .. ": " .. c.A.Buffs.FromText(r))
+    -- gone: yours alone, as before
+    auraGone(c, me, 8914); tick(c, 0.2)
+    assert(thornsKeys(c) == "habit:Thorns", how .. ": gone: yours alone: " .. thornsKeys(c))
+    noErrors(c)
+  end
+  -- a level 50 druid who knows rank 5, their own rank 4 on: yours' Upgrade alone; rank 5 on: the level 60's rank 6
+  local me = member({ name = "Thistlewick", class = "DRUID", level = 50, guid = "Player-1-TK3" })
+  local R = member({ name = "Lichenmoss", class = "DRUID", level = 60, guid = "Player-1-TK4" })
+  local c = client({ me = me, group = { me, R }, db = { chars = { ["Player-1-TK3"] = { role = "tank" } }, settings = { never = { ["duty:thorns"] = "Thorns" } } } })
+  knowAll(c, "DRUID", 50)
+  me.auras = { { id = 9884, src = "player", exp = c.clock + 3500, dur = 3600 }, { id = 8914, src = "player", exp = c.clock + 590, dur = 600 } }
+  load(c)
+  tick(c, 35)
+  assert(thornsKeys(c) == "habit:Thorns" and find(shown(c, "mine"), "habit:Thorns").never == "up:Thorns", "your rank 4 on: yours' Upgrade alone: " .. thornsKeys(c))
+  me.auras[2] = { id = 9756, src = "player", exp = c.clock + 600, dur = 600 }
+  fire(c, "UNIT_AURA", "player"); tick(c, 35)
+  assert(thornsKeys(c) == "from:thorns", "your rank 5 on: theirs: " .. thornsKeys(c))
+  assert(c.A.Buffs.FromText(find(shown(c, "mine"), "from:thorns")) == "Rank 5 on you. Ask Lichenmoss for rank 6.", c.A.Buffs.FromText(find(shown(c, "mine"), "from:thorns")))
+  noErrors(c)
+end)
+
+-- review round 6: Earth Shield on yourself while the tank your duty gives it can't take it
+test("0.2.4 Earth Shield: yours asks it on you while your duty's tank is offline or dead, or wears another shaman's; out of sight, still theirs", function()
+  local me = member({ name = "Tidecall", class = "SHAMAN", level = 60, guid = "Player-1-TS1" })
+  local W = member({ name = "Stonebrow", class = "WARRIOR", level = 60, guid = "Player-1-TS2", assigned = "TANK" })
+  local c = client({ me = me, group = { me, W } })
+  knowAll(c, "SHAMAN", 60)
+  me.auras = { { id = 408514, src = "player", exp = c.clock + 600, dur = 600 } }
+  load(c); tick(c, 1)
+  assert(c.A.Char().habit["Earth Shield"] and c.A.Char().habit["Earth Shield"].hits == 2, "cast on yourself: learned at once")
+  local function esKeys(x)
+    local t = {}
+    for _, part in ipairs({ "mine", "group" }) do
+      for _, r in ipairs(shown(x or c, part)) do if r.key:lower():find("earth", 1, true) then t[#t + 1] = r.key end end
+    end
+    return table.concat(t, ",")
+  end
+  -- yours gone, the tank without one: the duty alone
+  auraGone(c, me, 408514); tick(c, 1)
+  assert(esKeys() == "duty:earthshield", "the duty alone: " .. esKeys())
+  -- the tank logs off, still in the group: yours asks it on you
+  W.online = false; fire(c, "UNIT_CONNECTION", tokenOf(c, W), false); tick(c, 1)
+  assert(esKeys() == "habit:Earth Shield", "the tank offline: yours: " .. esKeys())
+  fire(c, "GROUP_ROSTER_UPDATE"); tick(c, 60)
+  assert(esKeys() == "habit:Earth Shield", "a minute on: still yours: " .. esKeys())
+  W.online = nil; fire(c, "UNIT_CONNECTION", tokenOf(c, W), true); fire(c, "GROUP_ROSTER_UPDATE"); tick(c, 1)
+  assert(esKeys() == "duty:earthshield", "back online: the duty alone: " .. esKeys())
+  -- dead: yours; alive again: the duty
+  W.dead = true; fire(c, "UNIT_FLAGS", tokenOf(c, W)); tick(c, 1)
+  assert(esKeys() == "habit:Earth Shield", "the tank dead: yours: " .. esKeys())
+  W.dead = false; fire(c, "UNIT_FLAGS", tokenOf(c, W)); tick(c, 1)
+  assert(esKeys() == "duty:earthshield", "alive: the duty alone: " .. esKeys())
+  -- out of sight (no event says it): still theirs, so nothing (yours may be on them)
+  W.visible = false; tick(c, 6)
+  assert(esKeys() == "", "out of sight: nothing: " .. esKeys())
+  W.visible = nil; tick(c, 6)
+  assert(esKeys() == "duty:earthshield", "back in sight: the duty: " .. esKeys())
+  -- another shaman's on the tank: yours is free, so asked on you; theirs gone: the duty again
+  W.auras = { { id = 408514, src = "party2", exp = c.clock + 600, dur = 600 } }
+  fire(c, "UNIT_AURA", tokenOf(c, W)); tick(c, 1)
+  assert(esKeys() == "habit:Earth Shield", "another shaman's on the tank: yours: " .. esKeys())
+  auraGone(c, W, 408514); tick(c, 1)
+  assert(esKeys() == "duty:earthshield", "theirs gone: the duty alone: " .. esKeys())
+  noErrors(c)
+  -- two tanks, the first by GUID offline: your one Earth Shield goes to the one online
+  local me2 = member({ name = "Tidecall", class = "SHAMAN", level = 60, guid = "Player-1-TS5" })
+  local T1 = member({ name = "Ashguard", class = "WARRIOR", level = 60, guid = "Player-1-TS6", assigned = "TANK", online = false })
+  local T2 = member({ name = "Brindlemaw", class = "WARRIOR", level = 60, guid = "Player-1-TS7", assigned = "TANK" })
+  local d = client({ me = me2, group = { me2, T1, T2 } })
+  knowAll(d, "SHAMAN", 60)
+  load(d); tick(d, 2)
+  local duty = dutyOf(d, "earthshield")
+  assert(duty and #duty.targets == 1 and duty.targets[1].guid == T2.guid and d.A.Assign.GiverOf("earthshield", T2.guid) == me2.guid,
+    "the tank online takes it: " .. tostring(duty and duty.targets[1] and duty.targets[1].name))
+  local r = find(shown(d, "group"), "duty:earthshield")
+  assert(r and r.word == "Brindlemaw", "the duty names them: " .. tostring(r and r.word))
+  noErrors(d)
+end)
 
 print(string.format("OK (%d scenarios)", passed))
