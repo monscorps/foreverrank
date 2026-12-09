@@ -1,21 +1,27 @@
 -- SPDX-License-Identifier: GPL-3.0-or-later
--- Strip: the overlay in a fight. It is not a log (the window is): it shows what is being cast now that matters to
--- you, and what comes next. Rules that keep it calm in a pull of twenty mobs:
---   a fixed height: at most `rows` casts and two "next" lines, never more
---   who counts: your target, your focus, bosses, and elites and rares; the rest only if you choose "Everything"
+-- Strip: the two overlays of a fight. Neither is a log (the window is).
+--   Casts     what is being cast around you now: a row a cast, its icon and name as the game shows them, the time
+--             left. A slim head with the mob's name and the fight's clock.
+--   Timeline  what comes next: the three nearest things of the timeline that runs, each with its countdown. Only
+--             where there is a timeline worth counting down: a boss, an elite or a rare, one of your own, one sent.
+-- Each is placed on its own (/ccombat move unlocks both). Rules that keep the casts calm in a pull of twenty mobs:
+--   a fixed height: at most `rows` casts, never more
+--   who counts: your target, your focus, bosses, elites and rares always; an ordinary mob's cast while there is room
 --   the rest collapse: casts of one kind from one sort of mob are one row with a count
 --   a finished cast goes after a moment; instants are left out unless you ask for them
---   nothing shows out of a fight but a line about what was learned, and only when something was
+--   out of a fight nothing shows but a line about what was learned, and only when something was
 -- The icon and name of an enemy's cast are secrets: handed to the row's texture and text, never read.
 local _, K = ...
-local S = K.Part("Strip", { list = {}, rows = {}, next = {} })
-local WIDTH, ROW, HEAD, NEXTS = 220, 20, 16, 2
+local S = K.Part("Strip", { list = {}, rows = {}, nrows = {}, next = {} })
+local WIDTH, ROW, HEAD, NEXTS = 220, 20, 16, 3
+local HORIZON = 60 -- how far ahead the timeline looks, in seconds
 local QUESTION = "Interface\\Icons\\INV_Misc_QuestionMark"
 local COLOR = { cast = { 1, 0.82, 0 }, channel = { 0.31, 0.82, 0.77 }, instant = { 0.7, 0.7, 0.7 }, next = { 1, 0.6, 0.84 },
                 cut = { 0.88, 0.36, 0.33 } }
 local STAY, STAY_CUT = 2.5, 3
+local STALE = 60 -- a cast with no end told for this long is let go (no cast is this long)
 
-local function has(v) return K.IsSecret(v) or v ~= nil end
+local has = K.Has
 local function text(parent, size, justify)
   local t = parent:CreateFontString(nil, "OVERLAY")
   if GameFontHighlightSmall then t:SetFontObject(GameFontHighlightSmall) end
@@ -31,9 +37,48 @@ local function put(fs, v)
   if fs.ccText ~= v then fs.ccText = v; fs:SetText(v) end
 end
 
-local function build()
-  local f = CreateFrame("Frame", "CuteCombatStrip", UIParent)
-  S.frame = f
+----------------------------------------------------------------------------
+-- the two frames and their rows
+----------------------------------------------------------------------------
+local function newRow(parent)
+  local r = CreateFrame("Frame", nil, parent)
+  r:SetSize(WIDTH, ROW)
+  r.icon = r:CreateTexture(nil, "ARTWORK")
+  r.icon:SetSize(ROW - 4, ROW - 4)
+  r.icon:SetPoint("LEFT", 2, 0)
+  r.icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+  -- (a line to come whose name is one the game showed, a secret: its action word has a text of its own before it)
+  r.act = text(r, 11)
+  r.act:SetPoint("LEFT", r.icon, "RIGHT", 4, 1)
+  r.act:SetTextColor(1, 0.6, 0.84)
+  r.name = text(r, 11)
+  r.name:SetPoint("LEFT", r.act, "RIGHT", 0, 0)
+  r.name:SetWidth(WIDTH - ROW - 70)
+  r.count = text(r, 10, "RIGHT")
+  r.count:SetPoint("RIGHT", -40, 1)
+  r.count:SetWidth(24)
+  r.count:SetTextColor(0.7, 0.7, 0.7)
+  r.when = text(r, 10, "RIGHT")
+  r.when:SetPoint("RIGHT", -3, 1)
+  r.when:SetWidth(36)
+  -- (this cast is aimed at you: shown by the game's own answer, Core's ShowIf)
+  r.you = text(r, 9, "RIGHT")
+  r.you:SetPoint("RIGHT", -40, 1)
+  r.you:SetWidth(26)
+  r.you:SetText("YOU")
+  r.you:SetTextColor(1, 0.3, 0.3)
+  r.you:SetAlpha(0)
+  r.bar = r:CreateTexture(nil, "ARTWORK")
+  r.bar:SetHeight(2)
+  r.bar:SetPoint("BOTTOMLEFT", ROW + 2, 0)
+  r.bar:SetWidth(WIDTH - ROW - 5)
+  r:Hide()
+  return r
+end
+-- one overlay: a dark strip with a head (a title, a clock), kept by its top left corner where you drag it
+local function newFrame(name, posKey, x, y)
+  local f = CreateFrame("Frame", name, UIParent)
+  f.posKey, f.x, f.y = posKey, x, y
   f:SetSize(WIDTH, HEAD)
   f:SetFrameStrata("MEDIUM")
   f:SetClampedToScreen(true)
@@ -44,12 +89,9 @@ local function build()
     self:StopMovingOrSizing()
     -- (kept by its top left corner, and put back by it at once: rows come and go under the title, which stays put)
     local left, top = self:GetLeft(), self:GetTop()
-    if type(left) == "number" and type(top) == "number" then K.Settings().pos = { "TOPLEFT", left, top, 2 } end
+    if type(left) == "number" and type(top) == "number" then K.Settings()[self.posKey] = { "TOPLEFT", left, top, 2 } end
     S.Place()
   end)
-  f:SetScript("OnMouseUp", K.Safe(function()
-    if S.over and S.overKey and K.Window then K.Window.Open(S.overKey) end
-  end, "strip: a click"))
   f.back = f:CreateTexture(nil, "BACKGROUND")
   f.back:SetAllPoints()
   f.back:SetColorTexture(0, 0, 0, 0.35)
@@ -59,57 +101,36 @@ local function build()
   f.title:SetTextColor(1, 0.6, 0.84)
   f.clock = text(f, 10, "RIGHT")
   f.clock:SetPoint("TOPRIGHT", -3, -3)
-  for i = 1, 8 + NEXTS do
-    local r = CreateFrame("Frame", nil, f)
-    r:SetSize(WIDTH, ROW)
-    r.icon = r:CreateTexture(nil, "ARTWORK")
-    r.icon:SetSize(ROW - 4, ROW - 4)
-    r.icon:SetPoint("LEFT", 2, 0)
-    r.icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
-    -- (a line to come whose name is one the game showed, a secret: its action word has a text of its own before it)
-    r.act = text(r, 11)
-    r.act:SetPoint("LEFT", r.icon, "RIGHT", 4, 1)
-    r.act:SetTextColor(1, 0.6, 0.84)
-    r.name = text(r, 11)
-    r.name:SetPoint("LEFT", r.act, "RIGHT", 0, 0)
-    r.name:SetWidth(WIDTH - ROW - 70)
-    r.count = text(r, 10, "RIGHT")
-    r.count:SetPoint("RIGHT", -40, 1)
-    r.count:SetWidth(24)
-    r.count:SetTextColor(0.7, 0.7, 0.7)
-    r.when = text(r, 10, "RIGHT")
-    r.when:SetPoint("RIGHT", -3, 1)
-    r.when:SetWidth(36)
-    -- (this cast is aimed at you: shown by the game's own answer, Core's ShowIf)
-    r.you = text(r, 9, "RIGHT")
-    r.you:SetPoint("RIGHT", -40, 1)
-    r.you:SetWidth(26)
-    r.you:SetText("YOU")
-    r.you:SetTextColor(1, 0.3, 0.3)
-    r.you:SetAlpha(0)
-    r.bar = r:CreateTexture(nil, "ARTWORK")
-    r.bar:SetHeight(2)
-    r.bar:SetPoint("BOTTOMLEFT", ROW + 2, 0)
-    r.bar:SetWidth(WIDTH - ROW - 5)
-    r:Hide()
-    S.rows[i] = r
-  end
-  local acc = 0
-  f:SetScript("OnUpdate", K.Safe(function(_, dt)
+  f:Hide()
+  return f
+end
+local function build()
+  -- (the casts sit where the one overlay of 0.5 sat; the timeline above them)
+  local f = newFrame("CuteCombatStrip", "pos", 40, 68)
+  S.frame = f
+  f:SetScript("OnMouseUp", K.Safe(function()
+    if S.over and S.overKey and K.Window then K.Window.Open(S.overKey) end
+  end, "strip: a click"))
+  for i = 1, 8 do S.rows[i] = newRow(f) end
+  local l = newFrame("CuteCombatNext", "pos2", 40, 160)
+  S.line = l
+  for i = 1, NEXTS do S.nrows[i] = newRow(l) end
+  -- (one clock for both: it does nothing while neither shows)
+  local driver, acc = CreateFrame("Frame"), 0
+  driver:SetScript("OnUpdate", K.Safe(function(_, dt)
     acc = acc + (dt or 0)
     if acc < 0.1 then return end
     acc = 0
-    S.Paint()
+    if S.frame:IsShown() or S.line:IsShown() or S.demo then S.Paint() end
   end, "strip"))
   S.Place()
 end
 
-function S.Place()
-  local f, s = S.frame, K.Settings()
-  if not f then return end
+local function placeFrame(f)
+  local s = K.Settings()
   f:SetScale(s.scale or 1)
   f:ClearAllPoints()
-  local p = s.pos
+  local p = s[f.posKey]
   if type(p) == "table" and p[4] == 2 and type(p[2]) == "number" and type(p[3]) == "number" then
     f:SetPoint("TOPLEFT", UIParent, "BOTTOMLEFT", p[2], p[3])
   elseif type(p) == "table" and type(p[1]) == "string" then
@@ -117,16 +138,21 @@ function S.Place()
     f:SetPoint(p[1], UIParent, p[1], p[2] or 0, p[3] or 0)
     local left, top = f.GetLeft and f:GetLeft(), f.GetTop and f:GetTop()
     if type(left) == "number" and type(top) == "number" then
-      s.pos = { "TOPLEFT", left, top, 2 }
+      s[f.posKey] = { "TOPLEFT", left, top, 2 }
       f:ClearAllPoints()
       f:SetPoint("TOPLEFT", UIParent, "BOTTOMLEFT", left, top)
     end
   else
-    f:SetPoint("TOPLEFT", UIParent, "LEFT", 40, 68)
+    f:SetPoint("TOPLEFT", UIParent, "LEFT", f.x, f.y)
   end
 end
+function S.Place()
+  if not S.frame then return end
+  placeFrame(S.frame)
+  placeFrame(S.line)
+end
 
--- does the overlay show in this fight: the "Show it" choice (always, in dungeons and raids, boss fights only, never)
+-- do the overlays show in this fight: the "Show it" choice (always, in dungeons and raids, boss fights only, never)
 local function wanted(cur)
   local where = K.Settings().where
   if where == "never" then return false end
@@ -147,9 +173,45 @@ local function matters(unit)
   return class ~= nil and STRONG[class] == true
 end
 
+----------------------------------------------------------------------------
+-- the casts: S.list holds a row's entry, { rec, name, tex, len, n, key, recs, weak, goAt }
+----------------------------------------------------------------------------
 local function entryOf(rec)
   for _, e in ipairs(S.list) do if e.rec == rec or (e.recs and e.recs[rec]) then return e end end
 end
+-- what the game shows for a cast: read by Watch as it began, else asked now
+local function lookOf(rec, unit, spellID)
+  local name, tex
+  local look = K.Watch.look[rec]
+  if look then name, tex = look.name, look.tex end
+  local info = rec.kind == "cast" and UnitCastingInfo or rec.kind == "channel" and UnitChannelInfo or nil
+  if not has(name) and unit and type(info) == "function" then
+    local ok, a, _, c = pcall(info, unit)
+    if ok then name, tex = a, c end
+  end
+  if C_Spell and has(spellID) then
+    if not has(name) then local ok, a = pcall(C_Spell.GetSpellName, spellID); if ok then name = a end end
+    if not has(tex) then local ok, a = pcall(C_Spell.GetSpellTexture, spellID); if ok then tex = a end end
+  end
+  return name, tex
+end
+-- a crowd's row goes on with the oldest of its casts still being cast: its clock, and its name and icon too
+local function handOver(e)
+  local nxt
+  for r2 in pairs(e.recs) do if not nxt or r2.at < nxt.at then nxt = r2 end end
+  if not nxt then return end
+  e.rec, e.len = nxt, K.Fight.Expect(nxt)
+  local name, tex = lookOf(nxt)
+  if has(name) then e.name = name end
+  if has(tex) then e.tex = tex end
+  e.dirty = true
+end
+-- one cast out of a crowd's row (it has a row of its own now, or it has ended)
+local function leave(e, rec)
+  e.recs[rec], e.n, e.dirty = nil, e.n - 1, true
+  if e.rec == rec then handOver(e) end
+end
+local adopt
 -- a cast began (or an instant happened)
 function S.Cast(rec, unit, spellID)
   if not S.frame or not S.on then return end
@@ -159,10 +221,22 @@ function S.Cast(rec, unit, spellID)
   -- takes a row from a cast that matters, and is the first to give its own up)
   local weak = not (mine or matters(unit))
   if rec.kind == "instant" and not s.instants and not unit:find("^boss%d") then return end
+  local key = (not mine) and ((rec.src or "?") .. "|" .. rec.kind) or nil
   local e = entryOf(rec)
+  -- (the row it had is no longer its own: first told by its name plate and now by your target, your focus or a boss
+  -- frame, a cast that matters; or an instant that turned out to be a channel's start, another kind of row)
+  if e and ((mine and (e.key or e.weak)) or (e.key and key and e.key ~= key)) then
+    if e.recs and e.n > 1 then
+      leave(e, rec)
+      e = nil
+    elseif mine then
+      e.key, e.recs, e.weak, e.n = nil, nil, nil, 1
+    else
+      e.key, e.recs = key, { [rec] = true }
+    end
+  end
   if not e then
     -- (the crowd: one row for a kind of cast from a sort of mob, with a count)
-    local key = (not mine) and ((rec.src or "?") .. "|" .. rec.kind) or nil
     if key then
       for _, x in ipairs(S.list) do
         if x.key == key and not x.goAt then
@@ -190,30 +264,12 @@ function S.Cast(rec, unit, spellID)
       table.remove(S.list, drop or #S.list)
     end
     e.len = K.Fight.Expect(rec)
-  elseif rec.kind == "channel" then
+  elseif rec.kind == "channel" or not e.len then
+    -- (or a cast whose first token did not know whose it is: its second one may have said)
     e.len = K.Fight.Expect(rec)
   end
-  local name, tex, ok
-  -- (what the game shows for it: Watch read it as the cast began)
-  local look = K.Watch.look[rec]
-  if look then name, tex = look.name, look.tex end
-  local info = rec.kind == "cast" and UnitCastingInfo or rec.kind == "channel" and UnitChannelInfo or nil
-  if not has(name) and type(info) == "function" then
-    local a, _, c
-    ok, a, _, c = pcall(info, unit)
-    if ok then name, tex = a, c end
-  end
-  if not has(name) and C_Spell and has(spellID) then
-    local a
-    ok, a = pcall(C_Spell.GetSpellName, spellID)
-    if ok then name = a end
-  end
-  if not has(tex) and C_Spell and has(spellID) then
-    local a
-    ok, a = pcall(C_Spell.GetSpellTexture, spellID)
-    if ok then tex = a end
-  end
-  e.name, e.tex, e.dirty = name, tex, true
+  e.name, e.tex = lookOf(rec, unit, spellID)
+  e.dirty = true
   if rec.kind == "instant" then e.goAt = K.Now() + STAY else e.goAt = nil end
 end
 function S.Close(rec)
@@ -221,33 +277,40 @@ function S.Close(rec)
   if not e then return end
   e.dirty = true
   if e.recs then
+    if e.n > 1 then leave(e, rec) return end
     e.recs[rec] = nil
-    e.n = e.n - 1
-    if e.n > 0 then
-      -- (the row's clock was this cast's: it goes on with the oldest one still being cast)
-      if e.rec == rec then
-        local nxt
-        for r2 in pairs(e.recs) do if not nxt or r2.at < nxt.at then nxt = r2 end end
-        if nxt then e.rec, e.len = nxt, K.Fight.Expect(nxt) end
-      end
-      return
-    end
     e.n = 1
   end
   e.rec = rec
   e.goAt = K.Now() + (rec.how == "cut" and STAY_CUT or STAY)
 end
 
--- (a cast already under way as the overlay comes on, the one that began the pull: it has its row too)
-local function adopt()
+-- casts under way that have no row get one where there is room: as the overlay comes on (the cast that began the
+-- pull), and when a row has just gone
+function adopt()
   if not S.on then return end
+  -- (a cast known by two tokens is taken by your target, your focus or a boss frame before a name plate, and the
+  -- oldest cast first: pairs() walks the tokens in no order)
+  local by, order = {}, {}
   for unit, rec in pairs(K.Watch.open) do
-    if not rec.atEnd and not entryOf(rec) then S.Cast(rec, unit, nil) end
+    if not rec.atEnd and not entryOf(rec) and K.Watch.Shown(rec, unit) then
+      local was = by[rec]
+      if not was then order[#order + 1] = rec end
+      if not was or (own(unit) and not own(was)) or (own(unit) == own(was) and unit < was) then by[rec] = unit end
+    end
   end
+  table.sort(order, function(a, b)
+    if a.at ~= b.at then return a.at < b.at end
+    return by[a] < by[b]
+  end)
+  for _, rec in ipairs(order) do S.Cast(rec, by[rec], nil) end
 end
 function S.Start()
   for i = #S.list, 1, -1 do S.list[i] = nil end
-  S.over, S.overKey, S.hideAt, S.phase = nil, nil, nil, nil
+  for i = #S.next, 1, -1 do S.next[i] = nil end
+  -- (a real fight ends the sample)
+  S.demo = nil
+  S.over, S.overKey, S.hideAt, S.phase, S.worth = nil, nil, nil, nil, nil
   S.on = wanted(K.Fight.cur)
   adopt()
   S.Refresh()
@@ -262,9 +325,10 @@ function S.Phase(name) S.phase = name end
 -- the fight is over: one line about what was learned, only when something was (or it was a boss); a click opens it
 function S.Done(last)
   for i = #S.list, 1, -1 do S.list[i] = nil end
+  for i = #S.next, 1, -1 do S.next[i] = nil end
   local res = last and last.res
-  local worth = res and (res.new > 0 or (last.fight and last.fight.encounter))
-  S.over, S.overKey, S.hideAt = nil, nil, nil
+  local worth = res and res.keys[1] and (res.new > 0 or (last.fight and last.fight.encounter))
+  S.over, S.overKey, S.hideAt, S.worth = nil, nil, nil, nil
   if worth and S.on then
     local m = K.DB().mobs[res.keys[1]]
     if m then
@@ -277,115 +341,154 @@ function S.Done(last)
   S.Refresh()
 end
 
+----------------------------------------------------------------------------
+-- showing
+----------------------------------------------------------------------------
 function S.Refresh()
   local f, s = S.frame, K.Settings()
   if not f then return end
   local fighting = (K.Fight.cur ~= nil and S.on) or S.demo ~= nil
   local lingering = S.hideAt ~= nil and K.Now() < S.hideAt
-  local show = fighting or lingering or not s.locked
-  f:SetShown(show and true or false)
+  f:SetShown((fighting or lingering or not s.locked) and true or false)
   f:EnableMouse((not s.locked or S.over) and true or false)
-  if show then S.Paint() end
+  S.line:EnableMouse((not s.locked) and true or false)
+  S.Paint()
 end
 
-local function place(r, y)
+local function placeRow(r, parent, y)
   r:ClearAllPoints()
-  r:SetPoint("TOPLEFT", S.frame, "TOPLEFT", 0, -y)
+  r:SetPoint("TOPLEFT", parent, "TOPLEFT", 0, -y)
   r:Show()
 end
+local function hideRows(rows, from)
+  for i = from, #rows do
+    local r = rows[i]
+    if r.entry or r:IsShown() then r:Hide(); r.entry = nil end
+  end
+end
+local function countdown(left)
+  if left <= 0.5 then return "now" end
+  if left >= 60 then return K.Clock(left) end
+  return K.Secs(left)
+end
+-- what comes next on the timeline that runs: looked up twice a second, not every paint
 local nextAt, nextM = 0, nil
+local function lookAhead(cur, now, s)
+  local m, state = K.Fight.Running()
+  if now < nextAt and m == nextM then return m end
+  nextAt, nextM = now + 0.5, m
+  for i = #S.next, 1, -1 do S.next[i] = nil end
+  -- (lines for what is to come are the addon's own reckoning, not something the game shows: only where they were
+  -- asked for or are worth it: a boss, an elite or a rare, a timeline of yours or one you were sent. An ordinary
+  -- mob's overlay is what it casts, nothing else)
+  S.worth = m and (cur.encounter ~= nil or m.shared or m.boss or STRONG[m.class or ""] or K.Plan.Has(m)) and true or nil
+  if S.worth and s.predict then
+    for i, it in ipairs(K.Plan.Next(m, state, now - cur.start, HORIZON)) do
+      if i > NEXTS then break end
+      local spell = (it.a and it.a.id) or it.spell
+      -- (an ability with no name of its own: what the game's cast bar called it, drawn)
+      local look = it.a and not it.label and not it.a.id and not it.a.cands and K.LookOf(m, it.a) or nil
+      S.next[i] = { eta = it.eta, act = K.Plan.ShortWord(it.act), mine = K.Plan.ForMe(it.aim, K.Me()), look = look,
+                    label = it.label or (it.a and K.Learn.Name(it.a)) or (spell and C_Spell and K.Ask(C_Spell.GetSpellName, spell)) or "?",
+                    tex = (it.icon and K.Window and K.Window.IconOf(it.icon)) or (spell and C_Spell and K.Ask(C_Spell.GetSpellTexture, spell)) or nil }
+    end
+  end
+  return m
+end
+
 function S.Paint()
-  local f = S.frame
-  if not f or not f:IsShown() then return end
+  local f, l = S.frame, S.line
+  if not f then return end
   local cur, now, s = K.Fight.cur, K.Now(), K.Settings()
   if S.hideAt and now >= S.hideAt and not cur then
     S.hideAt, S.over = nil, nil
-    S.Refresh()
-    if not f:IsShown() then return end
+    f:SetShown((not s.locked) and true or false)
+    f:EnableMouse((not s.locked) and true or false)
   end
-  -- (the sample: sixteen seconds of a made-up fight, to see the overlay and a warning and to place it; a real fight ends it)
+  -- (the sample: sixteen seconds of a made-up fight, to see both overlays and a warning and to place them)
   local demo = S.demo
   if demo and (cur or now - demo.start > 16) then
     S.demo, demo = nil, nil
     for i = #S.list, 1, -1 do S.list[i] = nil end
     for i = #S.next, 1, -1 do S.next[i] = nil end
-    S.Refresh()
-    if not f:IsShown() then return end
+    f:SetShown(((cur ~= nil and S.on) or (S.hideAt ~= nil) or not s.locked) and true or false)
   end
   local fighting = (cur ~= nil and S.on) or demo ~= nil
+  local unlocked = not s.locked
+  local m
   if demo then
     cur = demo
     put(f.title, "Sample fight")
     put(f.clock, K.Clock(now - demo.start))
     S.DemoStep(now)
   elseif fighting then
-    local m, state = K.Fight.Running()
-    put(f.title, S.phase or (cur.encounter and cur.encounter.name) or (m and m.name) or "")
+    m = lookAhead(cur, now, s)
+    put(f.title, (cur.encounter and cur.encounter.name) or (m and m.name) or "")
     put(f.clock, K.Clock(now - cur.start))
-    -- (what comes next: looked up twice a second, not every paint)
-    if now >= nextAt or m ~= nextM then
-      nextAt, nextM = now + 0.5, m
-      for i = #S.next, 1, -1 do S.next[i] = nil end
-      -- (lines for what is to come are the addon's own reckoning, not something the game shows: only where they were
-      -- asked for or are worth it: a boss, an elite or a rare, a timeline of yours or one you were sent. An ordinary
-      -- mob's overlay is what it casts, nothing else)
-      local worth = m and (cur.encounter ~= nil or m.shared or m.boss or STRONG[m.class or ""] or K.Plan.Has(m))
-      if worth and s.predict then
-        for i, it in ipairs(K.Plan.Next(m, state, now - cur.start, 20)) do
-          if i > NEXTS then break end
-          local spell = (it.a and it.a.id) or it.spell
-          -- (an ability with no name of its own: what the game's cast bar called it, drawn)
-          local look = it.a and not it.label and not it.a.id and not it.a.cands and K.LookOf(m, it.a) or nil
-          S.next[i] = { eta = it.eta, act = K.Plan.ShortWord(it.act), mine = K.Plan.ForMe(it.aim, K.Me()), look = look,
-                        label = it.label or (it.a and K.Learn.Name(it.a)) or (spell and C_Spell and K.Ask(C_Spell.GetSpellName, spell)) or "?",
-                        tex = (it.icon and K.Window and K.Window.IconOf(it.icon)) or (spell and C_Spell and K.Ask(C_Spell.GetSpellTexture, spell)) or nil }
-        end
-      end
-    end
   elseif S.over then
     put(f.title, S.overText or "")
     put(f.clock, "")
   else
-    put(f.title, s.locked and "" or "Cute Combat: drag, then /ccombat lock")
+    put(f.title, unlocked and "Casts: drag, then /ccombat lock" or "")
     put(f.clock, "")
   end
+
+  -- the timeline: its head is the phase, its rows the next three
+  local showLine = unlocked or demo ~= nil or (fighting and s.predict and S.worth and (#S.next > 0 or S.phase ~= nil)) or false
+  if l:IsShown() ~= showLine then l:SetShown(showLine) end
+  if showLine then
+    put(l.title, (fighting and (S.phase or "Next")) or "Timeline: drag, then /ccombat lock")
+    put(l.clock, "")
+    local y, used = HEAD, 0
+    if fighting then
+      local t = now - cur.start
+      local c = COLOR.next
+      for _, n in ipairs(S.next) do
+        used = used + 1
+        local r = S.nrows[used]
+        local look = n.look
+        if not (look and has(look.tex) and not n.tex and pcall(r.icon.SetTexture, r.icon, look.tex)) then r.icon:SetTexture(n.tex or QUESTION) end
+        if look and has(look.name) and pcall(r.name.SetText, r.name, look.name) then
+          put(r.act, n.act and (n.act .. ": ") or "")
+          -- (the action word before a drawn name takes its room from the name)
+          local aw = type(r.act.GetStringWidth) == "function" and K.Plain(r.act:GetStringWidth()) or 0
+          r.name:SetWidth(math.max(40, WIDTH - ROW - 46 - (type(aw) == "number" and aw or 0)))
+        else
+          put(r.act, "")
+          r.name:SetText(n.act and (n.act .. ": " .. n.label) or n.label)
+          r.name:SetWidth(WIDTH - ROW - 46)
+        end
+        r.name:SetTextColor(c[1], c[2], c[3])
+        local left = n.eta - t
+        put(r.count, "")
+        put(r.when, countdown(left))
+        r.bar:SetColorTexture(c[1], c[2], c[3], 0.9)
+        r.bar:SetWidth(math.max(1, (WIDTH - ROW - 5) * math.max(0, math.min(1, 1 - left / 20))))
+        r:SetAlpha(n.mine and 1 or 0.45)
+        placeRow(r, l, y)
+        y = y + ROW
+      end
+    end
+    hideRows(S.nrows, used + 1)
+    l:SetHeight(y + 1)
+  end
+
+  -- the casts
   local y, used = HEAD, 0
   if fighting then
-    local t = now - cur.start
-    for _, n in ipairs(S.next) do
-      used = used + 1
-      local r = S.rows[used]
-      r.entry = nil
-      local look = n.look
-      if not (look and has(look.tex) and not n.tex and pcall(r.icon.SetTexture, r.icon, look.tex)) then r.icon:SetTexture(n.tex or QUESTION) end
-      if look and has(look.name) and pcall(r.name.SetText, r.name, look.name) then
-        put(r.act, n.act and (n.act .. ": ") or "")
-      else
-        put(r.act, "")
-        r.name:SetText(n.act and (n.act .. ": " .. n.label) or n.label)
-      end
-      -- (a line to come has no count: its words have that room too)
-      r.name:SetWidth(WIDTH - ROW - 46)
-      r.you:SetAlpha(0)
-      local c = COLOR.next
-      r.name:SetTextColor(c[1], c[2], c[3])
-      local left = n.eta - t
-      put(r.count, "")
-      put(r.when, left <= 0.5 and "now" or K.Secs(left))
-      r.bar:SetColorTexture(c[1], c[2], c[3], 0.9)
-      r.bar:SetWidth(math.max(1, (WIDTH - ROW - 5) * math.max(0, math.min(1, 1 - left / 20))))
-      r:SetAlpha(n.mine and 1 or 0.45)
-      place(r, y)
-      y = y + ROW
-    end
+    local gone
     for i = #S.list, 1, -1 do
       local e = S.list[i]
-      if e.goAt and now >= e.goAt then table.remove(S.list, i) end
+      -- (a cast whose end was never told is let go at last: no row stays for ever)
+      if not e.goAt and not e.demoEnd and e.rec and not e.rec.atEnd and now - e.rec.at > STALE then e.goAt = now end
+      if e.goAt and now >= e.goAt then table.remove(S.list, i); gone = true end
     end
+    -- (a row has gone: a cast still under way that had none may have it)
+    if gone and not demo then adopt() end
     for _, e in ipairs(S.list) do
       used = used + 1
       local r = S.rows[used]
-      if not r then break end
+      if not r then used = used - 1 break end
       local rec = e.rec
       if r.entry ~= e or e.dirty then
         r.entry, e.dirty = e, nil
@@ -420,19 +523,16 @@ function S.Paint()
         end
         r:SetAlpha(1)
       end
-      place(r, y)
+      placeRow(r, f, y)
       y = y + ROW
     end
   end
-  for i = used + 1, #S.rows do
-    local r = S.rows[i]
-    if r.entry or r:IsShown() then r:Hide(); r.entry = nil end
-  end
+  hideRows(S.rows, used + 1)
   f:SetHeight(y + 1)
 end
 
--- /ccombat test (Options: Show a sample): made-up casts and one warning, so the overlay can be looked at and placed
--- without a fight. Nothing of it is learned or kept
+-- /ccombat test (Options: Show a sample): made-up casts, three lines to come and one warning, so both overlays can
+-- be looked at and placed without a fight. Nothing of it is learned or kept
 local SCRIPT = {
   { 0.5, "cast", "Shadow Bolt Volley", 2.5 },
   { 1.5, "cast", "Fireball", 2.0, 12 },
@@ -450,7 +550,8 @@ function S.Demo()
   S.over, S.hideAt = nil, nil
   S.next[1] = { eta = 8, act = "Move", label = "Flame Wave", mine = true }
   S.next[2] = { eta = 16, act = "Adds", label = "Adds spawn", mine = true }
-  S.next[3] = nil
+  S.next[3] = { eta = 75, act = "Kick", label = "Dark Mending", mine = false }
+  S.frame:Show()
   S.Refresh()
   return true
 end

@@ -137,6 +137,11 @@ local function newClient(opt)
     c.menus[#c.menus + 1] = entries
   end }
   env.IsInInstance = function() return opt.instance ~= nil, opt.instance or "none" end
+  -- (the instance you are in: its name, kind, difficulty and id; c.instance may change them in a scenario)
+  env.GetInstanceInfo = function()
+    local i = c.instance or {}
+    return i.name or opt.instanceName or "The Deadmines", opt.instance or "none", i.diff or 1, i.diffName or "Normal", 5, 0, false, i.id or 36
+  end
   env.IsInGroup = function() return (opt.party or 0) > 0 or opt.raid or false end
   env.PlaySound = function() c.sounds = c.sounds + 1 end
   env.GetNumGroupMembers = function() return c.members or 0 end
@@ -843,8 +848,9 @@ scenario("a boss over two pulls: keyed by encounter, first-use window, predictio
     c.update()
     local p = c.K.Learn.Predict(c.K.Fight.Known(), c.K.Fight.cur.state, 55)
     check(#p == 1 and p[1].a.id == 801 and math.abs(p[1].eta - 60) < 0.01, "pull 2 predicts the wave at 1:00")
-    local row = c.K.Strip.rows[1]
-    check(row.name:GetText() == "Flame Wave" and row.when:GetText() == "5", "the overlay's next line: " .. row.name:GetText() .. " " .. row.when:GetText())
+    local row = c.K.Strip.nrows[1]
+    check(c.env.CuteCombatNext:IsShown() and row:IsShown() and row.name:GetText() == "Flame Wave" and row.when:GetText() == "5",
+      "the timeline overlay's next line: " .. row.name:GetText() .. " " .. row.when:GetText())
   end)
   c.at(70, function()
     local p = c.K.Learn.Predict(c.K.Fight.Known(), c.K.Fight.cur.state, 70)
@@ -909,8 +915,9 @@ scenario("the window: list, card, search, forget; the slash command and the diag
   c.env.SlashCmdList.CUTECOMBAT("")
   local W = c.K.Window
   check(c.env.CuteCombatWindow and c.env.CuteCombatWindow:IsShown(), "/ccombat opens the window")
-  check(W.mobRows[1] and W.mobRows[1].name:GetText() == "Morbent Fel", "the mob is listed")
-  check(W.mobRows[1].sub:GetText() == "Elite, Undead, level 32, 1 pull", "its line: " .. W.mobRows[1].sub:GetText())
+  -- (the zone's run of pulls leads the list; the mob is under it)
+  check(W.mobRows[1].name:GetText() == "Pulls: Duskwood" and W.mobRows[1].sub:GetText() == "1 pull, out in the world" and W.mobRows[2] and W.mobRows[2].name:GetText() == "Morbent Fel", "the mob is listed, under the zone's pulls")
+  check(W.mobRows[2].sub:GetText() == "Elite, Undead, level 32, 1 pull", "its line: " .. W.mobRows[2].sub:GetText())
   check(W.abilRows[1] and W.abilRows[1].name:GetText() == "Shadow Bolt Volley", "the card names the ability")
   local main = W.abilRows[1].main:GetText()
   check(main:find("^307%-321") and main:find("every 18 s") and main:find("AoE") and main:find("Shadow"), "damage, how often, AoE, type lead: " .. main)
@@ -1107,7 +1114,7 @@ scenario("a timeline of your own: abilities on by default (never melee), your ev
   c.at(16, function()
     c.update()
     check(c.env.CuteCombatWarn.text:GetText() == "Move: Flame Wave in 5 s", "the ability with its action: " .. c.env.CuteCombatWarn.text:GetText())
-    local row = c.K.Strip.rows[1]
+    local row = c.K.Strip.nrows[1]
     check(row.name:GetText() == "Move: Flame Wave", "the overlay's next line carries the action: " .. row.name:GetText())
   end)
   c.at(26, function() c.update(); check(c.env.CuteCombatWarn.text:GetText() == "Adds: Adds spawn in 5 s", c.env.CuteCombatWarn.text:GetText()) end)
@@ -1233,7 +1240,9 @@ scenario("the window's views: abilities with a tick and an action, the timeline'
   for _, x in ipairs(c.menus[#c.menus]) do if x.text == "Phase 2" then x.fn() end end
   e.save.__scripts.OnClick(e.save)
   check(lines():find("# Phase 2: begins at 2:00 / %+0:10 Run out %[once%]$"), lines())
-  check(W.mobRows[1].sub:GetText() == "World boss... " or W.mobRows[1].sub:GetText():find("your timeline$"), "the list marks it as yours: " .. W.mobRows[1].sub:GetText())
+  local mine
+  for _, r in ipairs(W.mobRows) do if r:IsShown() and r.sub:GetText():find("your timeline$") then mine = r end end
+  check(mine ~= nil, "the list marks it as yours")
   -- remove: the event, then the ability (off the timeline, still on the card)
   for _, r in ipairs(W.timeRows) do if r:IsShown() and r.line.ev and r.line.ev.name == "Adds spawn" then r.remove.__scripts.OnClick(r.remove) break end end
   for _, r in ipairs(W.timeRows) do if r:IsShown() and r.line.a then r.remove.__scripts.OnClick(r.remove) break end end
@@ -1945,7 +1954,7 @@ scenario("aimed lines: the loud warning only for whom it is for, dimmed for the 
   a.at(10.2, function()
     a.update()
     local row
-    for _, r in ipairs(a.K.Strip.rows) do if r:IsShown() and r.name:GetText() == "Defend: Raid cooldown" then row = r end end
+    for _, r in ipairs(a.K.Strip.nrows) do if r:IsShown() and r.name:GetText() == "Defend: Raid cooldown" then row = r end end
     check(row ~= nil and row.__alpha == 0.45, "the healers' line is on the tank's overlay, dimmed: " .. tostring(row and row.__alpha))
   end)
   a.finish()
@@ -2190,13 +2199,16 @@ scenario("a sample out of a fight: /ccombat test shows made-up casts and a warni
   local strip = c.env.CuteCombatStrip
   c.to(c.clock + 2); c.update()
   check(strip:IsShown() and strip.title:GetText() == "Sample fight", "the overlay shows a sample")
-  local names = {}
+  local names, nexts = {}, {}
   for _, r in ipairs(c.K.Strip.rows) do if r:IsShown() then names[#names + 1] = r.name:GetText() .. r.count:GetText() end end
-  check(table.concat(names, " | ") == "Move: Flame Wave | Adds: Adds spawn | Fireballx12 | Shadow Bolt Volley", table.concat(names, " | "))
+  for _, r in ipairs(c.K.Strip.nrows) do if r:IsShown() then nexts[#nexts + 1] = r.name:GetText() .. " " .. r.when:GetText() end end
+  check(table.concat(names, " | ") == "Fireballx12 | Shadow Bolt Volley", "the casts: " .. table.concat(names, " | "))
+  check(c.env.CuteCombatNext:IsShown() and table.concat(nexts, " | ") == "Move: Flame Wave 6 | Adds: Adds spawn 14 | Kick: Dark Mending 1:13",
+    "the timeline, its own overlay: three to come with their countdowns: " .. table.concat(nexts, " | "))
   c.to(c.clock + 2); c.update()
   check(c.env.CuteCombatWarn and c.env.CuteCombatWarn.text:GetText() == "Move: Flame Wave in 5 s", "and a sample warning")
   c.to(c.clock + 14); c.update()
-  check(not strip:IsShown(), "gone after sixteen seconds")
+  check(not strip:IsShown() and not c.env.CuteCombatNext:IsShown(), "both gone after sixteen seconds")
   check(next(c.K.DB().mobs) == nil, "nothing of it is kept")
   -- a real pull ends a sample at once
   c.env.SlashCmdList.CUTECOMBAT("test")
@@ -2402,6 +2414,11 @@ end)
 --   "it didnt even show caster casting before a long delay"
 --   "seems to be also creating its own casts instead of using what is there"
 ----------------------------------------------------------------------------
+local function nextRows(c)
+  local out = {}
+  for _, r in ipairs(c.K.Strip.nrows) do if r:IsShown() then out[#out + 1] = r.act:GetText() .. r.name:GetText() end end
+  return table.concat(out, " | ")
+end
 local function stripRows(c)
   local out = {}
   for _, r in ipairs(c.K.Strip.rows) do if r:IsShown() then out[#out + 1] = r.act:GetText() .. r.name:GetText() end end
@@ -2575,7 +2592,7 @@ scenario("an instant used during a cast is an instant of its own at its time, an
   c.to(c.clock + 20)
   pull()
   local seen
-  c.at(9, function() c.update(); seen = stripRows(c) end)
+  c.at(9, function() c.update(); seen = nextRows(c) end)
   c.finish()
   noErrors(c)
   check(seen and seen:find("Move: <secret:Shadow Bolt>", 1, true), "the line to come: " .. tostring(seen))
@@ -2989,6 +3006,213 @@ scenario("0.5.0 made 'Unnamed creatures' of mobs that plainly had a name: your t
                                                   ["n:Real"] = { key = "n:Real", name = "Real", abil = {}, pulls = 1, secs = 10 } } }
   local db = old.K.DB()
   check(db.mobs["n:Real"] ~= nil and db.mobs["n:Unnamed creatures, Raven Hill"] == nil, "0.5.0's 'Unnamed creatures' entries are removed")
+end)
+
+----------------------------------------------------------------------------
+-- 0.6.0: two overlays (the owner: "overlays are in 2... one for everything incoming that we note, the other one is a
+-- timeline, a sleek timeline showing what is coming up, 3 next and how long counting down")
+----------------------------------------------------------------------------
+scenario("two overlays: the casts and the timeline are frames of their own, placed apart; an ordinary mob has no timeline", function()
+  local c = newClient()
+  local bolt = c.spell(901, "Shadow Bolt", 2.5, { school = 32 })
+  local mob = c.mob("Defias Conjurer", { "target", "nameplate1" })
+  c.fire("NAME_PLATE_UNIT_ADDED", "nameplate1")
+  c.fire("PLAYER_TARGET_CHANGED")
+  local casts, line = c.env.CuteCombatStrip, c.env.CuteCombatNext
+  local function pull() c.pull(40); for i = 0, 3 do c.cast(4 + i * 9, mob, bolt, { hits = { { "player", 300 } } }) end end
+  pull()
+  local a1, a2
+  c.at(5, function() c.update(); a1 = casts:IsShown() and stripRows(c); a2 = line:IsShown() end)
+  c.finish(); c.to(c.clock + 10)
+  check(a1 == "<secret:Shadow Bolt>" and a2 == false, "an ordinary mob: its cast on the casts overlay, no timeline overlay: " .. tostring(a1) .. " / " .. tostring(a2))
+  -- the same mob with an action of yours: now it has a timeline, on its own overlay
+  local m = c.mobEntry("n:Defias Conjurer")
+  pull(); c.finish(); c.to(c.clock + 10)
+  c.K.Plan.SetAbility(m, c.ability("n:Defias Conjurer", 901), "act", "kick")
+  pull()
+  local b1, b2, b3, title
+  c.at(9, function() c.update(); b1 = stripRows(c); b2 = line:IsShown() and nextRows(c); b3 = c.K.Strip.nrows[1].when:GetText(); title = line.title:GetText() end)
+  c.finish()
+  noErrors(c)
+  check(b2 == "Kick: Shadow Bolt" and b3 == "4" and title == "Next", "with your action on it: the timeline overlay counts down to the next one: " .. tostring(b2) .. " in " .. tostring(b3))
+  -- placed apart: each keeps its own corner
+  local s = c.K.Settings()
+  s.locked = false
+  c.K.Strip.Refresh()
+  check(casts:IsShown() and line:IsShown() and casts.title:GetText():find("^Casts: drag") and line.title:GetText():find("^Timeline: drag"), "unlocked, both show and say which is which")
+  line.__left, line.__top = 700, 600
+  line.__scripts.OnDragStop(line)
+  casts.__left, casts.__top = 50, 300
+  casts.__scripts.OnDragStop(casts)
+  check(s.pos2 and s.pos2[2] == 700 and s.pos2[3] == 600 and s.pos[2] == 50 and s.pos[3] == 300, "each is kept where it was dragged")
+  local p1, p2 = casts.__points[1], line.__points[1]
+  check(p1[4] == 50 and p1[5] == 300 and p2[4] == 700 and p2[5] == 600, "and put back there")
+end)
+
+scenario("the casts overlay keeps true: a crowd's row takes the next cast's name, a freed row goes to a cast that waited, no row outlives its cast", function()
+  local c = newClient()
+  c.K.Settings().rows = 2
+  local a = c.spell(911, "Fireball", 3, { school = 4 })
+  local b = c.spell(912, "Frostbolt", 6, { school = 16 })
+  local m1 = c.mob("Imp", { "nameplate1" })
+  local m2 = c.mob("Imp", { "nameplate2" })
+  local e1 = c.mob("Elite One", { "nameplate3" }, { class = "elite" })
+  local e2 = c.mob("Elite Two", { "nameplate4" }, { class = "elite" })
+  local w = c.mob("Whelp", { "nameplate5" })
+  for i = 1, 5 do c.fire("NAME_PLATE_UNIT_ADDED", "nameplate" .. i) end
+  c.pull(60)
+  -- two imps: one row; the first ends, the row goes on with the second imp's spell, by its name
+  c.cast(2, m1, a, {}); c.cast(3, m2, b, {})
+  local crowd
+  c.at(6, function() c.update(); crowd = stripRows(c) end)
+  -- two elites fill both rows; a whelp's long cast finds no room, and has its row when an elite's cast is over
+  c.cast(20, e1, a, {}); c.cast(20.1, e2, b, {}); c.cast(20.5, w, b, {})
+  local full, freed
+  c.at(22, function() c.update(); full = stripRows(c) end)
+  c.at(26.2, function() c.update(); freed = stripRows(c) end)
+  -- a cast whose name plate goes in the middle of it: its row goes too
+  c.cast(40, w, b, {})
+  local stuck
+  c.at(41, function() c.units.nameplate5 = nil; c.fire("NAME_PLATE_UNIT_REMOVED", "nameplate5") end)
+  c.at(46, function() c.update(); stuck = stripRows(c) end)
+  c.finish()
+  noErrors(c)
+  check(crowd == "<secret:Frostbolt>", "the imps' row, the first imp's cast over: the second's spell by its own name: " .. tostring(crowd))
+  check(full == "<secret:Frostbolt> | <secret:Fireball>", "two elites hold both rows: " .. tostring(full))
+  check(freed and freed:find("<secret:Frostbolt>", 1, true) and select(2, freed:gsub("Frostbolt", "")) == 2, "an elite's cast over: the whelp's cast, still going, has the row: " .. tostring(freed))
+  check(stuck == "", "the plate gone in the middle of a cast: no row left behind: '" .. tostring(stuck) .. "'")
+end)
+
+----------------------------------------------------------------------------
+-- 0.6.0: the pull log (the owner: "walking in to a dungeon or raid it should start mapping packs, so pull 1, 2, 3 etc
+-- and let me remove a pull if i want, separately as a log to work with for when im making my timeliens")
+----------------------------------------------------------------------------
+scenario("in a dungeon every fight is a pull of the run: Pull 1, 2, 3 and the boss, each with its mobs and casts in order; one can be removed", function()
+  local c = newClient({ instance = "party", zone = "The Deadmines" })
+  local bolt = c.spell(901, "Shadow Bolt", 2.5, { school = 32 })
+  local smash = c.spell(902, "Smash", 3, { school = 1 })
+  local miner = c.mob("Defias Miner", { "nameplate1" })
+  local over = c.mob("Defias Overseer", { "nameplate2" })
+  local wiz = c.mob("Defias Wizard", { "target", "nameplate3" })
+  local all = { miner, over, wiz }
+  for i = 1, 3 do c.fire("NAME_PLATE_UNIT_ADDED", "nameplate" .. i) end
+  c.fire("PLAYER_TARGET_CHANGED")
+  local function pull(who, script)
+    for _, x in ipairs(all) do x.idle = true end
+    for _, x in ipairs(who) do x.idle = false end
+    c.pull(30); script(); c.finish(); c.to(c.clock + 20)
+  end
+  pull({ miner, wiz }, function()
+    for i = 0, 2 do c.cast(3 + i * 8, wiz, bolt, { hits = { { "player", 300 } } }) end
+    c.melee(miner, 1, 28, 2, "player", 60)
+  end)
+  pull({ over }, function() c.cast(5, over, smash, { hits = { { "player", 500 } } }); c.melee(over, 1, 28, 2, "player", 90) end)
+  pull({ wiz }, function() c.cast(4, wiz, bolt, { hits = { { "player", 300 } } }) end)
+  -- the boss
+  local boss = c.mob("Rhahk'Zor", { "boss1" }, { class = "elite" })
+  c.kill = true
+  c.pull(40, { id = 1144, name = "Rhahk'Zor" })
+  for i = 0, 2 do c.cast(5 + i * 10, boss, smash, { hits = { { "player", 700 } } }) end
+  c.finish(); c.to(c.clock + 5)
+  noErrors(c)
+  local R = c.K.Runs
+  local runs = R.DB()
+  check(#runs == 1 and runs[1].kind == "party" and R.Name(runs[1]) == "The Deadmines (Normal)" and #runs[1].pulls == 4, "one run of four pulls: " .. (runs[1] and R.Name(runs[1]) or "?"))
+  local rn = runs[1]
+  local titles = {}
+  for i = 1, #rn.pulls do titles[i] = R.Title(rn, i) end
+  check(table.concat(titles, ", ") == "Pull 1, Pull 2, Pull 3, Rhahk'Zor", "named in order: " .. table.concat(titles, ", "))
+  local p1 = rn.pulls[1]
+  local names = {}
+  for _, mb in ipairs(p1.mobs) do names[#names + 1] = mb.name end
+  table.sort(names)
+  check(table.concat(names, ", ") == "Defias Miner, Defias Wizard" and #p1.lines == 3 and p1.lines[1].t == 3, "pull 1: its two mobs, the wizard's three casts at their times")
+  check(rn.pulls[4].boss == "Rhahk'Zor" and rn.pulls[4].kill == true and R.Summary(rn.pulls[4]) == "Kill in 0:40", "the boss pull says how it went: " .. R.Summary(rn.pulls[4]))
+  -- the window: the run leads the list; its page lists the pulls with what was cast; a pull can be removed
+  local W = c.K.Window
+  W.Open()
+  check(W.mobRows[1].name:GetText() == "Pulls: The Deadmines (Normal)" and W.mobRows[1].sub:GetText() == "4 pulls", "the run is first in the list: " .. W.mobRows[1].name:GetText())
+  check(W.key ~= "run:" .. rn.id, "the window still opens on a mob")
+  W.mobRows[1].__scripts.OnClick(W.mobRows[1])
+  local rows = {}
+  for _, r in ipairs(W.runRows) do
+    if r:IsShown() then rows[#rows + 1] = r.head:IsShown() and ("# " .. r.head:GetText() .. " [" .. r.len:GetText() .. "]") or (r.at:GetText() .. " " .. r.text:GetText() .. (r.who:GetText() ~= "" and (" (" .. r.who:GetText() .. ")") or "")) end
+  end
+  check(rows[1] == "# Pull 1: Defias Wizard, Defias Miner [0:30]" or rows[1] == "# Pull 1: Defias Miner, Defias Wizard [0:30]", "the page's first head: " .. tostring(rows[1]))
+  check(rows[2] == "0:03 Shadow Bolt (Defias Wizard)" and rows[5] == "# Pull 2: Defias Overseer [0:30]" and rows[6] == "0:05 Smash", "casts under their pull, the mob named where there are several: " .. tostring(rows[2]) .. " / " .. tostring(rows[5]) .. " / " .. tostring(rows[6]))
+  check(rows[#rows - 3] == "# Rhahk'Zor [kill 0:40]", "the boss as its own pull: " .. tostring(rows[#rows - 3]))
+  local probs = layoutProblems(c, W.frame)
+  check(#probs == 0, "the page lays out with nothing on anything else: " .. table.concat(probs, "; "))
+  -- remove pull 2: the ones after it move up
+  local head2
+  for _, r in ipairs(W.runRows) do if r:IsShown() and r.pull == 2 then head2 = r end end
+  head2.remove.__scripts.OnClick(head2.remove)
+  titles = {}
+  for i = 1, #rn.pulls do titles[i] = R.Title(rn, i) end
+  check(#rn.pulls == 3 and table.concat(titles, ", ") == "Pull 1, Pull 2, Rhahk'Zor" and rn.pulls[2].mobs[1].name == "Defias Wizard", "pull 2 removed, the third is the second now: " .. table.concat(titles, ", "))
+  -- back in the same dungeon within hours: the same run goes on; another dungeon is another run; the world rolls
+  pull({ wiz }, function() c.cast(4, wiz, bolt, { hits = { { "player", 300 } } }) end)
+  check(#R.DB() == 1 and #rn.pulls == 4, "the run goes on")
+  c.instance = { name = "Shadowfang Keep", id = 33 }
+  pull({ wiz }, function() c.cast(4, wiz, bolt, { hits = { { "player", 300 } } }) end)
+  check(#R.DB() == 2 and R.DB()[1].name == "Shadowfang Keep" and #R.DB()[1].pulls == 1, "another dungeon, another run, newest first")
+  noErrors(c)
+  local w = newClient({ zone = "Stranglethorn Vale" })
+  local mage = w.mob("Bloodsail Mage", { "target" })
+  w.fire("PLAYER_TARGET_CHANGED")
+  for i = 1, 15 do w.pull(10); w.cast(2, mage, w.spell(901, "Frostbolt", 2.5, { school = 16 }), { hits = { { "player", 100 } } }); w.finish(); w.to(w.clock + 5) end
+  noErrors(w)
+  local wr = w.K.Runs.DB()
+  check(#wr == 1 and wr[1].kind == "world" and #wr[1].pulls == 12 and w.K.Runs.Name(wr[1]) == "Stranglethorn Vale", "out in the world a zone keeps its last twelve fights: " .. #wr[1].pulls)
+end)
+
+scenario("the window lays out: in every view, with long names, nothing lies on anything else and no caption is cut", function()
+  local c = newClient({ raid = true })
+  c.units.raid1 = c.units.player
+  for i, n in ipairs({ "Brannigan", "Orrenthal", "Tovelund" }) do c.units["raid" .. (i + 1)] = { name = n, guid = "Player-1-00" .. (i + 10), player = true } end
+  local ENC = { id = 77, name = "High Warlord Naj'entus" }
+  local boss = c.mob(ENC.name, { "boss1", "target" }, { class = "worldboss" })
+  c.fire("PLAYER_TARGET_CHANGED")
+  local sp = {}
+  local names = { "Shadow Bolt Volley", "Summon Shadowfiend Parasite", "Flame Wave", "Needle Spine", "Tidal Shield" }
+  for i, n in ipairs(names) do sp[i] = c.spell(3000 + i, n, i % 2 == 0 and 0 or 2 + i * 0.5, { school = 32 }) end
+  for pull = 1, 2 do
+    c.pull(90, ENC)
+    for i, s in ipairs(sp) do
+      for t = 5 + i * 3, 85, 20 + i do
+        if s.cast > 0 then c.cast(t, boss, s, { hits = { { "raid1", 900 + i }, { "raid2", 910 } } }) else c.instant(t, boss, s, { { "raid1", 400 + i } }) end
+      end
+    end
+    c.at(30, function() c.K.Fight.Mark("adds from the left door") end)
+    c.finish()
+    c.to(c.clock + 10)
+  end
+  noErrors(c)
+  local K = c.K
+  local m = c.mobEntry("e:77")
+  local P = K.Plan
+  for i, a in ipairs(m.abil) do
+    if P.CanTime(a) then
+      if i % 2 == 1 then P.SetAbility(m, a, "act", "defend") end
+      if i == 1 then P.SetAbility(m, a, "aim", "r:Brannigan,Orrenthal,Tovelund") end
+      if i == 2 then P.SetAbility(m, a, "aim", "dps") end
+    end
+  end
+  P.AddEvent(m, { name = "Adds from the left door, tanks pick up", at = 60, every = 60, act = "adds", aim = "tank" })
+  local ph = P.AddPhase(m, { name = "Shield phase", how = "time", at = 120 })
+  P.AddEvent(m, { name = "Break the shield", at = 5, phase = ph.id, act = "dispel", aim = "p:Orrenthal" })
+  local W = K.Window
+  local function measure(what)
+    local probs = layoutProblems(c, W.frame)
+    check(#probs == 0, what .. ": " .. #probs .. " layout problems: " .. table.concat(probs, "; ", 1, math.min(#probs, 4)))
+  end
+  W.Open("e:77", "abil"); measure("Abilities")
+  W.Open("e:77", "time"); measure("Timeline")
+  for _, r in ipairs(W.timeRows) do if r:IsShown() and r.line and r.line.ev then W.EditEvent(r.line.ev) break end end
+  measure("Timeline, event editor")
+  W.EditAbility(m.abil[1]); measure("Timeline, ability editor")
+  W.Open("e:77", "last"); measure("Last pull")
+  W.Open(nil, "options"); measure("Options")
 end)
 
 print(("%d checks, %d failed"):format(checks, failures))

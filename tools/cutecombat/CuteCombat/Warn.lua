@@ -58,11 +58,15 @@ end
 -- "On you: <the cast>"
 ----------------------------------------------------------------------------
 local STRONG = { elite = true, rareelite = true, rare = true, worldboss = true }
-local function buildAimed()
-  local f = CreateFrame("Frame", "CuteCombatAimed", UIParent)
-  W.aimed = f
+-- (a line a cast: the addon cannot know which casts are aimed at you, so each has its own and the game shows the
+-- ones that are. Five at most, one under the other)
+local LINES = 5
+W.aimedLines = {}
+local function buildAimed(i)
+  local f = CreateFrame("Frame", i == 1 and "CuteCombatAimed" or nil, UIParent)
+  if i == 1 then W.aimed = f end
   f:SetSize(400, 26)
-  f:SetPoint("TOP", UIParent, "TOP", 0, -140)
+  f:SetPoint("TOP", UIParent, "TOP", 0, -140 + (i - 1) * 26)
   f:SetFrameStrata("HIGH")
   -- (the inner frame is shown by the game's answer; the outer one by time)
   f.inner = CreateFrame("Frame", nil, f)
@@ -74,42 +78,53 @@ local function buildAimed()
   f.name = f.inner:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
   f.name:SetPoint("LEFT", f.inner, "CENTER", 4, 0)
   f:Hide()
-  f:SetScript("OnUpdate", K.Safe(function(self) if K.Now() >= (self.untilT or 0) then self:Hide() end end, "on you"))
+  f:SetScript("OnUpdate", K.Safe(function(self) if K.Now() >= (self.untilT or 0) then self.rec = nil; self:Hide() end end, "on you"))
+  return f
 end
 -- the game's answer to "is this unit's cast aimed at you", kept for the cast while it lasts (a secret, or true/false);
 -- nil where the client has no such answer
 function W.You(rec) return W.you[rec] end
--- a cast began (Watch): the answer is kept for the overlay's row; the line itself for a boss's, an elite's or your
--- target's cast, when you want it and are no tank (a tank is the target of nearly every cast)
+-- a cast began (Watch, once for each token it is seen under): the answer is kept for the overlay's row; the line
+-- itself for a boss's, an elite's or your target's cast, when you want it and are no tank (a tank is the target of
+-- nearly every cast)
 function W.Cast(rec, unit, spellID)
   if type(PlayerIsSpellTarget) ~= "function" then return end
   local ok, flag = pcall(PlayerIsSpellTarget, unit)
   if not ok or not (K.IsSecret(flag) or type(flag) == "boolean") then return end
-  W.you[rec] = flag
+  -- (the first answer stays the cast's)
+  if not K.Has(W.you[rec]) then W.you[rec] = flag end
   if not K.Settings().aimed or K.Me().role == "tank" then return end
   if not (unit == "target" or unit == "focus" or unit:find("^boss%d") or STRONG[K.Ask(UnitClassification, unit) or ""]) then return end
-  if not W.aimed then buildAimed() end
-  local f = W.aimed
+  W.stats.aimed = W.stats.aimed + 1
+  if not K.IsSecret(flag) and flag ~= true then return end -- (a plain no takes no line)
+  local f, free, oldest
+  for i = 1, LINES do
+    local x = W.aimedLines[i]
+    if not x then x = buildAimed(i); W.aimedLines[i] = x end
+    if x.rec == rec then return end -- (this cast has its line already, from another of its tokens)
+    if not x:IsShown() then free = free or x
+    elseif not oldest or x.untilT < oldest.untilT then oldest = x end
+  end
+  f = free or oldest
   local name
   local info = rec.kind == "channel" and UnitChannelInfo or UnitCastingInfo
   if type(info) == "function" then
     local got, a = pcall(info, unit)
     if got then name = a end
   end
-  if not (K.IsSecret(name) or name ~= nil) and C_Spell and (K.IsSecret(spellID) or spellID ~= nil) then
+  if not K.Has(name) and C_Spell and K.Has(spellID) then
     local got, a = pcall(C_Spell.GetSpellName, spellID)
     if got then name = a end
   end
-  if not ((K.IsSecret(name) or name ~= nil) and pcall(f.name.SetText, f.name, name)) then f.name:SetText("a cast") end
+  if not (K.Has(name) and pcall(f.name.SetText, f.name, name)) then f.name:SetText("a cast") end
   K.ShowIf(f.inner, flag)
   f.rec = rec
   f.untilT = K.Now() + 4
   f:Show()
-  W.stats.aimed = W.stats.aimed + 1
 end
 function W.CastOver(rec)
   W.you[rec] = nil
-  if W.aimed and W.aimed.rec == rec then W.aimed.rec = nil; W.aimed:Hide() end
+  for _, f in ipairs(W.aimedLines) do if f.rec == rec then f.rec = nil; f:Hide() end end
 end
 
 -- the same words to your party or raid; false when the client would not take it
@@ -135,7 +150,12 @@ function W.Say(text)
   -- (a lone | is the client's escape character: a chat line with one is refused)
   text = text:gsub("|", "/")
   W.triedAt = K.Now()
-  if pcall(send, text, chan) then
+  -- (the game tells of a blocked call from inside the call: ADDON_ACTION_BLOCKED is a synchronous event)
+  W.sending = true
+  local sent = pcall(send, text, chan)
+  W.sending = nil
+  if W.chatOff then return false end -- (blocked as it was tried: counted where the game said so; it did not go out)
+  if sent then
     W.stats.said = W.stats.said + 1
     W.lastSay = K.Now()
     return true
@@ -147,10 +167,13 @@ end
 function W:Init()
   -- the game blocked something this addon did, right as a chat line was tried: chat is closed to addons here. No more
   -- lines are tried this session (each try would raise the game's own "blocked" notice); warnings on screen go on
-  K.On("ADDON_ACTION_BLOCKED", function(_, addon)
-    addon = K.Plain(addon)
+  K.On("ADDON_ACTION_BLOCKED", function(_, addon, what)
+    addon, what = K.Plain(addon), K.Plain(what)
     if addon ~= "CuteCombat" or W.chatOff then return end
-    if W.triedAt and K.Now() - W.triedAt <= 1 then
+    -- (a chat line's: told inside the chat call itself, or, a moment after one, naming the chat call. Anything else
+    -- of this addon's that the game blocks near a line that went out, "UNKNOWN()" too, is not chat)
+    local named = type(what) == "string" and what:find("SendChatMessage", 1, true) ~= nil
+    if W.sending or (named and W.triedAt and K.Now() - W.triedAt <= 1) then
       W.chatOff = true
       W.stats.blocked = W.stats.blocked + 1
       K.Say("The game blocked a chat line from an addon here. The timeline's lines are no longer sent to chat this session; the warnings on screen go on.")

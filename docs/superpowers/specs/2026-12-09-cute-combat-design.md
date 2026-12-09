@@ -382,3 +382,30 @@ threat list that says "not yours" about your own target is not trusted for the o
 a "maybe", taken when the fight ends with nobody else; there is no made-up entry (0.5.0's are removed on load), a
 fight with no nameable creature is left out as before 0.5.0 and counted in the diag, which now also says how often
 "in combat" and the threat list went unanswered.
+
+## 0.6.0 (2026-12-09, night): two overlays, the pull log, the second review
+
+The owner, in their words: "overlays are in 2... one for everything incoming that we note, the other one is a
+timeline, a sleek timeline showing what is coming up, 3 next and how long counting down"; "walking in to a dungeon or
+raid it should start mapping packs, so pull 1, 2, 3 etc and let me remove a pull if i want, separately as a log to
+work with for when im making my timeliens".
+
+- **Two overlays** (Strip.lua): `CuteCombatStrip`, the casts being cast now under a slim head (mob, clock), and
+  `CuteCombatNext`, the timeline: the next three things of the timeline that runs with their countdowns (60 s ahead,
+  "1:13" past a minute), headed by the phase. The timeline shows only where there is one worth counting down. Each is
+  kept by its own corner (`settings.pos`, `settings.pos2`); `/ccombat move` unlocks both.
+- **The pull log** (Runs.lua, `CuteCombatDB.runs`): in a dungeon, raid or scenario every fight that was learned from
+  is a pull of that run (same instance within four hours: the run goes on); out in the world a zone keeps its last
+  twelve fights. A pull holds its mobs and its lines (casts at their times by mob and ability number, marks, phases,
+  deaths). The window lists the runs first ("Pulls: <name>"); a run's page lists the pulls in order, each with Remove.
+- **The second review** (28 findings on 0.5.0's changes, each reproduced, most verified by a skeptic): a token that
+  comes to a mob in the middle of its cast no longer turns the cast's end into a made-up instant (a stand-in record);
+  a cast told by two tokens takes its source from either; a cast whose last token goes is closed, so no row is stuck;
+  a channel told by two tokens is one; a cast that stops before it succeeds is told to the timeline once; creatures
+  are counted as creatures (packs of one name, your target's own plate, boss frames); a mob's timeline runs with other
+  creatures in the fight (the one caster); a bleed with the meter on is no melee; "On you" has a line a cast; the
+  game's name for a cast stays with its card.
+- The window is still the 0.4 structure (widths fixed so every view passes the layout check, which is now a scenario).
+  Its redesign as one list (four designs judged: "one list, the call on each line, a cog for the rare things"), the
+  resizable frame and the icon picker are next; Signals stay parked.
+

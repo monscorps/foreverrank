@@ -45,6 +45,10 @@ local function start(encounter)
         cur.casts, cur.hits, cur.avoids = recent(cur.casts, true), recent(cur.hits), recent(cur.avoids)
         cur.start, cur.state, cur.sentState, cur.deathAt = now, K.Plan.NewState(), nil, nil
         cur.marks, cur.deaths, cur.began, cur.auto, cur.sig = {}, {}, {}, {}, {}
+        -- (who stood in the earlier fight is let go too: who is in this one is asked afresh, now and each second)
+        cur.mobs, cur.casters, cur.sweepAt = {}, {}, nil
+        local ok, n, packs, bosses = pcall(K.Watch.Sweep, true)
+        if ok then cur.unnamed, cur.packs, cur.bosses = n, packs, bosses end
         for _, c in ipairs(cur.casts) do if c.wasSeen then F.Seen(c) end end
       end
       if K.Pool and K.Pool.Began then K.Pool.Began("e:" .. encounter.id) end
@@ -55,17 +59,17 @@ local function start(encounter)
   if F.pending then F.Finish(true) end
   if encounter and K.Pool and K.Pool.Began then K.Pool.Began("e:" .. encounter.id) end
   local now = K.Now()
-  cur = { start = now, casts = {}, hits = {}, mobs = {}, encounter = encounter, state = K.Plan.NewState(),
+  cur = { start = now, casts = {}, hits = {}, mobs = {}, casters = {}, encounter = encounter, state = K.Plan.NewState(),
           marks = {}, deaths = {}, dead = {}, began = {}, auto = {}, sig = {}, avoids = {} }
   local e = F.early
   for _, c in ipairs(e.casts) do if now - c.at <= EARLY then cur.casts[#cur.casts + 1] = c; if not encounter then cur.start = math.min(cur.start, c.at) end end end
   for _, h in ipairs(e.hits) do if now - h.at <= EARLY then cur.hits[#cur.hits + 1] = h end end
-  for name, m in pairs(e.mobs) do if now - m.at <= EARLY then cur.mobs[name] = m.info end end
+  for name, m in pairs(e.mobs) do if now - m.at <= EARLY then cur.mobs[name] = m.info; cur.casters[name] = true end end
   F.early = { casts = {}, hits = {}, mobs = {} }
   F.cur = cur
   -- (who is here: on its own, so that nothing it runs into can keep the fight from starting)
-  local ok, n = pcall(K.Watch.Sweep, true)
-  if ok then cur.unnamed = n else K.Err("who is in the fight", n) end
+  local ok, n, packs, bosses = pcall(K.Watch.Sweep, true)
+  if ok then cur.unnamed, cur.packs, cur.bosses = n, packs, bosses else K.Err("who is in the fight", n) end
   if K.Strip then K.Strip.Start() end
 end
 
@@ -84,9 +88,21 @@ function F.Avoid(a)
   local cur = F.cur
   if cur and #cur.avoids < 4000 then cur.avoids[#cur.avoids + 1] = a end
 end
-function F.Mob(info)
-  if F.cur then F.cur.mobs[info.name] = info
+-- swept: it was seen standing in the fight (Watch.Sweep), not casting
+function F.Mob(info, swept)
+  if F.cur then
+    F.cur.mobs[info.name] = info
+    if not swept then F.cur.casters[info.name] = true end
   else F.early.mobs[info.name] = { info = info, at = K.Now() } end
+end
+-- "the one mob of the fight": the only creature in it, else the only one of them seen casting
+local function oneOf(cur)
+  local only, n = nil, 0
+  for name in pairs(cur.mobs) do n = n + 1; only = name end
+  if n == 1 then return only end
+  only, n = nil, 0
+  for name in pairs(cur.casters) do n = n + 1; only = name end
+  return n == 1 and only or nil
 end
 
 -- the stored mob this pull is against, if it was met before: the boss, else the target
@@ -97,16 +113,12 @@ function F.Known()
   if cur.encounter then return db.mobs["e:" .. cur.encounter.id] end
   local info = K.Watch.ident.target
   if info then return db.mobs["n:" .. info.name] end
-  local only
-  for name in pairs(cur.mobs) do
-    if only then return nil end
-    only = name
-  end
+  local only = oneOf(cur)
   return only and db.mobs["n:" .. only] or nil
 end
 -- how long a cast in progress should take: when every known cast of that kind by this mob has one length, that length
 function F.Expect(rec)
-  if rec.kind == "instant" then return nil end
+  if rec.kind == "instant" or rec.part then return nil end -- (nor a cast whose start was not seen)
   local cur = F.cur
   local db = K.DB()
   local m = cur and cur.encounter and db.mobs["e:" .. cur.encounter.id] or (rec.src and db.mobs["n:" .. rec.src]) or nil
@@ -127,11 +139,7 @@ function F.Key()
   if cur.encounter then return "e:" .. cur.encounter.id end
   local info = K.Watch.ident.target
   if info then return "n:" .. info.name end
-  local only
-  for name in pairs(cur.mobs) do
-    if only then return nil end
-    only = name
-  end
+  local only = oneOf(cur)
   return only and ("n:" .. only) or nil
 end
 -- the timeline that runs this pull and its state, and whether it is one you were sent. One author, many followers:
@@ -288,8 +296,9 @@ function F.Tick()
   -- (once a second: who else is in this fight by now)
   if t - (cur.sweepAt or -1) >= 1 then
     cur.sweepAt = t
-    local ok, n = pcall(K.Watch.Sweep)
-    if ok then cur.unnamed = n else K.Err("who is in the fight", n) end
+    local ok, n, packs, bosses = pcall(K.Watch.Sweep)
+    if ok then cur.unnamed, cur.packs, cur.bosses = n, packs, math.max(cur.bosses or 0, bosses or 0)
+    else K.Err("who is in the fight", n) end
     F.Overdue()
     if not F.cur then return end
   end
@@ -333,6 +342,8 @@ local function finish(done, meter)
   -- (names the game would not give in the fight, asked once more now that it is over)
   local named, left = pcall(K.Watch.NameLate, done.casts, done.mobs)
   if named and type(left) == "number" then done.unnamed = left end
+  -- (a plate that left the view and came back was counted each time: no more creatures than were there at once)
+  if done.most then done.unnamed = math.min(done.unnamed or 0, done.most) end
   -- (nobody was certainly in this fight: those the game gave no clear answer about are, then)
   if next(done.mobs) == nil and not done.encounter then
     for name, info in pairs(K.Watch.maybe) do done.mobs[name] = info end
@@ -367,14 +378,19 @@ local function finish(done, meter)
   for _, s in ipairs(spells) do if s.melee then meterMelee = true break end end
   if hasHits and meterMelee then
     rel.melee = K.Melee.Split(groups.swings, avoids, spells)
-  elseif hasHits and #groups.swings > 0 then
-    -- (the game's meter said nothing of melee. With one creature in the whole fight every swing is its own; with
-    -- several the swings cannot be told apart and are kept as theirs together)
+  elseif hasHits and #spells == 0 and #groups.swings > 0 then
+    -- (the game's meter said nothing at all: where it listed spells and no melee among them, nobody swung, and the
+    -- physical hits are those spells'. With one creature in the whole fight every swing is its own; with several the
+    -- swings cannot be told apart and are kept as theirs together)
     local one, n = nil, done.unnamed or 0
     for name in pairs(done.mobs) do n = n + 1; one = name end
+    -- (two boss frames are never one creature: there were at least as many creatures as frames up at once)
+    n = math.max(n, done.bosses or 0)
     if n == 1 and one then
       rel.melee, rel.meleeOwn = K.Melee.Lone(groups.swings, avoids, one), true
     else
+      -- (how many creatures that is: each further plate of one name is one more)
+      if type(done.packs) == "table" then for _, k in pairs(done.packs) do n = n + k - 1 end end
       local sh = { n = 0, sum = 0, mobs = n }
       for _, h in ipairs(groups.swings) do
         sh.n, sh.sum = sh.n + 1, sh.sum + h.amount
@@ -384,27 +400,52 @@ local function finish(done, meter)
       rel.meleeShared = sh
     end
   end
+  -- (several creatures of one name fought at one time: to the meter, and to a fight of one name, they are one source,
+  -- so the gaps between "its" swings on a member are no one creature's swing time. The hits themselves are that
+  -- name's own; the swing time waits for a fight with one of them)
+  for name, d in pairs(rel.melee or {}) do
+    if type(done.packs) == "table" and (done.packs[name] or 1) > 1 then d.gaps = {} end
+  end
   local res = K.Learn.Fight(K.DB(), rel, groups, left, spells)
   F.last = { fight = rel, groups = groups, left = left, res = res, meter = meter, hasHits = hasHits }
-  -- (what the game showed for each cast the meter gave no name: drawn in place of "2.5 s cast" for this session)
+  -- (what the game showed for each cast the meter gave no name: drawn in place of "2.5 s cast" for this session.
+  -- An entry can be several spells cast the same way, and two secret names cannot be compared: the name an entry was
+  -- first given this session stays, so a row does not change its name from pull to pull. Casts that never ran their
+  -- length are filed with their caster's one sized cast whatever spell they were: they name only an entry that has no
+  -- length either, and give way to a name from casts that did run)
+  local mobs = K.DB().mobs
   for _, g in ipairs(groups) do
     local look = g.sample and K.Watch.look[g.sample]
-    if look and g.abilK and g.mobKey and not g.id then
+    local m = g.mobKey and mobs[g.mobKey]
+    if look and g.abilK and m and not g.id then
       local t = K.looks[g.mobKey]
       if not t then t = {}; K.looks[g.mobKey] = t end
-      t[g.abilK] = look
+      local was = t[g.abilK]
+      if g.len then
+        if not was or was.loose then t[g.abilK] = { name = look.name, tex = look.tex } end
+      elseif not was then
+        local sized = false
+        for _, a in ipairs(m.abil) do if a.k == g.abilK and a.len then sized = true end end
+        if not sized then t[g.abilK] = { name = look.name, tex = look.tex, loose = true } end
+      end
     end
   end
   -- (the game's meter told nothing of a fight that had hits: said once a session, with what to do about it)
   if hasHits and res and #spells == 0 and not (meter and meter.secret) and not F.toldMeter then
     F.toldMeter = true
     local st = K.Meter.State()
-    K.Say(st.on == false and "The game's damage meter is off, so spells go unnamed and whose melee was whose is not known. /ccombat meter turns it on (or the game's Options, Advanced)."
-      or "The game's damage meter told nothing of that fight, so its spells go unnamed. /ccombat diag says more.")
+    -- (a meter the game will not let you use cannot be turned on from here: its own reason is said, last, as
+    -- /ccombat meter says it; a client with no meter at all is told nothing of one)
+    if st.unavailable then
+      K.Say("The game's damage meter is not available here, so spells go unnamed" .. (type(st.unavailable) == "string" and (": " .. st.unavailable) or "."))
+    elseif not st.missing then
+      K.Say(st.on == false and "The game's damage meter is off, so spells go unnamed and whose melee was whose is not known. /ccombat meter turns it on (or the game's Options, Advanced)."
+        or "The game's damage meter told nothing of that fight, so its spells go unnamed. /ccombat diag says more.")
+    end
   end
   -- what happened this pull, in order, kept with the boss (or the one elite or rare fought): each cast at its time,
   -- your marks, the phases that began, who died. For going over a wipe; the Last pull view
-  local key = done.encounter and ("e:" .. done.encounter.id) or (res and #res.keys == 1 and res.keys[1]) or nil
+  local key = done.encounter and ("e:" .. done.encounter.id) or (res and res.one) or nil
   local m = key and K.DB().mobs[key] or nil
   if m and (m.boss or m.class == "elite" or m.class == "rareelite" or m.class == "rare" or m.class == "worldboss" or K.Plan.Has(m)) then
     local lines = {}
@@ -472,6 +513,8 @@ local function finish(done, meter)
   end)
   -- (a leader who sends by itself: the timers this fight taught go out with the next send)
   step("sending", function() if m and K.Share and K.Plan.Has(m) then K.Share.Changed(m) end end)
+  -- (the pull log: in a dungeon or raid this fight is the run's next pull)
+  step("the pull log", function() if K.Runs then K.Runs.Add(done, groups, res) end end)
   step("the diag", function() if K.Diag then K.Diag.Save(F.last) end end)
   step("the overlay", function() if K.Strip then K.Strip.Done(F.last) end end)
   step("the window", function()
