@@ -12,8 +12,9 @@ J.LEN = 0.3    -- a cast's length may differ this much from the spell's cast tim
 
 local function fits(g, s, hasHits)
   if g.src and s.mob and g.src ~= s.mob then return false end
-  if g.kind == "melee" then return s.id == J.MELEE end
-  if s.id == J.MELEE then return false end
+  local melee = s.melee or s.id == J.MELEE
+  if g.kind == "melee" then return melee end
+  if melee then return false end
   local cast = s.cast or 0
   if g.kind == "cast" then
     if cast <= 0 then return false end
@@ -22,10 +23,11 @@ local function fits(g, s, hasHits)
     if cast > 0 then return false end
   end
   if hasHits then
-    -- a group that hit nobody is not a spell the meter counted damage for; and the sums must be of one size
+    -- a group that hit nobody is not a spell the meter counted damage for; and it can't have done more than the
+    -- spell did in all. Less is fine: one spell is often seen as several groups (a mob named before the pull and
+    -- twenty of its kind that were not)
     if g.sum <= 0 then return false end
-    local ratio = g.sum / math.max(1, s.total)
-    if ratio < 0.15 or ratio > 2.5 then return false end
+    if g.sum / math.max(1, s.total) > 1.3 then return false end
   end
   return true
 end
@@ -55,6 +57,9 @@ function J.Run(groups, spells, hasHits)
       local c = {}
       for _, s in ipairs(spells) do if fits(g, s, hasHits) then c[#c + 1] = s end end
       table.sort(c, function(a, b) return score(g, a) < score(g, b) end)
+      -- (melee from several mobs at once: the hits name no attacker, so the swings are nobody's; each mob's melee is
+      -- kept from the meter's own total, Learn.Fight)
+      if g.kind == "melee" and #c > 1 then c = {}; g.shared = true end
       g._c = c
       open[#open + 1] = g
     end
@@ -79,6 +84,22 @@ function J.Run(groups, spells, hasHits)
       end
     end
     if not changed then break end
+  end
+  -- a cast group none of whose hits were tied to it (in a crowd they are credited to a neighbour's cast of the same
+  -- spell): when one spell another group already took is the only one its kind and length allow, it is that spell
+  if hasHits then
+    for _, g in ipairs(open) do
+      if g._c and #g._c == 0 and g.sum <= 0 and g.kind == "cast" and g.len then
+        local only, many
+        for _, s in ipairs(spells) do
+          if s.used and fits(g, s, false) then
+            if only then many = true end
+            only = s
+          end
+        end
+        if only and not many then name(g, only) end
+      end
+    end
   end
   for _, g in ipairs(open) do
     local c = g._c

@@ -10,8 +10,12 @@ Design: docs/superpowers/specs/2026-12-09-cute-combat-design.md.
 
 The version lives in CuteCombat.toc and Core.lua's K.version (build.py checks they agree).
 
-In the game: `/ccombat` (the window), `/ccombat move` and `/ccombat lock` (the strip), `/ccombat strip` (strip on or
-off), `/ccombat diag` (what the client let it read in the last fight), `/ccombat errors`.
+| `python3 tools/cutecombat/make_logo.py` | its emblem, Cute's girl on a storm-violet aura, from Cute's art (not with -I: Pillow, numpy, scipy) |
 
-Files: Group, Join and Learn hold no client calls (the engine). Watch times enemy casts, Hits records UNIT_COMBAT,
-Meter reads C_DamageMeter after a fight, Fight runs a pull from start to join. Strip, Window and Diag are what shows.
+In the game: `/ccombat` (the log), `/ccombat options`, `/ccombat move` and `/ccombat lock` (the overlay),
+`/ccombat phase` (the next phase of a timeline that begins by hand), `/ccombat diag`, `/ccombat errors`.
+
+Files: Group, Join, Learn and Plan hold no client calls (the engine). Watch times enemy casts, Hits records
+UNIT_COMBAT, Meter reads C_DamageMeter after a fight, Fight runs a pull from start to join and the timeline's clock,
+Warn shows and says a timeline's warnings. Strip (the overlay), Window (the log, timelines, options), Minimap and Diag
+are what shows.

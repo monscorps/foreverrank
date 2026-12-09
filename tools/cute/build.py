@@ -247,6 +247,15 @@ def combat_version():
         return "?"
     if toc.group(1) != core.group(1):
         problem("Cute Combat: CuteCombat.toc says %s, Core.lua %s" % (toc.group(1), core.group(1)))
+    # its emblem is its own: three minimap buttons sit side by side (the owner, 2026-12-09)
+    mine = os.path.join(COMBAT, "art", "logo.png")
+    others = (os.path.join(ADDON, "art", "logo.png"), os.path.join(AURAS, "art", "logo.png"))
+    if not os.path.exists(mine):
+        problem("Cute Combat: no art/logo.png (tools/cutecombat/make_logo.py makes it)")
+    elif any(os.path.exists(o) and open(mine, "rb").read() == open(o, "rb").read() for o in others):
+        problem("Cute Combat: art/logo.png is Cute's or Cute Auras' emblem; tools/cutecombat/make_logo.py makes its own")
+    else:
+        ok("Cute Combat's emblem is its own")
     return toc.group(1)
 
 

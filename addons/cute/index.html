@@ -272,12 +272,12 @@ footer.cu-foot { display: block; max-width: none; margin: 3.5rem 0 0; padding: 0
       <figcaption>One bar: gold for the camp, white for yours, pink for biome gear, teal for what you owe the group. The icons above it work in a fight too.</figcaption>
     </figure>
     <div class="cu-cta cu-ca-cta">
-      <a class="cu-dl" href="CuteAuras.zip">Download Cute Auras <small><!--@cav-->0.2.4<!--/@cav-->, <!--@cakb-->312<!--/@cakb--> KB</small></a>
+      <a class="cu-dl" href="CuteAuras.zip">Download Cute Auras <small><!--@cav-->0.2.5<!--/@cav-->, <!--@cakb-->326<!--/@cakb--> KB</small></a>
     </div>
-    <p class="cu-small">New in <!--@cav-->0.2.4<!--/@cav-->: biome gear now swaps in and out for you as it should, Thorns on yourself is kept up, and the buffs your group can give you show as you join.</p>
+    <p class="cu-small">New in <!--@cav-->0.2.5<!--/@cav-->: a Trinkets tab with every trinket you carry, a trinket against your target's kind offered on the bar, and your own reminders for any item or spell.</p>
     <ol class="cu-steps">
       <li>Unzip <a href="CuteAuras.zip">CuteAuras.zip</a> into <code>Interface\AddOns</code>, so the game finds <code>Interface\AddOns\CuteAuras\CuteAuras.toc</code>.</li>
-      <li>Log in. The minimap button (or <code>/cauras</code>) opens its window: Settings, your consumables, the blessings grid and your biome gear. Its Test and Move buttons show the alerts and place them and the bar.</li>
+      <li>Log in. The minimap button (or <code>/cauras</code>) opens its window: Settings, your consumables, the blessings grid, your biome gear, your trinkets and your own reminders. Its Test and Move buttons show the alerts and place them and the bar.</li>
       <li>Group with others who run it: each buff is shared out to one buffer, so only the one who owes it is told.</li>
     </ol>
     <details class="cu-fold">
@@ -289,6 +289,8 @@ footer.cu-foot { display: block; max-width: none; margin: 3.5rem 0 0; padding: 0
         <li><b>Blessings</b>The paladins share Kings, Might and Wisdom out by class and role, those on PallyPower too; the grid changes them by hand.</li>
         <li><b>In a fight</b>A member back up after a death gets an icon for the one buffer who owes them; Protection, Freedom and Sacrifice count down, then the blessing they took off. A buff you cast reads Done at once.</li>
         <li><b>Biome gear</b>Pieces stronger in Snowy, Haunted, Desert and the other biomes: swap in where they work, back when you leave, each shown in World, PvP, 5-man or Raid as you choose.</li>
+        <li><b>Trinkets</b>Every trinket you wear or carry, split into biome, against a kind of creature, and the rest. Target an Undead and the trinket against Undead is offered, out of a fight; target something else and the one you wore before is offered back.</li>
+        <li><b>Reminders</b>Drop any item or spell on the Reminders tab, or type its id or name: it shows on the bar when its buff is missing or when you carry fewer than you asked.</li>
       </ul>
     </details>
   </div>
@@ -297,14 +299,15 @@ footer.cu-foot { display: block; max-width: none; margin: 3.5rem 0 0; padding: 0
 <section class="cu-sec" id="combat" aria-labelledby="cu-combat-h">
   <div class="cu-wrap">
     <h2 id="cu-combat-h">Cute Combat</h2>
-    <p class="cu-line">Its own addon, a first test build: fight a mob or a boss and it learns what that mob does from watching it. After the fight its card shows each ability's damage, how often it comes, whether it hits the group, and the damage type; on the next pull a strip shows what comes next.</p>
+    <p class="cu-line">Its own addon, still a test build: fight a mob or a boss and it learns what that mob does from watching it. After the fight its card shows each ability's damage, how often it comes, whether it hits the group, and the damage type. Then make the timeline your own: add events, phases and actions, and have it warn you before each one.</p>
     <div class="cu-cta cu-ca-cta">
-      <a class="cu-dl" href="CuteCombat.zip">Download Cute Combat <small><!--@ccv-->0.1.0<!--/@ccv-->, <!--@cckb-->28<!--/@cckb--> KB</small></a>
+      <a class="cu-dl" href="CuteCombat.zip">Download Cute Combat <small><!--@ccv-->0.2.0<!--/@ccv-->, <!--@cckb-->170<!--/@cckb--> KB</small></a>
     </div>
+    <p class="cu-small">New in <!--@ccv-->0.2.0<!--/@ccv-->: a calm overlay for big pulls, mobs that only melee get their own card, and timelines of your own with events, phases, actions and warnings.</p>
     <ol class="cu-steps">
       <li>Unzip <a href="CuteCombat.zip">CuteCombat.zip</a> into <code>Interface\AddOns</code>, so the game finds <code>Interface\AddOns\CuteCombat\CuteCombat.toc</code>.</li>
-      <li>Fight something. The strip shows each enemy cast as it happens; <code>/ccombat move</code> lets you drag it, <code>/ccombat lock</code> fixes it.</li>
-      <li>After the fight, <code>/ccombat</code> opens the window with the mob's card. <code>/ccombat diag</code> prints what the game let it read: send us those lines.</li>
+      <li>Fight something. The overlay shows what your target, your focus, bosses and elites are casting; the minimap button (or <code>/ccombat</code>) opens the log with each mob's card.</li>
+      <li>On a mob's Timeline, tick what you want on it and add your own events and phases. <code>/ccombat diag</code> prints what the game let it read: send us those lines.</li>
     </ol>
   </div>
 </section>

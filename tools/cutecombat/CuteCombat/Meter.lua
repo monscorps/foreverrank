@@ -55,6 +55,7 @@ function M.Read()
   end
   if out.secret then out.why = "secret" return out end
   local never = 0
+  local meleeName = C_Spell and K.Ask(C_Spell.GetSpellName, K.Join.MELEE) or nil
   for _, e in ipairs(out.spells) do
     local info = C_Spell and K.Call(C_Spell.GetSpellInfo, e.id)
     if type(info) == "table" and not K.IsSecret(info) then
@@ -64,6 +65,8 @@ function M.Read()
     else
       e.cast = 0
     end
+    -- (melee: the meter's Auto Attack, by its id or by the client's own word for it)
+    e.melee = e.id == K.Join.MELEE or (e.name ~= nil and (e.name == meleeName or e.name == MELEE or e.name == ACTION_SWING)) or nil
     if C_Secrets and C_Secrets.GetSpellCastSecrecy then
       local level = K.Ask(C_Secrets.GetSpellCastSecrecy, e.id)
       local NEVER = Enum and Enum.SecrecyLevel and Enum.SecrecyLevel.NeverSecret

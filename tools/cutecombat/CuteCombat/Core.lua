@@ -5,7 +5,7 @@
 -- This file: the namespace, the guards for the client's secret values, the saved data, events and the slash command.
 -- The combat log (COMBAT_LOG_EVENT_UNFILTERED) is closed to addons on this client and is never registered.
 local ADDON, K = ...
-K.version = "0.1.0"
+K.version = "0.2.0"
 K.NAME = "Cute Combat"
 CuteCombat = K
 
@@ -57,18 +57,38 @@ end
 -- saved data: CuteCombatDB.settings, .mobs (what was learned, by mob key), .diag (the last fight's secret/plain report)
 ----------------------------------------------------------------------------
 K.DEFAULTS = {
-  strip = true,    -- the strip in a fight
-  locked = false,  -- the strip can be dragged
+  where = "always", -- the overlay shows: "always", "instance" (dungeons and raids), "boss" (boss fights only), "never"
+  who = "focus",    -- whose casts: "focus" (your target, focus, bosses, elites and rares) or "all"
+  rows = 5,         -- casts shown at once, at most (1 to 8)
+  instants = false, -- instant casts too
+  predict = true,   -- lines for what a known mob does next
+  locked = true,    -- the overlay stays where it is (/ccombat move unlocks it)
   scale = 1,
-  predict = true,  -- rows for what a known mob does next
-  say = true,      -- a chat line after a fight that taught something
+  sound = true,     -- a timeline's warning plays the raid warning sound
+  say = false,      -- a chat line after a fight that taught something
+  minimap = true,   -- the minimap button
 }
 function K.DB()
   if type(CuteCombatDB) ~= "table" then CuteCombatDB = {} end
   local db = CuteCombatDB
   if type(db.settings) ~= "table" then db.settings = {} end
   if type(db.mobs) ~= "table" then db.mobs = {} end
-  for k, v in pairs(K.DEFAULTS) do if db.settings[k] == nil then db.settings[k] = v end end
+  local s = db.settings
+  -- (0.1.0's "strip" switch became "where"; its strip was unlocked until moved)
+  if s.strip == false and s.where == nil then s.where = "never" end
+  s.strip = nil
+  for k, v in pairs(K.DEFAULTS) do if s[k] == nil then s[k] = v end end
+  -- (0.1.0's abilities had no number of their own: the timeline's settings are kept by it)
+  if not db.keyed then
+    db.keyed = true
+    for _, m in pairs(db.mobs) do
+      if type(m) == "table" and type(m.abil) == "table" then
+        for _, a in ipairs(m.abil) do
+          if type(a) == "table" and not a.k then m.nextK = (m.nextK or 0) + 1; a.k = m.nextK end
+        end
+      end
+    end
+  end
   return db
 end
 function K.Settings() return K.DB().settings end
@@ -151,7 +171,7 @@ function K.Amount(v)
 end
 
 ----------------------------------------------------------------------------
--- /ccombat: the window; move: unlock the strip; strip: the strip on or off; diag; errors; test: a sample fight
+-- /ccombat: the window; move or lock: the overlay's place; options; phase: the next phase that begins by hand; diag; errors
 ----------------------------------------------------------------------------
 SLASH_CUTECOMBAT1, SLASH_CUTECOMBAT2 = "/ccombat", "/cutecombat"
 SlashCmdList = SlashCmdList or {}
@@ -162,11 +182,10 @@ SlashCmdList.CUTECOMBAT = K.Safe(function(msg)
   elseif msg == "move" or msg == "lock" then
     s.locked = not s.locked
     if K.Strip then K.Strip.Refresh() end
-    K.Say(s.locked and "Strip locked." or "Strip unlocked: drag it, then /ccombat lock.")
-  elseif msg == "strip" then
-    s.strip = not s.strip
-    if K.Strip then K.Strip.Refresh() end
-    K.Say(s.strip and "Strip on." or "Strip off. Fights are still learned.")
+    K.Say(s.locked and "Overlay locked." or "Overlay unlocked: drag it, then /ccombat lock.")
+  elseif msg == "phase" then
+    if not (K.Fight and K.Fight.NextPhase()) then K.Say("No phase of this fight's timeline begins by hand.") end
+  elseif msg == "options" then if K.Window then K.Window.Open(nil, "options") end
   elseif msg == "errors" then
     if #K.errors == 0 then K.Say("No errors.") end
     for _, e in ipairs(K.errors) do K.Say(e.msg .. (e.n > 1 and (" (" .. e.n .. " times)") or "")) end

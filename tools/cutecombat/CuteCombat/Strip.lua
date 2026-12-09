@@ -1,12 +1,19 @@
 -- SPDX-License-Identifier: GPL-3.0-or-later
--- Strip: the overlay in a fight. Newest cast on top: the spell's icon and name, how long it took, when in the pull.
--- The icon and name of an enemy's cast are secrets: they are handed to the row's texture and text and never read.
--- Above the casts, for a mob met before: what it does next ("in 6 s"), from what was learned.
+-- Strip: the overlay in a fight. It is not a log (the window is): it shows what is being cast now that matters to
+-- you, and what comes next. Rules that keep it calm in a pull of twenty mobs:
+--   a fixed height: at most `rows` casts and two "next" lines, never more
+--   who counts: your target, your focus, bosses, and elites and rares; the rest only if you choose "Everything"
+--   the rest collapse: casts of one kind from one sort of mob are one row with a count
+--   a finished cast goes after a moment; instants are left out unless you ask for them
+--   nothing shows out of a fight but a line about what was learned, and only when something was
+-- The icon and name of an enemy's cast are secrets: handed to the row's texture and text, never read.
 local _, K = ...
-local S = K.Part("Strip", { list = {}, rows = {} })
-local WIDTH, ROW, HEAD, CASTS, PREDS = 250, 22, 18, 8, 3
+local S = K.Part("Strip", { list = {}, rows = {}, next = {} })
+local WIDTH, ROW, HEAD, NEXTS = 220, 20, 16, 2
 local QUESTION = "Interface\\Icons\\INV_Misc_QuestionMark"
-local COLOR = { cast = { 1, 0.82, 0 }, channel = { 0.31, 0.82, 0.77 }, instant = { 0.7, 0.7, 0.7 }, pred = { 1, 0.6, 0.84 } }
+local COLOR = { cast = { 1, 0.82, 0 }, channel = { 0.31, 0.82, 0.77 }, instant = { 0.7, 0.7, 0.7 }, next = { 1, 0.6, 0.84 },
+                cut = { 0.88, 0.36, 0.33 } }
+local STAY, STAY_CUT = 2.5, 3
 
 local function has(v) return K.IsSecret(v) or v ~= nil end
 local function text(parent, size, justify)
@@ -18,15 +25,15 @@ local function text(parent, size, justify)
   t:SetWordWrap(false)
   return t
 end
+local function maxRows() return math.max(1, math.min(8, K.Settings().rows or 5)) end
 
 local function build()
   local f = CreateFrame("Frame", "CuteCombatStrip", UIParent)
   S.frame = f
-  f:SetSize(WIDTH, HEAD + ROW)
+  f:SetSize(WIDTH, HEAD)
   f:SetFrameStrata("MEDIUM")
   f:SetClampedToScreen(true)
   f:SetMovable(true)
-  f:EnableMouse(true)
   f:RegisterForDrag("LeftButton")
   f:SetScript("OnDragStart", function(self) if not K.Settings().locked then self:StartMoving() end end)
   f:SetScript("OnDragStop", function(self)
@@ -34,19 +41,19 @@ local function build()
     local point, _, _, x, y = self:GetPoint(1)
     K.Settings().pos = { point, x, y }
   end)
-  f:SetScript("OnMouseUp", function(_, button)
-    if button == "RightButton" or (S.over and K.Window) then K.Window.Open(S.overKey) end
-  end)
+  f:SetScript("OnMouseUp", K.Safe(function()
+    if S.over and S.overKey and K.Window then K.Window.Open(S.overKey) end
+  end, "strip: a click"))
   f.back = f:CreateTexture(nil, "BACKGROUND")
   f.back:SetAllPoints()
-  f.back:SetColorTexture(0, 0, 0, 0.45)
-  f.title = text(f, 11)
-  f.title:SetPoint("TOPLEFT", 4, -3)
-  f.title:SetWidth(WIDTH - 50)
+  f.back:SetColorTexture(0, 0, 0, 0.35)
+  f.title = text(f, 10)
+  f.title:SetPoint("TOPLEFT", 3, -3)
+  f.title:SetWidth(WIDTH - 44)
   f.title:SetTextColor(1, 0.6, 0.84)
-  f.clock = text(f, 11, "RIGHT")
-  f.clock:SetPoint("TOPRIGHT", -4, -3)
-  for i = 1, CASTS + PREDS do
+  f.clock = text(f, 10, "RIGHT")
+  f.clock:SetPoint("TOPRIGHT", -3, -3)
+  for i = 1, 8 + NEXTS do
     local r = CreateFrame("Frame", nil, f)
     r:SetSize(WIDTH, ROW)
     r.icon = r:CreateTexture(nil, "ARTWORK")
@@ -54,15 +61,20 @@ local function build()
     r.icon:SetPoint("LEFT", 2, 0)
     r.icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
     r.name = text(r, 11)
-    r.name:SetPoint("LEFT", r.icon, "RIGHT", 4, 2)
-    r.name:SetWidth(WIDTH - ROW - 86)
+    r.name:SetPoint("LEFT", r.icon, "RIGHT", 4, 1)
+    r.name:SetWidth(WIDTH - ROW - 70)
+    r.count = text(r, 10, "RIGHT")
+    r.count:SetPoint("RIGHT", -40, 1)
+    r.count:SetWidth(24)
+    r.count:SetTextColor(0.7, 0.7, 0.7)
     r.when = text(r, 10, "RIGHT")
-    r.when:SetPoint("RIGHT", -4, 2)
-    r.when:SetWidth(78)
+    r.when:SetPoint("RIGHT", -3, 1)
+    r.when:SetWidth(36)
     r.bar = r:CreateTexture(nil, "ARTWORK")
     r.bar:SetHeight(2)
-    r.bar:SetPoint("BOTTOMLEFT", ROW + 2, 1)
-    r.bar:SetWidth(WIDTH - ROW - 6)
+    r.bar:SetPoint("BOTTOMLEFT", ROW + 2, 0)
+    r.bar:SetWidth(WIDTH - ROW - 5)
+    r:Hide()
     S.rows[i] = r
   end
   local acc = 0
@@ -85,16 +97,62 @@ function S.Place()
   f:SetScale(s.scale or 1)
 end
 
--- a cast began (or an instant happened): its row. The name and icon come from the unit's cast bar, else from the
--- spell (both may be secrets; C_Spell takes a secret spell from an addon)
+-- does the overlay show in this fight: the "Show it" choice (always, in dungeons and raids, boss fights only, never)
+local function wanted(cur)
+  local where = K.Settings().where
+  if where == "never" then return false end
+  if where == "boss" then return cur ~= nil and cur.encounter ~= nil end
+  if where == "instance" then
+    if type(IsInInstance) ~= "function" then return true end
+    local ok, inside = pcall(IsInInstance)
+    return ok and K.Plain(inside) == true
+  end
+  return true
+end
+-- a cast that matters by who casts it: your target, your focus, a boss, an elite or a rare
+local STRONG = { elite = true, rareelite = true, rare = true, worldboss = true }
+local function own(unit) return unit == "target" or unit == "focus" or unit:find("^boss%d") ~= nil end
+local function matters(unit)
+  if own(unit) then return true end
+  local class = K.Ask(UnitClassification, unit)
+  return class ~= nil and STRONG[class] == true
+end
+
+local function entryOf(rec)
+  for _, e in ipairs(S.list) do if e.rec == rec or (e.recs and e.recs[rec]) then return e end end
+end
+-- a cast began (or an instant happened)
 function S.Cast(rec, unit, spellID)
-  if not S.frame then return end
-  local e
-  for _, x in ipairs(S.list) do if x.rec == rec then e = x end end
+  if not S.frame or not S.on then return end
+  local s = K.Settings()
+  local mine = own(unit)
+  if s.who ~= "all" and not (mine or matters(unit)) then return end
+  if rec.kind == "instant" and not s.instants and not unit:find("^boss%d") then return end
+  local e = entryOf(rec)
   if not e then
-    e = { rec = rec }
+    -- (the crowd: one row for a kind of cast from a sort of mob, with a count)
+    local key = (not mine) and ((rec.src or "?") .. "|" .. rec.kind) or nil
+    if key then
+      for _, x in ipairs(S.list) do
+        if x.key == key and not x.goAt then
+          x.recs[rec] = true
+          x.n = x.n + 1
+          x.dirty = true
+          return
+        end
+      end
+    end
+    e = { rec = rec, key = key, n = 1, recs = key and { [rec] = true } or nil }
     table.insert(S.list, 1, e)
-    while #S.list > CASTS do table.remove(S.list) end
+    -- (over the limit: a finished one goes first, else the oldest)
+    while #S.list > maxRows() do
+      local drop
+      for i = #S.list, 1, -1 do if S.list[i].goAt then drop = i break end end
+      table.remove(S.list, drop or #S.list)
+    end
+    e.len = K.Fight.Expect(rec)
+  elseif rec.kind == "channel" then
+    e.len = K.Fight.Expect(rec)
   end
   local name, tex, ok
   local info = rec.kind == "cast" and UnitCastingInfo or rec.kind == "channel" and UnitChannelInfo or nil
@@ -113,122 +171,168 @@ function S.Cast(rec, unit, spellID)
     ok, a = pcall(C_Spell.GetSpellTexture, spellID)
     if ok then tex = a end
   end
-  e.name, e.tex = name, tex
-  e.dirty = true
-  S.Refresh()
+  e.name, e.tex, e.dirty = name, tex, true
+  if rec.kind == "instant" then e.goAt = K.Now() + STAY end
 end
 function S.Close(rec)
-  for _, x in ipairs(S.list) do if x.rec == rec then x.dirty = true end end
+  local e = entryOf(rec)
+  if not e then return end
+  e.dirty = true
+  if e.recs then
+    e.recs[rec] = nil
+    e.n = e.n - 1
+    if e.n > 0 then return end
+    e.n = 1
+  end
+  e.rec = rec
+  e.goAt = K.Now() + (rec.how == "cut" and STAY_CUT or STAY)
 end
 
 function S.Start()
   for i = #S.list, 1, -1 do S.list[i] = nil end
-  S.over, S.overKey, S.hideAt = nil, nil, nil
+  S.over, S.overKey, S.hideAt, S.phase = nil, nil, nil, nil
+  S.on = wanted(K.Fight.cur)
   S.Refresh()
 end
--- the fight is over: the strip says what was learned and stays a while; a click opens the card
+function S.Recheck()
+  S.on = wanted(K.Fight.cur)
+  S.Refresh()
+end
+function S.Phase(name) S.phase = name end
+-- the fight is over: one line about what was learned, only when something was (or it was a boss); a click opens it
 function S.Done(last)
+  for i = #S.list, 1, -1 do S.list[i] = nil end
   local res = last and last.res
-  S.over = true
-  S.overKey = res and res.keys[1] or nil
-  local m = S.overKey and K.DB().mobs[S.overKey]
-  S.overText = m and (m.name .. ": " .. #m.abil .. (#m.abil == 1 and " ability" or " abilities") .. ". Click for the card") or "Fight over"
-  S.hideAt = K.Now() + 12
+  local worth = res and (res.new > 0 or (last.fight and last.fight.encounter))
+  S.over, S.overKey, S.hideAt = nil, nil, nil
+  if worth and S.on then
+    local m = K.DB().mobs[res.keys[1]]
+    if m then
+      S.over, S.overKey = true, res.keys[1]
+      S.overText = m.name .. ": " .. res.new .. " new. Click"
+      S.hideAt = K.Now() + 8
+    end
+  end
+  S.on = false
   S.Refresh()
 end
 
 function S.Refresh()
   local f, s = S.frame, K.Settings()
   if not f then return end
-  local fighting = K.Fight.cur ~= nil
-  local lingering = S.hideAt and K.Now() < S.hideAt
-  local show = s.strip and (fighting or lingering or not s.locked)
+  local fighting = K.Fight.cur ~= nil and S.on
+  local lingering = S.hideAt ~= nil and K.Now() < S.hideAt
+  local show = fighting or lingering or not s.locked
   f:SetShown(show and true or false)
-  f:EnableMouse(not s.locked or S.over and true or false)
+  f:EnableMouse((not s.locked or S.over) and true or false)
   if show then S.Paint() end
 end
 
-local function paintRow(r, y)
+local function place(r, y)
   r:ClearAllPoints()
   r:SetPoint("TOPLEFT", S.frame, "TOPLEFT", 0, -y)
   r:Show()
 end
+local nextAt, nextM = 0, nil
 function S.Paint()
   local f = S.frame
   if not f or not f:IsShown() then return end
-  local cur, now = K.Fight.cur, K.Now()
+  local cur, now, s = K.Fight.cur, K.Now(), K.Settings()
   if S.hideAt and now >= S.hideAt and not cur then
-    S.hideAt = nil
+    S.hideAt, S.over = nil, nil
     S.Refresh()
     if not f:IsShown() then return end
   end
-  local m = cur and K.Fight.Known() or nil
-  if cur then
-    f.title:SetText(cur.encounter and cur.encounter.name or (m and m.name) or "New: learning")
+  local fighting = cur ~= nil and S.on
+  if fighting then
+    local m = K.Fight.Known()
+    f.title:SetText(S.phase or (cur.encounter and cur.encounter.name) or (m and m.name) or "")
     f.clock:SetText(K.Clock(now - cur.start))
+    -- (what comes next: looked up twice a second, not every paint)
+    if now >= nextAt or m ~= nextM then
+      nextAt, nextM = now + 0.5, m
+      for i = #S.next, 1, -1 do S.next[i] = nil end
+      if m and s.predict then
+        for i, it in ipairs(K.Plan.Next(m, cur.state, now - cur.start, 20)) do
+          if i > NEXTS then break end
+          S.next[i] = { eta = it.eta, act = K.Plan.ActionWord(it.act), label = it.label or (it.a and K.Learn.Name(it.a)) or "?",
+                        tex = it.a and it.a.id and C_Spell and K.Ask(C_Spell.GetSpellTexture, it.a.id) or nil }
+        end
+      end
+    end
   elseif S.over then
     f.title:SetText(S.overText or "")
     f.clock:SetText("")
   else
-    f.title:SetText(K.Settings().locked and "" or "Cute Combat: drag me, then /ccombat lock")
+    f.title:SetText(s.locked and "" or "Cute Combat: drag, then /ccombat lock")
     f.clock:SetText("")
   end
   local y, used = HEAD, 0
-  -- what comes next, for a mob met before
-  if cur and m and K.Settings().predict then
+  if fighting then
     local t = now - cur.start
-    for i, p in ipairs(K.Learn.Predict(m, cur.state, t)) do
-      if i > PREDS then break end
+    for _, n in ipairs(S.next) do
       used = used + 1
       local r = S.rows[used]
-      local a = p.a
-      r.icon:SetTexture(a.id and C_Spell and K.Ask(C_Spell.GetSpellTexture, a.id) or QUESTION)
-      r.name:SetText((a.id and C_Spell and K.Ask(C_Spell.GetSpellName, a.id)) or K.Learn.Label(a))
-      local left = p.eta - t
-      r.when:SetText(left <= 0.5 and "now" or ("in " .. K.Secs(left) .. " s"))
-      local c = COLOR.pred
-      r.name:SetTextColor(c[1], c[2], c[3])
-      r.bar:SetColorTexture(c[1], c[2], c[3], 0.9)
-      r.bar:SetWidth(math.max(1, (WIDTH - ROW - 6) * math.max(0, math.min(1, 1 - left / 30))))
       r.entry = nil
-      paintRow(r, y)
+      r.icon:SetTexture(n.tex or QUESTION)
+      r.name:SetText(n.act and (n.act .. ": " .. n.label) or n.label)
+      local c = COLOR.next
+      r.name:SetTextColor(c[1], c[2], c[3])
+      local left = n.eta - t
+      r.count:SetText("")
+      r.when:SetText(left <= 0.5 and "now" or K.Secs(left))
+      r.bar:SetColorTexture(c[1], c[2], c[3], 0.9)
+      r.bar:SetWidth(math.max(1, (WIDTH - ROW - 5) * math.max(0, math.min(1, 1 - left / 20))))
+      place(r, y)
+      y = y + ROW
+    end
+    for i = #S.list, 1, -1 do
+      local e = S.list[i]
+      if e.goAt and now >= e.goAt then table.remove(S.list, i) end
+    end
+    for _, e in ipairs(S.list) do
+      used = used + 1
+      local r = S.rows[used]
+      if not r then break end
+      local rec = e.rec
+      if r.entry ~= e or e.dirty then
+        r.entry, e.dirty = e, nil
+        -- (secrets go straight to the widgets; a refused call leaves the question mark and the kind's word)
+        if not (has(e.tex) and pcall(r.icon.SetTexture, r.icon, e.tex)) then r.icon:SetTexture(QUESTION) end
+        if not (has(e.name) and pcall(r.name.SetText, r.name, e.name)) then
+          r.name:SetText(rec.kind == "instant" and "Instant" or rec.kind == "channel" and "Channel" or "Cast")
+        end
+        local cut = rec.how == "cut" and e.goAt
+        local c = cut and COLOR.cut or COLOR[rec.kind] or COLOR.cast
+        if cut then r.name:SetTextColor(c[1], c[2], c[3]) else r.name:SetTextColor(0.96, 0.96, 0.96) end
+        r.bar:SetColorTexture(c[1], c[2], c[3], 0.9)
+        r.count:SetText(e.n > 1 and ("x" .. e.n) or "")
+      end
+      local full = WIDTH - ROW - 5
+      if e.goAt then
+        r.when:SetText(rec.how == "cut" and "cut" or rec.kind == "instant" and "" or (rec.len and K.Secs(rec.len) or ""))
+        r.bar:SetWidth(full)
+        r:SetAlpha(math.max(0.25, math.min(1, (e.goAt - now) / 1.0)))
+      else
+        local el = now - rec.at
+        if e.len and e.len > 0 then
+          r.when:SetText(K.Secs(math.max(0, e.len - el)))
+          r.bar:SetWidth(math.max(1, full * math.min(1, el / e.len)))
+        else
+          r.when:SetText(K.Secs(el))
+          r.bar:SetWidth(full)
+        end
+        r:SetAlpha(1)
+      end
+      place(r, y)
       y = y + ROW
     end
   end
-  for _, e in ipairs(S.list) do
-    used = used + 1
-    local r = S.rows[used]
-    if not r then break end
-    local rec = e.rec
-    if r.entry ~= e or e.dirty then
-      r.entry, e.dirty = e, nil
-      -- (secrets go straight to the widgets; a failed call leaves the question mark and the kind's word)
-      if not (has(e.tex) and pcall(r.icon.SetTexture, r.icon, e.tex)) then r.icon:SetTexture(QUESTION) end
-      if not (has(e.name) and pcall(r.name.SetText, r.name, e.name)) then
-        r.name:SetText(rec.kind == "instant" and "Instant" or rec.kind == "channel" and "Channel" or "Cast")
-      end
-      local c = rec.how == "cut" and { 0.88, 0.36, 0.33 } or COLOR[rec.kind] or COLOR.cast
-      r.name:SetTextColor(rec.how == "cut" and 0.88 or 0.96, rec.how == "cut" and 0.36 or 0.96, rec.how == "cut" and 0.33 or 0.96)
-      r.bar:SetColorTexture(c[1], c[2], c[3], 0.9)
-    end
-    local at = K.Clock(rec.at - (cur and cur.start or S.lastStart or rec.at))
-    local full = WIDTH - ROW - 6
-    if rec.how == "cut" then r.when:SetText(at .. "  cut"); r.bar:SetWidth(full)
-    elseif rec.how == "lost" then r.when:SetText(at); r.bar:SetWidth(full)
-    elseif rec.atEnd then
-      r.when:SetText(rec.kind == "instant" and at or (at .. "  " .. K.Secs(rec.len) .. " s"))
-      r.bar:SetWidth(full)
-    else
-      local el = now - rec.at
-      r.when:SetText(K.Secs(el) .. " s" .. (rec.nointr == true and "  no kick" or ""))
-      r.bar:SetWidth(math.max(1, full * ((el % 3) / 3)))
-    end
-    paintRow(r, y)
-    y = y + ROW
+  for i = used + 1, #S.rows do
+    local r = S.rows[i]
+    if r.entry or r:IsShown() then r:Hide(); r.entry = nil end
   end
-  for i = used + 1, #S.rows do S.rows[i]:Hide(); S.rows[i].entry = nil end
-  f:SetHeight(y + 2)
-  if cur then S.lastStart = cur.start end
+  f:SetHeight(y + 1)
 end
 
 function S:Init()

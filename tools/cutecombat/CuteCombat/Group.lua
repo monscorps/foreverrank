@@ -51,44 +51,63 @@ local function anchor(c)
   return nil
 end
 local function loneSwing(w) return w.school == G.PHYSICAL and w.n == 1 end
+-- (in a big pull swings land on several members in the same moment: a physical "wave" is no proof of a spell)
+local function physical(w) return w.school == G.PHYSICAL end
 
--- each wave to the cast it belongs to (w.cast), by time; what is left is melee or damage with no cast
+-- each wave to the cast it belongs to (w.cast), by time; what is left is melee or damage with no cast.
+-- Casts are looked up by their anchor's time (a sorted list and a binary search), so a pull of thousands of casts and
+-- hits costs a few comparisons a hit, not one for every cast
+local function lowerBound(list, t)
+  local lo, hi = 1, #list + 1
+  while lo < hi do
+    local mid = math.floor((lo + hi) / 2)
+    if list[mid].a < t then lo = mid + 1 else hi = mid end
+  end
+  return lo
+end
 local function attach(casts, waves)
-  for _, c in ipairs(casts) do c.waves = {} end
+  local anchors, channels = {}, {}
+  for _, c in ipairs(casts) do
+    c.waves = {}
+    local a = anchor(c)
+    if a then anchors[#anchors + 1] = { a = a, c = c } end
+    if c.kind == "channel" then channels[#channels + 1] = c end
+  end
+  table.sort(anchors, function(x, y) return x.a < y.a end)
   for _, w in ipairs(waves) do
     local best, bestD
-    for _, c in ipairs(casts) do
-      local a = anchor(c)
-      if a and w.t >= a - G.BEFORE and w.t <= a + G.AFTER then
-        local d = math.abs(w.t - a)
-        if not bestD or d < bestD then best, bestD = c, d end
-      end
+    for i = lowerBound(anchors, w.t - G.AFTER), #anchors do
+      local e = anchors[i]
+      if e.a > w.t + G.BEFORE then break end
+      local d = math.abs(w.t - e.a)
+      if not bestD or d < bestD then best, bestD = e.c, d end
     end
     if not best and not loneSwing(w) then
-      for _, c in ipairs(casts) do
-        if c.kind == "channel" and w.t >= c.t and w.t <= (c.tEnd or c.t) + 0.5 then best = c end
+      for _, c in ipairs(channels) do
+        if w.t >= c.t and w.t <= (c.tEnd or c.t) + 0.5 then best = c end
       end
     end
     if best then w.cast = best; w.tight = true; best.waves[#best.waves + 1] = w end
   end
-  -- a lone physical hit beside a cast that has hits of its own is a melee swing that landed then
+  -- physical hits beside a cast that has hits of another school are melee swings that landed then
   for _, c in ipairs(casts) do
     local own = false
-    for _, w in ipairs(c.waves) do if not loneSwing(w) then own = true end end
+    for _, w in ipairs(c.waves) do if not physical(w) then own = true end end
     if own then
       for i = #c.waves, 1, -1 do
-        if loneSwing(c.waves[i]) then c.waves[i].cast = nil; table.remove(c.waves, i) end
+        if physical(c.waves[i]) then c.waves[i].cast = nil; table.remove(c.waves, i) end
       end
     end
   end
+  -- (a spell's hit may land later, after its flight: never a physical one, which is as likely a swing. The latest
+  -- cast that ended before it and has no hits of its own yet)
   for _, w in ipairs(waves) do
-    if not w.cast and not loneSwing(w) then
-      local best, bestA
-      for _, c in ipairs(casts) do
-        local a = anchor(c)
-        if a and w.t > a and w.t <= a + G.TRAVEL and (#c.waves == 0 or not c.waves[1].tight) then
-          if not bestA or a > bestA then best, bestA = c, a end
-        end
+    if not w.cast and not physical(w) then
+      local best
+      for i = lowerBound(anchors, w.t) - 1, 1, -1 do
+        local e = anchors[i]
+        if e.a < w.t - G.TRAVEL then break end
+        if e.a < w.t and (#e.c.waves == 0 or not e.c.waves[1].tight) then best = e.c break end
       end
       if best then w.cast = best; best.waves[#best.waves + 1] = w end
     end
@@ -160,12 +179,12 @@ function G.Build(fight)
   end
   for _, live in ipairs(order) do
     local list = byLive[live]
-    -- a lone physical hit near fewer than half of the casts is a melee swing that happened to land then
+    -- physical hits near fewer than half of the casts are melee swings that happened to land then
     local with, lone = 0, true
     for _, c in ipairs(list) do
       if #c.waves > 0 then
         with = with + 1
-        for _, w in ipairs(c.waves) do if not loneSwing(w) then lone = false end end
+        for _, w in ipairs(c.waves) do if not physical(w) then lone = false end end
       end
     end
     if with > 0 and lone and with * 2 < #list then
@@ -205,11 +224,11 @@ function G.Build(fight)
       for _, w in ipairs(c.waves) do addWave(g, w) end
     end
   end
-  -- what no cast explains: lone physical hits are melee, the rest damage with no cast seen, by school
+  -- what no cast explains: physical hits are melee, the rest damage with no cast seen, by school
   local loose = {}
   for _, w in ipairs(waves) do
     if not w.cast then
-      if loneSwing(w) then toMelee(w)
+      if physical(w) then toMelee(w)
       else
         local key = "nc|" .. w.school
         local g = loose[key]

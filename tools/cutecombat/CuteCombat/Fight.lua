@@ -28,12 +28,16 @@ end
 local function start(encounter)
   local cur = F.cur
   if cur then
-    if encounter and not cur.encounter then cur.encounter = encounter end
+    -- (combat began a moment before the encounter did: "boss fights only" shows from here)
+    if encounter and not cur.encounter then
+      cur.encounter = encounter
+      if K.Strip then K.Strip.Recheck() end
+    end
     return
   end
   if F.pending then F.Finish(true) end
   local now = K.Now()
-  cur = { start = now, casts = {}, hits = {}, mobs = {}, encounter = encounter, state = { last = {} } }
+  cur = { start = now, casts = {}, hits = {}, mobs = {}, encounter = encounter, state = K.Plan.NewState() }
   local e = F.early
   for _, c in ipairs(e.casts) do if now - c.at <= EARLY then cur.casts[#cur.casts + 1] = c; cur.start = math.min(cur.start, c.at) end end
   for _, h in ipairs(e.hits) do if now - h.at <= EARLY then cur.hits[#cur.hits + 1] = h end end
@@ -72,11 +76,67 @@ function F.Known()
   end
   return only and db.mobs["n:" .. only] or nil
 end
+-- how long a cast in progress should take: when every known cast of that kind by this mob has one length, that length
+function F.Expect(rec)
+  if rec.kind == "instant" then return nil end
+  local cur = F.cur
+  local db = K.DB()
+  local m = cur and cur.encounter and db.mobs["e:" .. cur.encounter.id] or (rec.src and db.mobs["n:" .. rec.src]) or nil
+  if not m then return nil end
+  local len
+  for _, a in ipairs(m.abil) do
+    if a.kind == rec.kind and a.len and a.len > 0 and (not rec.src or not a.src or a.src == rec.src) then
+      if len and math.abs(len - a.len) > 0.3 then return nil end
+      len = a.len
+    end
+  end
+  return len
+end
 -- a cast ended (or an instant happened): the known abilities it can be were last seen now
 function F.Seen(rec)
   local cur, m = F.cur, F.Known()
   if not cur or not m or rec.how == "lost" then return end
-  for _, a in ipairs(K.Learn.Match(m, K.Group.Live(rec))) do cur.state.last[a] = rec.at - cur.start end
+  for _, a in ipairs(K.Learn.Match(m, K.Group.Live(rec))) do K.Plan.Seen(m, cur.state, a, rec.at - cur.start) end
+end
+
+----------------------------------------------------------------------------
+-- the timeline's clock: four times a second in a fight against a mob met before: phases that begin, and what is due
+-- (a warning on your screen; your group's chat when that timeline says so)
+----------------------------------------------------------------------------
+local function phaseBegan(m, ph)
+  local p = K.Plan.Get(m)
+  if p.warn then K.Warn.Show(ph.name) end
+  if p.chat then K.Warn.Say(ph.name) end
+  if K.Strip then K.Strip.Phase(ph.name) end
+end
+function F.Tick()
+  local cur = F.cur
+  if not cur then return end
+  local m = F.Known()
+  if not m then return end
+  local t = K.Now() - cur.start
+  local began = K.Plan.Tick(m, cur.state, t)
+  if began then for _, ph in ipairs(began) do phaseBegan(m, ph) end end
+  local p = type(m.plan) == "table" and m.plan or nil
+  -- (no timeline of your own and warnings never asked for: nothing is due)
+  if not p or not (p.warn or p.chat) then return end
+  for _, it in ipairs(K.Plan.Due(m, cur.state, t)) do
+    local name = it.a and K.Learn.Name(it.a) or nil
+    local text = K.Plan.Text(it, name, it.eta - t)
+    if p.warn then K.Warn.Show(text) end
+    if p.chat then K.Warn.Say(text) end
+  end
+end
+-- /ccombat phase: the next phase that begins by hand
+function F.NextPhase()
+  local cur, m = F.cur, F.Known()
+  if not cur or not m then return false end
+  local ph = K.Plan.NextManual(m, cur.state, K.Now() - cur.start)
+  if ph then
+    K.Plan.Tick(m, cur.state, K.Now() - cur.start)
+    phaseBegan(m, ph)
+  end
+  return ph ~= nil
 end
 
 local function finish(done, meter)
@@ -95,7 +155,7 @@ local function finish(done, meter)
   local hasHits = #rel.hits > 0
   local spells = meter and meter.ok and meter.spells or {}
   local left = K.Join.Run(groups, spells, hasHits)
-  local res = K.Learn.Fight(K.DB(), rel, groups, left)
+  local res = K.Learn.Fight(K.DB(), rel, groups, left, spells)
   F.last = { fight = rel, groups = groups, left = left, res = res, meter = meter, hasHits = hasHits }
   if K.Diag then K.Diag.Save(F.last) end
   if K.Strip then K.Strip.Done(F.last) end
@@ -139,6 +199,14 @@ local function stop()
 end
 
 function F:Init()
+  local ticker, acc = CreateFrame("Frame"), 0
+  ticker:SetScript("OnUpdate", K.Safe(function(_, dt)
+    if not F.cur then return end
+    acc = acc + (dt or 0)
+    if acc < 0.25 then return end
+    acc = 0
+    F.Tick()
+  end, "the timeline's clock"))
   K.On("PLAYER_REGEN_DISABLED", function() start(nil) end)
   K.On("ENCOUNTER_START", function(_, id, name)
     id, name = K.Plain(id), K.Plain(name)

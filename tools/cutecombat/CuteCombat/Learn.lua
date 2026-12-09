@@ -9,9 +9,32 @@ K.Learn = L
 L.MAX_GAPS = 40
 L.MAX_MOBS = 400
 
-local function newAbility(g)
-  return { fps = {}, lives = {}, kind = g.kind, casts = 0, cut = 0, pulls = 0, gaps = {}, hitN = 0, hitSum = 0, targets = 0,
-           total = 0, estN = 0 }
+local function newAbility(m, kind)
+  m.nextK = (m.nextK or 0) + 1
+  return { k = m.nextK, fps = {}, lives = {}, kind = kind, casts = 0, cut = 0, pulls = 0, gaps = {}, hitN = 0, hitSum = 0, targets = 0,
+           total = 0, estN = 0, seenIn = 0 }
+end
+-- every spell the meter lists for a mob is one of its abilities, seen cast or not: its total, who it hit, the game's
+-- marks. So a mob that only meleed, and a spell no cast could be tied to, are still on the card
+local function addSpell(m, s)
+  local a
+  for _, x in ipairs(m.abil) do if x.id == s.id then a = x end end
+  local isNew = not a
+  if not a then
+    a = newAbility(m, (s.melee and "melee") or ((s.cast or 0) > 0 and "cast") or "nocast")
+    a.id = s.id
+    if (s.cast or 0) > 0 then a.len = s.cast end
+    m.abil[#m.abil + 1] = a
+  end
+  a.name = s.name or a.name
+  a.src = s.mob or a.src
+  a.total = a.total + (s.total or 0)
+  a.seenIn = (a.seenIn or 0) + 1
+  a.targets = math.max(a.targets, s.targets or 0)
+  if s.avoidable ~= nil then a.avoidable = s.avoidable end
+  if s.deadly then a.deadly = true end
+  if a.pullStamp ~= m.pulls then a.pullStamp = m.pulls; a.pulls = a.pulls + 1 end
+  return isNew
 end
 local function mergeAbility(into, a)
   for k in pairs(a.fps) do into.fps[k] = true end
@@ -69,7 +92,9 @@ local function addGroup(m, g)
   end
   local a = byId or byFp
   local isNew = not a
-  if not a then a = newAbility(g); m.abil[#m.abil + 1] = a end
+  if not a then a = newAbility(m, g.kind); m.abil[#m.abil + 1] = a end
+  -- (known from the meter alone until now: how it is cast is known from here on)
+  if g.kind ~= "nocast" and (a.kind == "nocast" or (a.kind == "cast" and g.kind ~= "cast" and a.casts == 0)) then a.kind = g.kind end
   if g.id and a.id ~= g.id then
     -- (named now: any other entry that already holds this spell takes this one in)
     a.id, a.cands, a.amb = g.id, nil, nil
@@ -99,7 +124,7 @@ local function addGroup(m, g)
   if g.hitMin and (not a.hitMin or g.hitMin < a.hitMin) then a.hitMin = g.hitMin end
   if g.hitMax and (not a.hitMax or g.hitMax > a.hitMax) then a.hitMax = g.hitMax end
   a.targets = math.max(a.targets, g.targets or 0, g.mtargets or 0)
-  if g.total and g.id then a.total = a.total + g.total; a.estN = a.estN + g.n end
+  if g.id then a.estN = a.estN + g.n end
   if g.cands and not a.id then
     a.cands = g.cands
     a.amb = a.amb or {}
@@ -117,15 +142,16 @@ local function addGroup(m, g)
 end
 
 -- a fight into the store. fight = { encounter = { id, name }, mobs = { [name] = info }, dur, zone, sub, biomes, when }
--- groups are Group.Build's after Join.Run; left are the meter's spells no group explains.
+-- groups are Group.Build's after Join.Run; spells are all the meter's (left: those no group explains, for the diag).
 -- Returns { keys = { mob keys touched }, new = abilities first seen, unplaced = groups dropped }, or nil when the fight
 -- named no mob at all.
-function L.Fight(db, fight, groups, left)
+function L.Fight(db, fight, groups, left, spells)
+  spells = spells or left or {}
   local names, count = {}, 0
   local function seen(n) if n and not names[n] then names[n] = true; count = count + 1 end end
   for n in pairs(fight.mobs or {}) do seen(n) end
   for _, g in ipairs(groups) do seen(g.mob) end
-  for _, s in ipairs(left or {}) do seen(s.mob) end
+  for _, s in ipairs(spells) do seen(s.mob) end
   local enc = fight.encounter
   if not enc and count == 0 then return nil end
   local only
@@ -153,21 +179,20 @@ function L.Fight(db, fight, groups, left)
     order[#order + 1] = key
     return m
   end
+  -- the meter first: every spell of every mob, cast seen or not
+  for _, s in ipairs(spells) do
+    local who = enc and enc.name or s.mob or only
+    if who and addSpell(mob(who), s) then result.new = result.new + 1 end
+  end
+  -- then what was timed: its casts, rhythm and hits, onto the spell it was named as (or kept unnamed)
   for _, g in ipairs(groups) do
     local who = enc and enc.name or g.mob or g.src or only
+    -- (swings of several mobs at once are nobody's: each mob's melee stays the meter's)
+    if g.shared then who = nil end
     if who then
       if addGroup(mob(who), g) then result.new = result.new + 1 end
-    else
+    elseif not g.shared then
       result.unplaced = result.unplaced + 1
-    end
-  end
-  -- damage the meter lists that no cast or hit explained: kept with its totals, no timer
-  for _, s in ipairs(left or {}) do
-    local who = enc and enc.name or s.mob or only
-    if who then
-      local g = { key = "id:" .. s.id, kind = "nocast", id = s.id, name = s.name, times = {}, n = 0, cut = 0, hitN = 0, hitSum = 0,
-                  targets = 0, mtargets = s.targets, total = s.total, avoidable = s.avoidable, deadly = s.deadly, mob = s.mob }
-      if addGroup(mob(who), g) then result.new = result.new + 1 end
     end
   end
   result.keys = order
@@ -205,8 +230,8 @@ end
 -- damage of one hit: { lo, hi, avg, est } (est: no hits were readable, the fight's total over the casts seen)
 function L.Damage(a)
   if a.hitN > 0 then return { lo = a.hitMin, hi = a.hitMax, avg = a.hitSum / a.hitN } end
-  if a.total > 0 and a.estN > 0 then return { avg = a.total / a.estN, est = true } end
-  if a.total > 0 then return { total = a.total } end
+  if a.total > 0 and a.estN > 0 and a.kind ~= "melee" then return { avg = a.total / a.estN, est = true } end
+  if a.total > 0 then return { total = a.total, per = a.total / math.max(1, a.seenIn or a.pulls or 1) } end
   return nil
 end
 
@@ -244,15 +269,16 @@ function L.Describe(a, m)
   if d then
     if d.lo and d.hi and d.hi - d.lo >= 1 then parts[#parts + 1] = K.Amount(d.lo) .. "-" .. K.Amount(d.hi)
     elseif d.avg then parts[#parts + 1] = (d.est and "~" or "") .. K.Amount(d.avg)
-    else parts[#parts + 1] = K.Amount(d.total) .. " in all" end
+    else parts[#parts + 1] = "~" .. K.Amount(d.per) .. " a fight" end
   else parts[#parts + 1] = "no damage seen" end
   local tm = L.Timer(a)
   if tm then
     if not tm.regular then parts[#parts + 1] = "no steady timer (" .. K.Secs(tm.lo) .. "-" .. K.Secs(tm.hi) .. " s)"
     elseif tm.hi - tm.lo < 1 then parts[#parts + 1] = "every " .. K.Secs(tm.mid) .. " s"
     else parts[#parts + 1] = "every " .. K.Secs(tm.lo) .. "-" .. K.Secs(tm.hi) .. " s" end
-  elseif a.casts <= 1 then parts[#parts + 1] = "seen once"
-  else parts[#parts + 1] = "seen " .. a.casts .. " times" end
+  elseif a.casts == 1 then parts[#parts + 1] = "seen once"
+  elseif a.casts > 1 then parts[#parts + 1] = "seen " .. a.casts .. " times"
+  elseif a.kind ~= "melee" then parts[#parts + 1] = "no cast seen yet" end
   if a.first and a.kind ~= "nocast" and (a.first.n >= 2 or (m and m.boss)) then
     if a.first.max - a.first.min < 1 then parts[#parts + 1] = "first at " .. K.Clock(a.first.min)
     else parts[#parts + 1] = "first at " .. K.Clock(a.first.min) .. "-" .. K.Clock(a.first.max) end
@@ -265,7 +291,7 @@ function L.Describe(a, m)
   if a.kind == "cast" then how = a.len and (K.Secs(a.len) .. " s cast") or "cast"
   elseif a.kind == "channel" then how = a.len and (K.Secs(a.len) .. " s channel") or "channel"
   elseif a.kind == "instant" then how = "instant"
-  elseif a.kind == "nocast" then how = "no cast seen" end
+  elseif a.kind == "nocast" and a.casts > 0 then how = "no cast seen" end
   if how and a.len2 then how = how .. " (also " .. K.Secs(a.len2) .. " s)" end
   parts[#parts + 1] = how
   if a.kind == "cast" or a.kind == "channel" then
@@ -284,6 +310,14 @@ function L.Label(a)
   if a.kind == "channel" then return "Channel" end
   if a.kind == "instant" then return "Instant" end
   return "Damage with no cast"
+end
+-- an ability's name: the client's for its spell, else its label
+function L.Name(a)
+  if a.id and a.kind ~= "melee" and C_Spell and C_Spell.GetSpellName then
+    local n = K.Ask(C_Spell.GetSpellName, a.id)
+    if type(n) == "string" and n ~= "" then return n end
+  end
+  return L.Label(a)
 end
 -- abilities for a card: the most damage first, melee last
 function L.Sorted(m)

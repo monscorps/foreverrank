@@ -1,0 +1,55 @@
+-- SPDX-License-Identifier: GPL-3.0-or-later
+-- Warn: a timeline's warning on your screen (one line near the top, gone after a few seconds, the game's raid
+-- warning sound if you keep sounds on) and, when you chose it for that timeline, the same words in your group's chat.
+-- The client may close chat to addons in a boss fight (C_ChatInfo.InChatMessagingLockdown): then the line is not
+-- sent, and the diag counts it. Your own screen's warning never depends on chat.
+local _, K = ...
+local W = K.Part("Warn", { stats = { shown = 0, said = 0, blocked = 0 } })
+
+local function build()
+  local f = CreateFrame("Frame", "CuteCombatWarn", UIParent)
+  W.frame = f
+  f:SetSize(600, 30)
+  f:SetPoint("TOP", UIParent, "TOP", 0, -170)
+  f:SetFrameStrata("HIGH")
+  f.text = f:CreateFontString(nil, "OVERLAY", "GameFontNormalHuge")
+  f.text:SetPoint("CENTER")
+  f.text:SetTextColor(1, 0.6, 0.84)
+  f:Hide()
+  f:SetScript("OnUpdate", K.Safe(function(self)
+    local left = (W.untilT or 0) - K.Now()
+    if left <= 0 then self:Hide() return end
+    self:SetAlpha(left < 0.6 and left / 0.6 or 1)
+  end, "warning"))
+end
+
+function W.Show(text)
+  if not W.frame then build() end
+  W.stats.shown = W.stats.shown + 1
+  W.frame.text:SetText(text)
+  W.frame:SetAlpha(1)
+  W.untilT = K.Now() + 3.5
+  W.frame:Show()
+  if K.Settings().sound and type(PlaySound) == "function" then
+    pcall(PlaySound, SOUNDKIT and SOUNDKIT.RAID_WARNING or 8959, "Master")
+  end
+end
+-- the same words to your party or raid; false when the client would not take it
+function W.Say(text)
+  local inRaid = type(IsInRaid) == "function" and K.Ask(IsInRaid)
+  local inGroup = inRaid or (type(IsInGroup) == "function" and K.Ask(IsInGroup))
+  if not inGroup then return false end
+  local CI = C_ChatInfo
+  if CI and type(CI.InChatMessagingLockdown) == "function" and K.Ask(CI.InChatMessagingLockdown) == true then
+    W.stats.blocked = W.stats.blocked + 1
+    return false
+  end
+  local send = CI and CI.SendChatMessage or SendChatMessage
+  if type(send) ~= "function" then return false end
+  if pcall(send, text, inRaid and "RAID" or "PARTY") then
+    W.stats.said = W.stats.said + 1
+    return true
+  end
+  W.stats.blocked = W.stats.blocked + 1
+  return false
+end

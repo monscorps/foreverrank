@@ -23,7 +23,8 @@ local METHODS = {}
 for m in ([[SetSize SetWidth SetHeight SetPoint ClearAllPoints SetAllPoints Show Hide SetShown IsShown SetScript HookScript
 RegisterEvent CreateTexture CreateFontString SetFrameStrata SetClampedToScreen SetMovable EnableMouse RegisterForDrag StartMoving
 StopMovingOrSizing GetPoint SetColorTexture SetTexture SetTexCoord SetFontObject SetFont GetFont SetJustifyH SetWordWrap
-SetTextColor SetText GetText SetScale SetAutoFocus SetScrollChild SetChecked GetChecked SetOwner SetSpellByID GetHeight]]):gmatch("%S+") do METHODS[m] = true end
+SetTextColor SetText GetText SetScale SetAutoFocus SetScrollChild SetChecked GetChecked SetOwner SetSpellByID GetHeight
+LockHighlight UnlockHighlight SetMaxLetters SetFocus SetAlpha AddLine RegisterForClicks SetNormalTexture SetHighlightTexture GetCenter]]):gmatch("%S+") do METHODS[m] = true end
 
 local failures, checks = 0, 0
 local current = "?"
@@ -62,6 +63,11 @@ local function newClient(opt)
         elseif k == "SetHeight" then self.__h = a[1]
         elseif k == "GetHeight" then return self.__h or 0
         elseif k == "SetChecked" then self.__checked = a[1]
+        elseif k == "SetAlpha" then self.__alpha = a[1]
+        elseif k == "LockHighlight" then self.__locked = true
+        elseif k == "UnlockHighlight" then self.__locked = false
+        elseif k == "SetWidth" then self.__w = a[1]
+        elseif k == "GetCenter" then return 400, 300
         elseif k == "GetChecked" then return self.__checked
         elseif k == "GetFont" then return "Fonts\\FRIZQT__.TTF", 12
         elseif k == "GetPoint" then return "LEFT", nil, "LEFT", 40, 60
@@ -88,6 +94,21 @@ local function newClient(opt)
   env.UISpecialFrames = {}
   env.StaticPopupDialogs = {}
   env.SlashCmdList = {}
+  c.menus, c.said, c.sounds = {}, {}, 0
+  env.MenuUtil = { CreateContextMenu = function(owner, gen)
+    local entries, root = {}, {}
+    function root:CreateRadio(text, get, set) entries[#entries + 1] = { text = text, get = get, fn = set } end
+    function root:CreateButton(text, fn) entries[#entries + 1] = { text = text, fn = fn } end
+    function root:CreateTitle() end
+    function root:CreateDivider() end
+    gen(owner, root)
+    c.menus[#c.menus + 1] = entries
+  end }
+  env.IsInInstance = function() return opt.instance ~= nil, opt.instance or "none" end
+  env.IsInGroup = function() return (opt.party or 0) > 0 or opt.raid or false end
+  env.PlaySound = function() c.sounds = c.sounds + 1 end
+  env.C_ChatInfo = { InChatMessagingLockdown = function() return c.chatLocked or false end,
+    SendChatMessage = function(text, kind) c.said[#c.said + 1] = kind .. ": " .. text end }
   env.DEFAULT_CHAT_FRAME = { AddMessage = function(_, m) c.chat[#c.chat + 1] = m end }
   env.issecretvalue = issecret
   env.GetTime = function() return c.clock end
@@ -171,7 +192,7 @@ local function newClient(opt)
       if fn then fn(f, event, ...) end
     end
   end
-  function c.to(t) -- the clock to t, timers due on the way
+  local function timersTo(t)
     while true do
       local nextI, nextAt
       for i, tm in ipairs(c.timers) do if tm.at <= t and (not nextAt or tm.at < nextAt) then nextI, nextAt = i, tm.at end end
@@ -180,9 +201,27 @@ local function newClient(opt)
       c.clock = math.max(c.clock, tm.at)
       tm.fn()
     end
+  end
+  local updaters
+  local function frame(dt)
+    if not updaters or #c.frames ~= c.nFrames then
+      updaters = {}
+      for _, f in ipairs(c.frames) do if f.__scripts.OnUpdate then updaters[#updaters + 1] = f end end
+      c.nFrames = #c.frames
+    end
+    for _, f in ipairs(updaters) do if f.__shown then f.__scripts.OnUpdate(f, dt) end end
+  end
+  -- the clock to t in quarter seconds: timers due on the way, and every shown frame's OnUpdate, as the game runs them
+  function c.to(t)
+    while c.clock + 0.25 <= t do
+      timersTo(c.clock + 0.25)
+      c.clock = c.clock + 0.25
+      frame(0.25)
+    end
+    timersTo(t)
     c.clock = t
   end
-  function c.update() for _, f in ipairs(c.frames) do local fn = f.__scripts.OnUpdate; if fn then fn(f, 0.2) end end end
+  function c.update() updaters = nil; frame(0.3) end
 
   local K = {}
   c.K = K
@@ -540,7 +579,7 @@ scenario("a boss over two pulls: keyed by encounter, first-use window, predictio
     local p = c.K.Learn.Predict(c.K.Fight.Known(), c.K.Fight.cur.state, 55)
     check(#p == 1 and p[1].a.id == 801 and math.abs(p[1].eta - 60) < 0.01, "pull 2 predicts the wave at 1:00")
     local row = c.K.Strip.rows[1]
-    check(row.name:GetText() == "Flame Wave" and row.when:GetText() == "in 5 s", "the strip's predicted row: " .. row.name:GetText() .. " " .. row.when:GetText())
+    check(row.name:GetText() == "Flame Wave" and row.when:GetText() == "5", "the overlay's next line: " .. row.name:GetText() .. " " .. row.when:GetText())
   end)
   c.at(70, function()
     local p = c.K.Learn.Predict(c.K.Fight.Known(), c.K.Fight.cur.state, 70)
@@ -595,6 +634,7 @@ end)
 
 scenario("the window: list, card, search, forget; the slash command and the diag", function()
   local c = newClient({ party = 2 })
+  c.K.Settings().say = true
   local volley = c.spell(101, "Shadow Bolt Volley", 2.5, { school = 32 })
   local mob = c.mob("Morbent Fel", { "target" }, { class = "elite", level = 32 })
   c.fire("PLAYER_TARGET_CHANGED")
@@ -636,6 +676,351 @@ scenario("a short fight with nothing seen teaches nothing; players are not learn
   c.finish()
   check(next(c.K.DB().mobs) == nil, "an enemy player's casts are not recorded")
   noErrors(c)
+end)
+
+
+----------------------------------------------------------------------------
+-- 0.2.0 (the owner, after many fights: "visually messy and chaotic when im pulling 20+++ mobs", "Mobs that only meleed
+-- didnt seem to register as its own unit", timelines of your own with events, phases, actions and announcements)
+----------------------------------------------------------------------------
+scenario("mobs that only melee are each their own entry; a caster among them keeps its spell; nobody gets the others' swings", function()
+  local c = newClient({ party = 1 })
+  local bolt = c.spell(1201, "Shadow Bolt", 2, { school = 32 })
+  local caster = c.mob("Cultist", { "target" })
+  local wolf, boar, bear = { name = "Wolf" }, { name = "Boar" }, { name = "Bear" }
+  c.fire("PLAYER_TARGET_CHANGED")
+  c.pull(40)
+  for i = 0, 2 do c.cast(4 + i * 10, caster, bolt, { hits = { { "player", 300 } } }) end
+  c.melee(wolf, 1, 38, 2.0, "player", 50)
+  c.melee(boar, 1.3, 38, 2.4, "party1", 70)
+  c.melee(bear, 1.7, 38, 3.0, "player", 110)
+  c.finish()
+  noErrors(c)
+  for _, name in ipairs({ "Wolf", "Boar", "Bear" }) do
+    local m = c.mobEntry("n:" .. name)
+    check(m and #m.abil == 1 and m.abil[1].kind == "melee" and m.abil[1].total > 0, name .. " is stored with its melee")
+    if m then check(c.text(m.abil[1], m):find("a fight"), name .. "'s melee card: " .. c.text(m.abil[1], m)) end
+  end
+  local cm = c.mobEntry("n:Cultist")
+  check(cm and c.ability("n:Cultist", 1201) and c.ability("n:Cultist", 1201).casts == 3, "the caster keeps its bolt with its casts")
+  local stray = false
+  for _, a in ipairs(cm and cm.abil or {}) do if a.kind == "melee" then stray = true end end
+  check(not stray, "the caster is not given the others' swings")
+end)
+
+scenario("a pull of twenty: the overlay holds its rows; only your target unless Everything; the crowd collapses with a count", function()
+  local c = newClient({})
+  local sp = c.spell(1301, "Fireball", 2, { school = 4 })
+  local mine = c.mob("Flamecaller", { "target" })
+  local crowd = {}
+  for i = 1, 20 do crowd[i] = c.mob("Flamecaller", { "nameplate" .. i }) end
+  c.fire("PLAYER_TARGET_CHANGED")
+  local strip
+  local function shownRows()
+    local n = 0
+    for _, r in ipairs(c.K.Strip.rows) do if r:IsShown() then n = n + 1 end end
+    return n
+  end
+  c.pull(30)
+  for i = 1, 20 do c.cast(5 + i * 0.05, crowd[i], sp, { hits = { { "player", 100 } } }) end
+  c.cast(5, mine, sp, { hits = { { "player", 100 } } })
+  c.at(6.5, function()
+    c.update()
+    check(shownRows() == 1, "20 nameplates casting, target only: one row, got " .. shownRows())
+    check(c.K.Strip.rows[1].name:GetText() == "<secret:Fireball>" and c.K.Strip.rows[1].count:GetText() == "", "the target's own cast, no count")
+    c.K.Settings().who = "all"
+  end)
+  for i = 1, 20 do c.cast(12 + i * 0.05, crowd[i], sp, { hits = { { "player", 100 } } }) end
+  c.cast(12, mine, sp, { hits = { { "player", 100 } } })
+  c.at(13.5, function()
+    c.update()
+    check(shownRows() == 2, "Everything: the target's row and one for the crowd, got " .. shownRows())
+    local counts = {}
+    for _, r in ipairs(c.K.Strip.rows) do if r:IsShown() then counts[#counts + 1] = r.count:GetText() end end
+    check(table.concat(counts, ",") == "x20," or table.concat(counts, ",") == ",x20", "the crowd's row counts 20: " .. table.concat(counts, ","))
+    check(c.env.CuteCombatStrip:GetHeight() <= 16 + 20 * 7 + 1, "the overlay never grows past its rows")
+  end)
+  c.at(18, function()
+    c.update()
+    check(shownRows() == 0, "finished casts go after a moment, got " .. shownRows())
+  end)
+  c.finish()
+  noErrors(c)
+  check(c.ability("n:Flamecaller", 1301) and c.ability("n:Flamecaller", 1301).casts == 42, "every cast was still learned: " .. tostring(c.ability("n:Flamecaller", 1301) and c.ability("n:Flamecaller", 1301).casts))
+end)
+
+scenario("the overlay shows where you asked: boss fights only, never; instants only when asked; a quiet end when nothing was learned", function()
+  local c = newClient({})
+  local sp = c.spell(1401, "Smash", 1.5, { school = 1 })
+  local zap = c.spell(1402, "Zap", 0, { school = 8 })
+  local mob = c.mob("Ogre", { "target" })
+  c.fire("PLAYER_TARGET_CHANGED")
+  c.K.Settings().where = "boss"
+  c.pull(20)
+  c.cast(3, mob, sp, { hits = { { "player", 200 } } })
+  c.at(4, function() c.update(); check(not c.env.CuteCombatStrip:IsShown(), "boss fights only: hidden against a mob") end)
+  c.finish()
+  check(c.ability("n:Ogre", 1401) ~= nil, "still learned while hidden")
+  c.K.Settings().where = "always"
+  c.pull(20)
+  c.cast(3, mob, sp, { hits = { { "player", 200 } } })
+  c.instant(4, mob, zap, { { "player", 50 } })
+  c.at(4.2, function()
+    c.update()
+    local n = 0
+    for _, r in ipairs(c.K.Strip.rows) do if r:IsShown() then n = n + 1 end end
+    check(c.env.CuteCombatStrip:IsShown() and n == 1, "always: shown, the instant left out, got " .. n)
+    c.K.Settings().instants = true
+  end)
+  c.instant(8, mob, zap, { { "player", 50 } })
+  c.at(8.2, function()
+    c.update()
+    local n = 0
+    for _, r in ipairs(c.K.Strip.rows) do if r:IsShown() then n = n + 1 end end
+    check(n == 1, "instants asked for: its row, got " .. n)
+  end)
+  c.finish()
+  -- a third fight teaches nothing new: the overlay is gone at once
+  c.pull(20)
+  c.cast(3, mob, sp, { hits = { { "player", 200 } } })
+  c.play()
+  c.to(c.clock + 2); c.update()
+  check(not c.env.CuteCombatStrip:IsShown(), "nothing new: no line after the fight")
+  c.finish()
+  noErrors(c)
+end)
+
+scenario("a timeline of your own: abilities on by default (never melee), your events once and repeating, phases by time, by an ability and by hand, each warning once", function()
+  local c = newClient({ party = 2 })
+  local P = c.K.Plan
+  local wave1 = c.spell(1501, "Flame Wave", 2, { school = 4 })
+  local enrage = c.spell(1502, "Frenzy", 0, { noMeter = true })
+  local boss = c.mob("Pyrelord", { "boss1" }, { class = "worldboss" })
+  local enc = { id = 9100, name = "Pyrelord" }
+  -- pull 1 teaches the boss
+  c.pull(100, enc)
+  for i = 0, 3 do c.cast(20 + i * 20, boss, wave1, { hits = wave(900) }) end
+  c.melee(boss, 1, 95, 2, "player", 200)
+  c.finish()
+  local m = c.mobEntry("e:9100")
+  local a = c.ability("e:9100", 1501)
+  check(m and a and P.AbilityOn(m, a), "the wave is on the timeline by default")
+  for _, x in ipairs(m.abil) do if x.kind == "melee" then check(not P.AbilityOn(m, x), "melee is never on it") end end
+  -- your own additions
+  local ev = P.AddEvent(m, { name = "Adds spawn", at = 30, every = 30, act = "adds" })
+  local once = P.AddEvent(m, { name = "Hero", at = 10 })
+  local p2 = P.AddPhase(m, { name = "Phase 2", how = "time", at = 50 })
+  local inP2 = P.AddEvent(m, { name = "Run out", at = 8, phase = p2.id, act = "move" })
+  local p3 = P.AddPhase(m, { name = "Burn", how = "manual" })
+  check(ev and once and p2 and inP2 and p3, "events and phases saved")
+  local bad, why = P.AddEvent(m, { name = " ", at = 10 })
+  check(bad == nil and why == "Give it a name.", tostring(why))
+  bad, why = P.AddEvent(m, { name = "x", at = nil })
+  check(bad == nil and why == "A time like 1:20 or 80.", tostring(why))
+  check(P.ParseTime("1:20") == 80 and P.ParseTime("80") == 80 and P.ParseTime("soon") == nil, "times read")
+  P.SetAbility(m, a, "act", "move")
+  P.Get(m).chat = true
+  -- pull 2: the warnings as they come
+  local shown0 = c.K.Warn.stats.shown
+  c.pull(100, enc)
+  for i = 0, 3 do c.cast(20 + i * 20, boss, wave1, { hits = wave(900) }) end
+  c.at(6, function()
+    c.update()
+    check(c.env.CuteCombatWarn and c.env.CuteCombatWarn.text:GetText() == "Hero in 5 s", "5 s before: " .. tostring(c.env.CuteCombatWarn and c.env.CuteCombatWarn.text:GetText()))
+    check(c.said[#c.said] == "PARTY: Hero in 5 s", "and to the party's chat: " .. tostring(c.said[#c.said]))
+  end)
+  c.at(16, function()
+    c.update()
+    check(c.env.CuteCombatWarn.text:GetText() == "Move: Flame Wave in 5 s", "the ability with its action: " .. c.env.CuteCombatWarn.text:GetText())
+    local row = c.K.Strip.rows[1]
+    check(row.name:GetText() == "Move: Flame Wave", "the overlay's next line carries the action: " .. row.name:GetText())
+  end)
+  c.at(26, function() c.update(); check(c.env.CuteCombatWarn.text:GetText() == "Adds: Adds spawn in 5 s", c.env.CuteCombatWarn.text:GetText()) end)
+  c.at(51, function()
+    c.update()
+    check(c.K.Fight.cur.state.phaseAt[p2.id] ~= nil, "phase 2 began at its time")
+    check(c.said[#c.said - 0]:find("Phase 2") or c.said[#c.said - 1]:find("Phase 2"), "and was said")
+  end)
+  c.at(54, function() c.update(); check(c.env.CuteCombatWarn.text:GetText() == "Move: Run out in 5 s" or c.env.CuteCombatWarn.text:GetText() == "Adds: Adds spawn in 5 s", "an event counted from the phase: " .. c.env.CuteCombatWarn.text:GetText()) end)
+  c.at(70, function()
+    c.chatLocked = true
+    c.env.SlashCmdList.CUTECOMBAT("phase")
+    check(c.K.Fight.cur.state.phaseAt[p3.id] ~= nil and c.env.CuteCombatWarn.text:GetText() == "Burn", "/ccombat phase begins the phase by hand")
+  end)
+  c.finish()
+  noErrors(c)
+  local said = table.concat(c.said, " | ")
+  local _, heroes = said:gsub("Hero in", "")
+  local _, adds = said:gsub("Adds spawn in", "")
+  check(heroes == 1, "a one-off is said once, got " .. heroes)
+  check(adds == 2, "the repeating one each time until chat closed (0:30, 1:00), got " .. adds)
+  check(said:find("Move: Run out in"), "the phase's own event was said")
+  check(not said:find("Burn"), "nothing is sent while the client closes chat")
+  local d = c.K.DB().diag
+  check(d.blocked >= 1 and d.said >= 5 and d.warned > shown0, "the diag counts them: " .. d.warned .. "/" .. d.said .. "/" .. d.blocked)
+  -- an ability taken off stays off; a phase removed takes its events
+  P.SetAbility(m, a, "off", true)
+  check(not P.AbilityOn(m, a), "taken off")
+  P.RemovePhase(m, p2.id)
+  local left = 0
+  for _, e in ipairs(P.Get(m).events) do if e.phase == p2.id then left = left + 1 end end
+  check(left == 0 and #P.Get(m).phases == 1, "a phase removed takes its events with it")
+end)
+
+scenario("a phase that begins when an ability is first cast; no timeline, no warnings", function()
+  local c = newClient({})
+  local P = c.K.Plan
+  local sp = c.spell(1601, "Shield Wall", 0, { noMeter = true })
+  local hit = c.spell(1602, "Cleave", 1, { school = 1 })
+  local boss = c.mob("Warlord", { "boss1" })
+  local enc = { id = 9200, name = "Warlord" }
+  c.pull(60, enc)
+  c.instant(40, boss, sp)
+  for i = 0, 4 do c.cast(5 + i * 10, boss, hit, { hits = { { "player", 400 } } }) end
+  c.finish()
+  local m = c.mobEntry("e:9200")
+  check(c.K.Warn.stats.shown == 0 and c.K.DB().diag.warned == 0, "no timeline asked for: no warnings in pull 1")
+  local wall
+  for _, a in ipairs(m.abil) do if a.kind == "instant" then wall = a end end
+  check(wall ~= nil, "the instant is known")
+  local ph = P.AddPhase(m, { name = "Turtle", how = "ability", k = wall.k })
+  P.AddEvent(m, { name = "Stop damage", at = 0, phase = ph.id, act = "stop" })
+  c.pull(60, enc)
+  c.instant(33, boss, sp)
+  for i = 0, 4 do c.cast(5 + i * 10, boss, hit, { hits = { { "player", 400 } } }) end
+  c.at(34, function()
+    c.update()
+    local st = c.K.Fight.cur.state
+    check(st.phaseAt[ph.id] and math.abs(st.phaseAt[ph.id] - 33) < 0.01, "the phase began with the cast, at 0:33")
+  end)
+  c.finish()
+  noErrors(c)
+end)
+
+scenario("the window's views: abilities with a tick and an action, the timeline's lines, the editor, options; a 0.1.0 save loads", function()
+  local c = newClient({ party = 2 })
+  local W, P = c.K.Window, c.K.Plan
+  local wave1 = c.spell(1701, "Flame Wave", 2, { school = 4 })
+  local boss = c.mob("Pyrelord", { "boss1" }, { class = "worldboss" })
+  local enc = { id = 9300, name = "Pyrelord" }
+  c.pull(70, enc)
+  for i = 0, 2 do c.cast(20 + i * 20, boss, wave1, { hits = wave(900) }) end
+  c.melee(boss, 1, 65, 2, "player", 200)
+  c.finish()
+  W.Open("e:9300")
+  local m = c.mobEntry("e:9300")
+  check(W.vAbil:IsShown() and not W.vTime:IsShown() and not W.vOpt:IsShown(), "it opens on Abilities")
+  local r1 = W.abilRows[1]
+  check(r1.name:GetText() == "Flame Wave" and r1.on:IsShown() and r1.on:GetChecked() == true and r1.act:GetText() == "Action", "the wave: ticked, no action yet")
+  local melee
+  for _, r in ipairs(W.abilRows) do if r:IsShown() and r.name:GetText() == "Melee" then melee = r end end
+  check(melee and not melee.on:IsShown() and not melee.act:IsShown(), "melee has no timeline controls")
+  -- the action menu
+  r1.act.__scripts.OnClick(r1.act)
+  local menu = c.menus[#c.menus]
+  check(menu[1].text == "No action" and menu[2].text == "Move" and #menu == 13, "the actions: " .. #menu)
+  for _, e in ipairs(menu) do if e.text == "Spread" then e.fn() end end
+  check(P.Ability(m, r1.a).act == "spread" and r1.act:GetText() == "Spread", "Spread chosen: " .. r1.act:GetText())
+  -- the timeline view
+  W.viewButtons[2].__scripts.OnClick(W.viewButtons[2])
+  check(W.vTime:IsShown() and not W.vAbil:IsShown(), "Timeline shows")
+  local function lines()
+    local t = {}
+    for _, r in ipairs(W.timeRows) do
+      if r:IsShown() then
+        t[#t + 1] = r.head:IsShown() and ("# " .. r.head:GetText()) or (r.at:GetText() .. " " .. r.name:GetText() .. " [" .. r.every:GetText() .. "]")
+      end
+    end
+    return table.concat(t, " / ")
+  end
+  check(lines() == "# From the pull / 0:20 Spread: Flame Wave [every 20 s]", lines())
+  -- add an event with the editor
+  W.vTime.addEvent.__scripts.OnClick(W.vTime.addEvent)
+  local e = W.editor
+  check(e:IsShown() and e.title:GetText() == "New event" and e.phase:GetText() == "From the pull" and e.act:GetText() == "No action", "the editor for an event")
+  e.name:SetText("Adds spawn"); e.time:SetText("soon")
+  e.save.__scripts.OnClick(e.save)
+  check(e:IsShown() and e.note:GetText() == "A time like 1:20 or 80.", "a bad time says why: " .. e.note:GetText())
+  e.time:SetText("0:45"); e.every:SetText("60")
+  e.act.__scripts.OnClick(e.act)
+  for _, x in ipairs(c.menus[#c.menus]) do if x.text == "Adds" then x.fn() end end
+  e.save.__scripts.OnClick(e.save)
+  check(not e:IsShown(), "saved")
+  check(lines() == "# From the pull / 0:20 Spread: Flame Wave [every 20 s] / 0:45 Adds: Adds spawn [every 60 s]", lines())
+  -- a phase, and an event in it
+  W.vTime.addPhase.__scripts.OnClick(W.vTime.addPhase)
+  check(e.title:GetText() == "New phase" and e.how:IsShown() and not e.phase:IsShown(), "the editor for a phase")
+  e.name:SetText("Phase 2"); e.time:SetText("2:00")
+  e.save.__scripts.OnClick(e.save)
+  W.vTime.addEvent.__scripts.OnClick(W.vTime.addEvent)
+  e.name:SetText("Run out"); e.time:SetText("10")
+  e.phase.__scripts.OnClick(e.phase)
+  for _, x in ipairs(c.menus[#c.menus]) do if x.text == "Phase 2" then x.fn() end end
+  e.save.__scripts.OnClick(e.save)
+  check(lines():find("# Phase 2: begins at 2:00 / %+0:10 Run out %[once%]$"), lines())
+  check(W.mobRows[1].sub:GetText() == "World boss... " or W.mobRows[1].sub:GetText():find("your timeline$"), "the list marks it as yours: " .. W.mobRows[1].sub:GetText())
+  -- remove: the event, then the ability (off the timeline, still on the card)
+  for _, r in ipairs(W.timeRows) do if r:IsShown() and r.line.ev and r.line.ev.name == "Adds spawn" then r.remove.__scripts.OnClick(r.remove) break end end
+  for _, r in ipairs(W.timeRows) do if r:IsShown() and r.line.a then r.remove.__scripts.OnClick(r.remove) break end end
+  check(lines() == "# From the pull / # Phase 2: begins at 2:00 / +0:10 Run out [once]", lines())
+  check(not P.AbilityOn(m, c.ability("e:9300", 1701)), "the wave is off the timeline")
+  -- warn and chat ticks, the lead
+  W.vTime.chat.__checked = true
+  W.vTime.chat.__scripts.OnClick(W.vTime.chat)
+  check(P.Get(m).chat == true, "Tell my group's chat")
+  W.vTime.lead.__scripts.OnClick(W.vTime.lead)
+  for _, x in ipairs(c.menus[#c.menus]) do if x.text == "8 s before" then x.fn() end end
+  check(P.Get(m).lead == 8 and W.vTime.lead:GetText() == "8 s before", "the lead: " .. W.vTime.lead:GetText())
+  -- options
+  c.env.SlashCmdList.CUTECOMBAT("options")
+  check(W.vOpt:IsShown() and W.name:GetText() == "Options", "Options shows")
+  local whereB = W.vOpt.items[1]
+  check(whereB:GetText() == "Always", "Show it: " .. whereB:GetText())
+  whereB.__scripts.OnClick(whereB)
+  for _, x in ipairs(c.menus[#c.menus]) do if x.text == "Boss fights only" then x.fn() end end
+  check(c.K.Settings().where == "boss" and whereB:GetText() == "Boss fights only", "chosen: " .. whereB:GetText())
+  -- the filters
+  W.filterButtons[4].__scripts.OnClick(W.filterButtons[4])
+  check(W.filter == "plan" and W.mobRows[1]:IsShown(), "Mine lists the one with a timeline")
+  noErrors(c)
+  -- a 0.1.0 save: abilities with no number, the strip switched off
+  local old = newClient({})
+  old.env.CuteCombatDB = { settings = { strip = false, locked = false }, mobs = { ["n:Old"] = { key = "n:Old", name = "Old", pulls = 1, secs = 10,
+    abil = { { fps = {}, lives = {}, kind = "cast", len = 2, casts = 3, cut = 0, pulls = 1, gaps = { 10, 10 }, hitN = 0, hitSum = 0, targets = 0, total = 0, estN = 0 } } } } }
+  local db = old.K.DB()
+  check(db.settings.where == "never" and db.settings.strip == nil and db.mobs["n:Old"].abil[1].k == 1, "0.1.0's switch and abilities carried over")
+  old.K.Window.Open("n:Old")
+  check(old.K.Window.abilRows[1].name:GetText() == "2 s cast", "its card still draws: " .. old.K.Window.abilRows[1].name:GetText())
+  noErrors(old)
+end)
+
+scenario("cost: forty mobs casting for five minutes", function()
+  local c = newClient({ party = 4 })
+  c.K.Settings().who = "all"
+  local sp = c.spell(1801, "Bolt", 1.5, { school = 32 })
+  local mobs = {}
+  for i = 1, 40 do mobs[i] = c.mob("Imp", { "nameplate" .. i }) end
+  c.pull(300)
+  local n = 0
+  for i = 1, 40 do
+    for t = 2 + i * 0.07, 295, 4 do c.cast(t, mobs[i], sp, { hits = { { "player", 60 } } }); n = n + 1 end
+  end
+  collectgarbage(); collectgarbage()
+  local kb0, t0 = collectgarbage("count"), os.clock()
+  c.play()
+  local fightMs = (os.clock() - t0) * 1000
+  t0 = os.clock()
+  c.update(); c.to(c.clock + 8); c.update()
+  local joinMs = (os.clock() - t0) * 1000
+  collectgarbage(); collectgarbage()
+  local kb1 = collectgarbage("count")
+  noErrors(c)
+  local a = c.ability("n:Imp", 1801)
+  check(a and a.casts == n, n .. " casts learned, got " .. tostring(a and a.casts))
+  check(#a.gaps <= 40, "kept samples are capped: " .. #a.gaps)
+  print(("    %d casts, %d events: %.0f ms in the fight (%.1f us an event), %.0f ms to join after it, %+.0f KB kept"):format(
+    n, n * 4, fightMs, fightMs * 1000 / (n * 4), joinMs, kb1 - kb0))
+  check(joinMs < 400, "the join after a five-minute fight stays under 0.4 s in the mock: " .. math.floor(joinMs))
 end)
 
 print(("%d checks, %d failed"):format(checks, failures))

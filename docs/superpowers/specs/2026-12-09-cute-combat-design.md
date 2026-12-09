@@ -173,3 +173,33 @@ Differences from the text above:
 - Fight.lua (a pull from start to join) was added; Card.lua is part of Window.lua. No minimap button or emblem.
 - Cute's page has a short #combat section (download, install, no picture yet) so testers can fetch the zip.
 - Harness: 14 scenarios, 58 checks.
+
+## 0.2.0 (2026-12-09, after the owner's first fights)
+
+The owner: the overlay is "visually messy and chaotic when im pulling 20+++ mobs"; some spells were not named; "Mobs
+that only meleed didnt seem to register as its own unit"; a distinct icon; timelines to edit and keep per mob and
+boss, with manual events (a name, a time from the pull, recurring), phases, actions (move, group, spread, dispel, stop
+cast, turn, taunt, damage reduction, potion), every ability on the timeline by default, melee never, and announcing.
+
+- **The meter is the backbone.** Every spell the damage meter lists for a creature becomes one of its abilities,
+  whether a cast was tied to it or not (Learn.addSpell). Timed groups then add casts, rhythm and hits to it. Before,
+  melee of several mobs was pooled and pinned on one, and an "A or B" spell was stored nowhere.
+- **Crowds.** Simultaneous swings on several members are no longer read as a physical AoE; a cast group none of whose
+  hits were tied to it takes the spell its neighbours took; one spell may be several partial groups. Matching hits to
+  casts is a sorted lookup (44 ms -> 8 ms for 2,934 casts in the mock).
+- **The overlay** is not a log: a fixed number of rows (5), your target, focus, bosses, elites and rares only unless
+  "Everything nearby", the rest collapsed into one row a kind with a count, finished casts gone after 2.5 s, instants
+  off unless asked, nothing after a fight that taught nothing. Show it: always, in dungeons and raids, boss fights
+  only, never. Locked by default.
+- **The log** has filters (All, Bosses, Elites, Mine), and per mob two views: Abilities (a tick puts one on the
+  timeline, a button gives it an action) and Timeline (your events, phases, Warn me, Tell my group's chat, the lead).
+  Options is the third view.
+- **Timelines** (Plan.lua, m.plan): events relative to the pull or to a phase, once or every N s; phases that begin at
+  a time, when an ability is first cast, or by hand (/ccombat phase). Boss health is secret, so no "at 30%".
+- **Warnings** (Warn.lua): a line on your screen and the raid warning sound; your group's chat when that timeline
+  says so, skipped while C_ChatInfo.InChatMessagingLockdown is true (counted in the diag).
+- **Emblem**: Cute's girl on storm violet (make_logo.py); a minimap button.
+
+Not built yet: sending a timeline to your group so their own clients warn them (the client closes addon messages in a
+fight, so the plan must travel before the pull and run locally from the encounter's start); the page's picture;
+renaming an ability or editing an event in place (remove and add again).

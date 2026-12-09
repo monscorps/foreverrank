@@ -22,7 +22,9 @@ function D.Save(last)
     meter = meter and (meter.ok and "read" or (meter.why or "?")) or "not asked", spells = mt.spells or 0, never = mt.never or 0,
     named = named, maybe = maybe, unnamed = unnamed, left = #last.left,
     unplaced = last.res and last.res.unplaced or 0, learned = last.res and #last.res.keys or 0,
+    warned = K.Warn.stats.shown, said = K.Warn.stats.said, blocked = K.Warn.stats.blocked,
   }
+  for k in pairs(K.Warn.stats) do K.Warn.stats[k] = 0 end
   for k in pairs(w) do w[k] = 0 end
   for k in pairs(h) do h[k] = 0 end
 end
@@ -41,6 +43,7 @@ function D.Lines()
   lines[#lines + 1] = ("Damage meter after the fight: %s, %d spells, %d never secret."):format(d.meter, d.spells, d.never)
   lines[#lines + 1] = ("Join: %d named, %d 'A or B', %d unnamed, %d spells with no cast, %d groups unplaced, %d mobs learned."):format(
     d.named, d.maybe, d.unnamed, d.left, d.unplaced, d.learned)
+  lines[#lines + 1] = ("Timeline: %d warnings shown, %d lines to chat, %d the client would not send."):format(d.warned or 0, d.said or 0, d.blocked or 0)
   return lines
 end
 function D.Print() for _, l in ipairs(D.Lines()) do K.Say(l) end end
