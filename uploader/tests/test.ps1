@@ -90,7 +90,7 @@ function Send-File {
   Note ("post " + $Url + " " + $File)
   if ($script:sendFails) { throw $script:sendFails }
   $script:posts++
-  if ($File -like "*CuteCombat.lua") { return [pscustomobject]@{ ok = $true; id = 100 + $script:posts; kind = "cutecombat-diag"; summary = [pscustomobject]@{ addon = "0.5.1"; errors = 2 } } }
+  if ($File -like "*CuteCombat.lua") { return [pscustomobject]@{ ok = $true; id = 100 + $script:posts; kind = "cutecombat-diag"; summary = [pscustomobject]@{ addon = "0.7.1"; errors = 2 } } }
   return [pscustomobject]@{ ok = $true; id = 100 + $script:posts; kind = "questbank-savedvars"; summary = [pscustomobject]@{ quests = 3 } }
 }
 
@@ -462,7 +462,7 @@ $job = Start-ThreadJob {
   $l = [System.Net.HttpListener]::new(); $l.Prefixes.Add("http://127.0.0.1:8787/"); $l.Start()
   $got = @()
   foreach ($reply in @(@{ code = 200; body = '{"ok":true,"id":7,"kind":"questbank-savedvars","summary":{"quests":12}}' }, @{ code = 413; body = '{"error":"too large once compressed"}' },
-                         @{ code = 200; body = '{"ok":true,"id":8,"kind":"cutecombat-diag","summary":{"addon":"0.5.1","errors":2}}' })) {
+                         @{ code = 200; body = '{"ok":true,"id":8,"kind":"cutecombat-diag","summary":{"addon":"0.7.1","errors":2}}' })) {
     $ctx = $l.GetContext()
     $ms = [System.IO.MemoryStream]::new(); $ctx.Request.InputStream.CopyTo($ms)
     $got += [pscustomobject]@{ ct = $ctx.Request.ContentType; body = $ms.ToArray() }
@@ -792,6 +792,7 @@ Check "the fixture comes out as CuteCombat.sent.lua, byte for byte" ([Convert]::
 Check "no member's name, no mobs, timelines, shared or settings" (-not ($out -cmatch 'Helga|Tove|Brann|Orren|Bj|\["mobs"\] = \{|e:663|shared|settings|lastPull|stack'))
 Check "diag: numbers, true/false and the three texts; a text or a table under another field never" ($out.Contains('["idSecret"] = 27,') -and $out.Contains('["meterOn"] = false,') -and $out.Contains('["ratio"] = 0.75,') -and $out.Contains('["meter"] = "damage meter off",') -and $out.Contains('["boss"] = "Blutf' + [char]0xc3 + [char]0xbc + 'rst Mandokir",') -and -not $out.Contains("lastTarget") -and -not $out.Contains("byPlayer"))
 Check "a counter a later Cute Combat added goes by itself (0.5.1: creatures in the fight, the threat list)" ($out.Contains('["mobs"] = 3,') -and $out.Contains('["threatHidden"] = 2,') -and $out.Contains('["threatOff"] = 1,'))
+Check "and so do the next ones (0.7: the debuffs on you)" ($out.Contains('["auras"] = 6,') -and $out.Contains('["auraUnitHidden"] = 5,') -and $out.Contains('["auraLooks"] = 2,'))
 Check "times to the minute" ($out.Contains('["when"] = 29851666,') -and $out.Contains('["at"] = 29851667,') -and -not ($out -match '= \d{10},'))
 Check "an error keeps its where, file and line" ($out.Contains('"after the fight: pooling: Interface/AddOns/CuteCombat/Pool.lua:120: attempt to index local ''lp'' (a nil value)"'))
 Check "a word shaped like a name and a GUID become (?)" ((Get-CombatScrub 'Share: start: bad sender \"Helga-ForeverNormal\" (Player-5139-00A1B2C3)\nTove, UNIT_DIED, UnitName, K') -ceq '(?): start: bad sender \"(?)-ForeverNormal\" ((?))\n(?), UNIT_DIED, UnitName, K')
@@ -812,11 +813,11 @@ Check "the log names it" (@((Get-Content $LogFile) -match 'watching 2 file\(s\):
 $r = Send-Changes
 Check "the file written again with the same diagnostics is not sent again" ($r -eq "Nothing new since the last upload." -and $script:posts -eq 2)
 $s = Get-StatusText (Read-Config); Show "status" $s
-Check "status: one plain line says what goes of it, and that it went" ($s -match "\n   CuteCombat\.lua, account ACC1: only Cute Combat's fight diagnostics go, no names; written \d{4}-\d\d-\d\d \d\d:\d\d by Cute Combat 0\.5\.1; sent\n" -and @([regex]::Matches($s, 'Cute Combat''s fight diagnostics')).Count -eq 1)
+Check "status: one plain line says what goes of it, and that it went" ($s -match "\n   CuteCombat\.lua, account ACC1: only Cute Combat's fight diagnostics go, no names; written \d{4}-\d\d-\d\d \d\d:\d\d by Cute Combat 0\.7\.1; sent\n" -and @([regex]::Matches($s, 'Cute Combat''s fight diagnostics')).Count -eq 1)
 Check "status: QuestBank's own line is as it was" ($s -match 'QuestBank\.lua, account ACC1: \d+ KB, written [0-9: -]+ by QuestBank 3\.5\.10; sent')
 [System.IO.File]::WriteAllText($cc, $ccFull.Replace('["secs"] = 187,', '["secs"] = 211,'), $utf8)
 $s = Get-StatusText (Read-Config)
-Check "status: a new fight goes next" ($s -match 'by Cute Combat 0\.5\.1; changed since the last send, goes next')
+Check "status: a new fight goes next" ($s -match 'by Cute Combat 0\.7\.1; changed since the last send, goes next')
 $r = Send-Changes
 Check "a new fight is sent" ($r -eq "Sent CuteCombat.lua to foreverrank.com." -and $script:posts -eq 3)
 # Cute Combat installed, no fight and no error yet: nothing of the file goes

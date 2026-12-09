@@ -166,6 +166,8 @@ check('diag: numbers, true/false and the three texts; a text or a table under an
   && ccCut.includes('["boss"] = "Blutf\u00fcrst Mandokir",') && !ccCut.includes('lastTarget') && !ccCut.includes('byPlayer'));
 check('a counter a later Cute Combat added goes by itself (0.5.1: creatures in the fight, the threat list)',
   ccCut.includes('["mobs"] = 3,') && ccCut.includes('["threatHidden"] = 2,') && ccCut.includes('["threatOff"] = 1,'));
+check('and so do the next ones (0.7: the debuffs on you)',
+  ccCut.includes('["auras"] = 6,') && ccCut.includes('["auraUnitHidden"] = 5,') && ccCut.includes('["auraLooks"] = 2,'));
 check('times to the minute', ccCut.includes('["when"] = 29851666,') && ccCut.includes('["at"] = 29851667,') && !/= \d{10},/.test(ccCut));
 check('an error keeps its where, file and line', ccCut.includes('"after the fight: pooling: Interface/AddOns/CuteCombat/Pool.lua:120: attempt to index local \'lp\' (a nil value)"'));
 check('a word shaped like a name and a GUID become (?)', scrubMessage('Share: start: bad sender \\"Helga-ForeverNormal\\" (Player-5139-00A1B2C3)\\nTove, UNIT_DIED, UnitName, K') ===
@@ -180,7 +182,7 @@ check('a file with no fight and no error keeps nothing', stripCombatDiag('CuteCo
 const before = env.DB.uploads.length;
 r = await upload(ccFull, 'CuteCombat.lua');
 check('a CuteCombat.lua is taken as its own kind: ' + JSON.stringify(r.body), r.status === 200 && r.body.ok && r.body.kind === 'cutecombat-diag'
-  && r.body.summary.addon === '0.5.1' && r.body.summary.errors === 2 && r.body.summary.fight === true && r.body.summary.meter === 'damage meter off');
+  && r.body.summary.addon === '0.7.1' && r.body.summary.errors === 2 && r.body.summary.fight === true && r.body.summary.meter === 'damage meter off');
 kept = await stored(r.body.id);
 check('stored as the diagnostics alone', kept === ccSent.trim() && env.DB.uploads[r.body.id - 1].kind === 'cutecombat-diag');
 r = await upload(ccSent, 'CuteCombat.lua');

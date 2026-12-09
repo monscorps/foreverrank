@@ -307,21 +307,42 @@ def strip_combat(data):
 
 
 # What /ccombat diag says in game of the last fight (tools/cutecombat/CuteCombat/Diag.lua, D.Lines): the sentences it
-# builds from diag, each with the fields it reads, in its order. --selftest reads Diag.lua and fails when one of them
-# is no longer there, so these follow the addon's. (Its other lines count the session's sharing and pooling: those are
-# not saved, so they are not here.)
+# builds from diag, each with the fields it reads, in its order. --selftest reads Diag.lua and fails when it says one
+# of them otherwise, or says a line of diag that is not here, so these follow the addon's. (Its other lines count the
+# session's sharing and pooling: those are not saved, so they are not here.) Uploads come from every version of the
+# addon: a sentence none of whose fields an upload has is left out of its lines (debuffs before 0.7), and a sentence
+# may stand here before the Diag.lua of this checkout says it.
+# To follow a change of Diag.lua (the selftest names what differs):
+#   a field Diag.Save writes   add it to tools/fixtures/probe/CuteCombat.lua, then write what goes of that file anew:
+#                              node -e "import('./worker/src/allow.js').then(m => process.stdout.write(m.stripCombatDiag(
+#                                require('fs').readFileSync('tools/fixtures/probe/CuteCombat.lua', 'utf8'))))" > tools/fixtures/probe/CuteCombat.sent.lua
+#   a sentence of D.Lines      its text and the fields it reads, in its order, here; an ending said only of a count
+#                              above none in COMBAT_CLAUSES; the lines selftest_combat expects
+# and run all three suites: the uploader's and the Worker's tests read the same two files.
 COMBAT_LINES = (
     ("Last fight: %s, %d s.", ("boss", "secs")),
     ("Casts: %d timed. Spell readable in the fight: %d, hidden: %d. Unit hidden: %d.", ("casts", "idPlain", "idSecret", "unitSecret")),
     ("Mob names: readable %d, hidden %d. In the fight: %d creatures named, %d with no name; 'in combat' not answered %d times, the threat list %d times%s.",
      ("namePlain", "nameSecret", "mobs", "noName", "combatHidden", "threatHidden", "threatOff")),
     ("Hits: %d events, readable %d, hidden %d, kept %d.", ("hits", "hitsPlain", "hitsSecret", "kept")),
+    ("Debuffs on you: %d kept, %d with a field hidden, %d with no caster known, %d of players' left out, %d belonging to no mob let go%s.",
+     ("auras", "auraSecret", "auraNoSrc", "auraPlayers", "auraDropped", "auraCapped", "auraUnsure", "auraUnitHidden", "auraLooks", "auraByLook")),
     ("Damage meter after the fight: %s, %d spells, %d never secret. The game's setting for it: %s.", ("meter", "spells", "never", "meterOn")),
     ("Join: %d named, %d 'A or B', %d unnamed, %d spells with no cast, %d groups unplaced, %d mobs learned.",
      ("named", "maybe", "unnamed", "left", "unplaced", "learned")),
     ("Timeline: %d warnings shown, %d lines to chat, %d the client would not send, %d left out for the gap; %d casts asked 'on you'.",
      ("warned", "said", "blocked", "thinned", "aimed")),
 )
+# What a sentence says only when a count is above none, by that count's field: Diag.lua joins these, in the fields'
+# order, into the sentence's last %s. %(field)d is a count said inside one
+COMBAT_CLAUSES = {
+    "threatOff": ", and it is of no use here",
+    "auraCapped": ", %(auraCapped)d past the cap",
+    "auraUnsure": ", %(auraUnsure)d let go because the game did not say who made them",
+    "auraUnitHidden": ", %(auraUnitHidden)d aura events with the unit hidden",
+    "auraLooks": "; the event did not list what was added %(auraLooks)d times, so the members' debuffs were looked through: %(auraByLook)d found that way",
+}
+_CC_COUNT = re.compile(r"%\((\w+)\)d")
 
 
 def _minutes_utc(v):
@@ -333,7 +354,8 @@ def _minutes_utc(v):
 
 
 def combat_lines(data):
-    """The diagnostics as readable lines: Diag.lua's sentences from diag, any field they do not read, the saved errors."""
+    """The diagnostics as readable lines: Diag.lua's sentences from diag (one whose fields the upload has none of is
+    left out: that Cute Combat did not count it yet), any field they do not read, the saved errors."""
     d = data.get("diag") if isinstance(data.get("diag"), dict) else None
     errors = data.get("errors") if isinstance(data.get("errors"), list) else []
     ver = (d or {}).get("v") or next((e["v"] for e in reversed(errors) if e.get("v")), None) or "?"
@@ -348,19 +370,24 @@ def combat_lines(data):
         said = set(("v", "when"))
         for fmt, fields in COMBAT_LINES:
             said.update(fields)
-            args = []
+            if not any(k in d for k in fields):
+                continue
+            inside = set(n for k in fields if k in COMBAT_CLAUSES for n in _CC_COUNT.findall(COMBAT_CLAUSES[k]))
+            args, tail = [], None
             for k in fields:
-                if k == "boss":
+                if k in COMBAT_CLAUSES:
+                    tail = (tail or "") + (COMBAT_CLAUSES[k] % dict((n, num(n)) for n in inside) if num(k) > 0 else "")
+                elif k in inside:
+                    continue
+                elif k == "boss":
                     args.append(d.get("boss") or "no encounter")
                 elif k == "meter":
                     args.append(d.get("meter") or "?")
-                elif k == "threatOff":
-                    args.append(", and it is of no use here" if num(k) > 0 else "")
                 elif k == "meterOn":
                     args.append("on" if d.get(k) is True else "OFF (Options, Advanced, Enable Damage Meter)" if d.get(k) is False else "not readable")
                 else:
                     args.append(num(k))
-            lines.append(fmt % tuple(args))
+            lines.append(fmt % tuple(args if tail is None else args + [tail]))
         more = ["%s %s" % (k, json.dumps(d[k])) for k in sorted(d) if k not in said]
         if more:
             lines.append("Also in diag: " + ", ".join(more) + ".")
@@ -2212,14 +2239,16 @@ def selftest_combat():
     for word in ("Helga", "Tove", "Brann", "Orren", "Bj", "e:663", "plan", "shared", "settings", "lastPull", "stack", "lastTarget", "byPlayer", "Player-"):
         assert word not in kept, "%r in what is kept" % word
     d = data["diag"]
-    assert d["v"] == "0.5.1" and d["when"] == 1791100000 // 60 and d["meterOn"] is False and d["ratio"] == 0.75 \
+    assert d["v"] == "0.7.1" and d["when"] == 1791100000 // 60 and d["meterOn"] is False and d["ratio"] == 0.75 \
         and d["meter"] == "damage meter off" and d["boss"] == "Blutf\u00fcrst Mandokir" and d["idSecret"] == 27, d
     assert d["mobs"] == 3 and isinstance(whole["mobs"], dict), "diag's count of creatures goes (a counter 0.5.1 added); the learned mobs never"
+    assert (d["auras"], d["auraCapped"], d["auraUnitHidden"], d["auraLooks"], d["auraDropped"]) == (6, 0, 5, 2, 1), \
+        "the counts of the debuffs on you go as every number does (Cute Combat 0.7 added them)"
     assert data["errors"] == [
         {"msg": "after the fight: pooling: Interface/AddOns/CuteCombat/Pool.lua:120: attempt to index local 'lp' (a nil value)",
-         "v": "0.5.1", "at": 1791100031 // 60},
+         "v": "0.7.1", "at": 1791100031 // 60},
         {"msg": 'CHAT_MSG_ADDON: Interface/AddOns/CuteCombat/Share.lua:365: bad sender "(?)-ForeverNormal" ((?))\n(?) said so, UnitName too',
-         "v": "0.5.1", "at": 1791100092 // 60}], data["errors"]
+         "v": "0.7.1", "at": 1791100092 // 60}], data["errors"]
     assert scrub_message('Share: start: bad sender "Helga-ForeverNormal" (Player-5139-00A1B2C3)\nTove, UNIT_DIED, UnitName, K') == \
         '(?): start: bad sender "(?)-ForeverNormal" ((?))\n(?), UNIT_DIED, UnitName, K'
     assert scrub_message("from Bj\u00f8rn at Interface\\AddOns\\CuteCombat\\Share.lua:12") == "from (?) at Interface\\AddOns\\CuteCombat\\Share.lua:12"
@@ -2249,46 +2278,81 @@ def selftest_combat():
     saved = re.search(r"K\.DB\(\)\.diag = \{(.*?)\n  \}", lua, re.S).group(1)
     fields = re.findall(r"(?:^|,)\s*(\w+) = ", saved, re.M)
     assert len(fields) >= 29 and all(_CC_FIELD.fullmatch(k) for k in fields), fields
-    assert set(fields) <= set(whole["diag"]), "Diag.lua saves %r: add them to tools/fixtures/probe/CuteCombat.lua" % sorted(set(fields) - set(whole["diag"]))
+    assert set(fields) <= set(whole["diag"]), "Diag.lua saves %r: add them to tools/fixtures/probe/CuteCombat.lua (how: above COMBAT_LINES in tools/probe_pull.py)" % (
+        sorted(set(fields) - set(whole["diag"])))
     assert set(fields) <= set(d), "a field Diag.lua saves is cut: %r" % sorted(set(fields) - set(d))
     core = open(os.path.join(HERE, "cutecombat", "CuteCombat", "Core.lua"), encoding="utf-8").read()
     one = re.search(r"db\.errors\[#db\.errors \+ 1\] = \{([^}]*)\}", core).group(1)
     assert re.findall(r"(\w+) = ", one) == list(CC_ERROR_KEYS), "Core.lua saves an error as %r" % one
-    # the lines: Diag.lua's own sentences, read from the addon's file so that these follow it
-    for fmt, fields in COMBAT_LINES:
+    # the lines: Diag.lua's own sentences, read from the addon's file so that these follow it. A sentence it says reads
+    # the fields named here and ends as COMBAT_CLAUSES says; it says no line of diag that is not here. A sentence of
+    # COMBAT_LINES it does not say is in order only while it saves none of that sentence's fields: this Diag.lua is
+    # then older than the sentence (or has dropped it), and uploads of the other versions still read
+    def call_of(at, fmt):  # the arguments of ("fmt"):format( at lua[at], to the end of that statement
+        return re.split(r"\n  \S", lua[at + len(fmt) + 4:], 1)[0]
+
+    def reads(call):  # the fields of diag a call reads, each once, in its order
+        seen = re.findall(r"\bd\.(\w+)", call)
+        return [k for i, k in enumerate(seen) if k not in seen[:i]]
+
+    def parts(call):  # a call's texts and the fields of diag it reads, as they follow one another
+        return [("text", m.group(1)) if m.group(1) is not None else ("count", m.group(2)) for m in re.finditer(r'"((?:[^"\\]|\\.)*)"|\bd\.(\w+)', call)]
+    for fmt, names in COMBAT_LINES:
         at = lua.find('("%s"):format(' % fmt)
-        assert at >= 0, "Diag.lua no longer says %r: COMBAT_LINES in tools/probe_pull.py is to follow it" % fmt
-        call = re.split(r"\n  \S", lua[at + len(fmt) + 4:], 1)[0]
-        read = [k for i, k in enumerate(re.findall(r"\bd\.(\w+)", call)) if k not in re.findall(r"\bd\.(\w+)", call)[:i]]
-        assert read == list(fields), "Diag.lua reads %r for %r, COMBAT_LINES says %r" % (read, fmt, fields)
+        if at < 0:
+            assert not set(names) & set(fields), "Diag.lua no longer says %r, and still saves %r: COMBAT_LINES in tools/probe_pull.py is to follow it" % (
+                fmt, sorted(set(names) & set(fields)))
+            continue
+        call = call_of(at, fmt)
+        assert reads(call) == list(names), "Diag.lua reads %r for %r, COMBAT_LINES says %r" % (reads(call), fmt, names)
+        have = parts(call)
+        for k in names:
+            if k in COMBAT_CLAUSES:  # asked of d.k, then its texts and counts joined in this order
+                clause = [("count", k)] + [("count", p[2:-2]) if _CC_COUNT.fullmatch(p) else ("text", p)
+                                           for p in re.split(r"(%\(\w+\)d)", COMBAT_CLAUSES[k]) if p]
+                assert any(have[i:i + len(clause)] == clause for i in range(len(have))), \
+                    "Diag.lua no longer ends %r with %r: COMBAT_CLAUSES in tools/probe_pull.py is to follow it" % (fmt, COMBAT_CLAUSES[k])
+    for m in re.finditer(r'\("((?:[^"\\]|\\.)*)"\):format\(', lua):
+        assert not reads(call_of(m.start(), m.group(1))) or m.group(1) in [fmt for fmt, _ in COMBAT_LINES], \
+            "Diag.lua says a line of diag that COMBAT_LINES in tools/probe_pull.py does not have: %r" % m.group(1)
     want = [
-        "Cute Combat 0.5.1, the fight began 2026-10-04 07:46 UTC",
+        "Cute Combat 0.7.1, the fight began 2026-10-04 07:46 UTC",
         "Last fight: Blutf\u00fcrst Mandokir, 187 s.",
         "Casts: 31 timed. Spell readable in the fight: 4, hidden: 27. Unit hidden: 0.",
         "Mob names: readable 31, hidden 0. In the fight: 3 creatures named, 1 with no name; 'in combat' not answered 0 times, the threat list 2 times, and it is of no use here.",
         "Hits: 412 events, readable 0, hidden 412, kept 0.",
+        "Debuffs on you: 6 kept, 1 with a field hidden, 2 with no caster known, 4 of players' left out, 1 belonging to no mob let go, "
+        "3 let go because the game did not say who made them, 5 aura events with the unit hidden; "
+        "the event did not list what was added 2 times, so the members' debuffs were looked through: 3 found that way.",
         "Damage meter after the fight: damage meter off, 0 spells, 0 never secret. The game's setting for it: OFF (Options, Advanced, Enable Damage Meter).",
         "Join: 0 named, 1 'A or B', 5 unnamed, 0 spells with no cast, 0 groups unplaced, 1 mobs learned.",
         "Timeline: 3 warnings shown, 1 lines to chat, 0 the client would not send, 0 left out for the gap; 2 casts asked 'on you'.",
         "Also in diag: ratio 0.75.",
         "Errors kept: 2.",
-        "  0.5.1, 2026-10-04 07:47 UTC: after the fight: pooling: Interface/AddOns/CuteCombat/Pool.lua:120: attempt to index local 'lp' (a nil value)",
-        '  0.5.1, 2026-10-04 07:48 UTC: CHAT_MSG_ADDON: Interface/AddOns/CuteCombat/Share.lua:365: bad sender "(?)-ForeverNormal" ((?)) / (?) said so, UnitName too',
+        "  0.7.1, 2026-10-04 07:47 UTC: after the fight: pooling: Interface/AddOns/CuteCombat/Pool.lua:120: attempt to index local 'lp' (a nil value)",
+        '  0.7.1, 2026-10-04 07:48 UTC: CHAT_MSG_ADDON: Interface/AddOns/CuteCombat/Share.lua:365: bad sender "(?)-ForeverNormal" ((?)) / (?) said so, UnitName too',
     ]
     assert combat_lines(data) == want, "\n".join(combat_lines(data))
     assert combat_lines({"errors": [{"msg": "x", "v": "0.5.2"}]}) == ["Cute Combat 0.5.2", "No fight seen yet.", "Errors kept: 1.", "  0.5.2, no time: x"]
-    assert combat_lines({"diag": {"v": "0.6.0"}})[1:3] == ["Last fight: no encounter, 0 s.", "Casts: 0 timed. Spell readable in the fight: 0, hidden: 0. Unit hidden: 0."]
-    assert combat_lines({"diag": {"v": "0.5.0", "namePlain": 2}})[3] == \
-        "Mob names: readable 2, hidden 0. In the fight: 0 creatures named, 0 with no name; 'in combat' not answered 0 times, the threat list 0 times.", \
+    old = combat_lines({"diag": {"v": "0.5.0", "secs": 9, "casts": 2, "namePlain": 2}})
+    assert old[1:4] == ["Last fight: no encounter, 9 s.", "Casts: 2 timed. Spell readable in the fight: 0, hidden: 0. Unit hidden: 0.",
+                        "Mob names: readable 2, hidden 0. In the fight: 0 creatures named, 0 with no name; 'in combat' not answered 0 times, the threat list 0 times."], \
         "an upload from a Cute Combat before a counter existed reads as none of it"
+    assert old[4:] == ["No errors kept."], "and a sentence none of whose counts it has is left out: before 0.7 no debuff was watched, which is not 'none kept'"
+    assert combat_lines({"diag": {"v": "0.7.1", "auras": 2, "auraCapped": 7}})[1:] == [
+        "Debuffs on you: 2 kept, 0 with a field hidden, 0 with no caster known, 0 of players' left out, 0 belonging to no mob let go, 7 past the cap.", "No errors kept."]
+    assert combat_lines({"diag": {"v": "0.7.1", "auras": 0, "auraLooks": 4, "auraByLook": 0}})[1] == \
+        "Debuffs on you: 0 kept, 0 with a field hidden, 0 with no caster known, 0 of players' left out, 0 belonging to no mob let go; " \
+        "the event did not list what was added 4 times, so the members' debuffs were looked through: 0 found that way.", "an ending is said of its own count; one inside it may be none"
+    assert combat_lines({"diag": {"v": "0.7.1", "auras": 1, "auraByLook": 3}})[1].endswith("let go."), "and not said of another's"
 
     # the pull keeps the body under raw_dir like every other upload, merges nothing of it, and --cutecombat prints it
     # (a stand-in for the Worker; nothing leaves this machine)
     gz = lambda text: base64.b64encode(gzip.compress(text.encode())).decode()  # noqa: E731
     later = sent.replace('["secs"] = 187,', '["secs"] = 211,')
-    pages = [{"rows": [{"id": 4, "kind": COMBAT, "source": "uploader", "ip_hash": "0123456789abcdef", "summary": {"addon": "0.5.1", "errors": 2},
+    pages = [{"rows": [{"id": 4, "kind": COMBAT, "source": "uploader", "ip_hash": "0123456789abcdef", "summary": {"addon": "0.7.1", "errors": 2},
                         "body_gzip_base64": gz(sent.strip())},
-                       {"id": 5, "kind": COMBAT, "source": "uploader", "ip_hash": None, "summary": {"addon": "0.5.1", "errors": 2},
+                       {"id": 5, "kind": COMBAT, "source": "uploader", "ip_hash": None, "summary": {"addon": "0.7.1", "errors": 2},
                         "body_gzip_base64": gz(later.strip())}]}, {"rows": []}]
     real = urllib.request.urlopen
     urllib.request.urlopen = lambda req, timeout=None: io.BytesIO(json.dumps(pages.pop(0)).encode())
@@ -2302,7 +2366,7 @@ def selftest_combat():
             said = io.StringIO()
             with contextlib.redirect_stdout(said):
                 assert pull(pacc, "https://worker.invalid", "k", raw, limit=2) == 2
-            assert "#4 cutecombat-diag from uploader: Cute Combat 0.5.1, 2 error(s)" in said.getvalue(), said.getvalue()
+            assert "#4 cutecombat-diag from uploader: Cute Combat 0.7.1, 2 error(s)" in said.getvalue(), said.getvalue()
             assert sorted(f for f in os.listdir(raw) if f != WHERE_FILE) == ["00004-cutecombat-diag.lua", "00005-cutecombat-diag.lua"]
             assert open(os.path.join(raw, "00004-cutecombat-diag.lua"), encoding="utf-8").read() == sent.strip()
             assert dict(pacc["meta"], last_id=0) == empty()["meta"] and pacc["meta"]["last_id"] == 5 and pacc["q"] == {}, pacc["meta"]
@@ -2314,7 +2378,7 @@ def selftest_combat():
             said = io.StringIO()
             with contextlib.redirect_stdout(said):
                 assert show_combat(raw, 5) == 2
-            assert said.getvalue().startswith("upload #4, from " + source_of("0123456789abcdef") + "\n  Cute Combat 0.5.1"), said.getvalue()[:80]
+            assert said.getvalue().startswith("upload #4, from " + source_of("0123456789abcdef") + "\n  Cute Combat 0.7.1"), said.getvalue()[:80]
             # a rebuild reads the folder again: these files are passed over
             racc = empty()
             for f in sorted(x for x in os.listdir(raw) if re.match(r"^\d+-", x)):
