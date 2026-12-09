@@ -312,28 +312,62 @@ end
 -- yours to attack. One that was named while its name could be read is told to the fight, so a mob that never casts
 -- is still known to have been there. Returns how many name plates are in the fight with no name known (they came
 -- when names were hidden): then "the one mob of this fight" is not certain
--- is this unit fighting you or yours: in combat, and one of you on its threat list. Where the game will not say
--- (the answer hidden, or no such call), in combat is enough; a raid is among its own; your target and focus count
-local function engaged(unit)
-  if K.Ask(UnitAffectingCombat, unit) ~= true then return false end
-  if unit == "target" or unit == "focus" or unit:find("^boss%d") or type(UnitThreatSituation) ~= "function" or K.InRaid() then return true end
-  for _, who in ipairs({ "player", "pet", "party1", "party2", "party3", "party4" }) do
+-- Who is in your fight. Your target and your focus are, unless the game plainly says they are not in combat: you are
+-- fighting what you target, whatever else the game will or will not tell. A name plate or boss frame is when it is in
+-- combat and one of you (you, your pet, your party) is on its threat list; a raid is among its own. Where the game
+-- gives no usable answer the unit is a "maybe": kept aside, and taken if the fight ends with nobody else in it.
+-- If the threat list says "not yours" about your own target in combat, it is of no use on this client: from then on
+-- being in combat is enough.
+local OURS = { "player", "pet", "party1", "party2", "party3", "party4" }
+local function onThreat(unit) -- true, false (plainly on nobody's of yours), or nil (the game will not say)
+  if type(UnitThreatSituation) ~= "function" then return nil end
+  for _, who in ipairs(OURS) do
     local ok, v = pcall(UnitThreatSituation, who, unit)
-    if not ok or K.IsSecret(v) then return true end
+    if not ok or K.IsSecret(v) then W.stats.threatHidden = (W.stats.threatHidden or 0) + 1 return nil end
     if v ~= nil then return true end
   end
   return false
 end
--- (fresh: a fight begins, the list of the unnamed starts over.) Returns how many name plates have fought so far with
--- no name known: each is remembered with its token's generation, to be asked again when the fight is over
-W.unseen = {}
+local function engaged(unit)
+  local combat = K.Ask(UnitAffectingCombat, unit)
+  if combat == nil then W.stats.combatHidden = (W.stats.combatHidden or 0) + 1 end
+  if combat == false then return false end
+  if unit == "target" or unit == "focus" then
+    -- (what the threat list says of your own target tells whether it can be trusted for the others)
+    if combat == true and not W.noThreat and not K.InRaid() and onThreat(unit) == false then
+      W.noThreat = true
+      W.stats.threatOff = 1
+    end
+    return true
+  end
+  if unit:find("^boss%d") then return true end
+  if combat == nil then return nil end
+  if W.noThreat or K.InRaid() then return true end
+  local t = onThreat(unit)
+  if t == false then return nil end
+  return true
+end
+-- (fresh: a fight begins, the lists of the unnamed and of the maybes start over.) Returns how many name plates have
+-- fought so far with no name known: each is remembered with its token's generation, to be asked again when the fight
+-- is over
+W.unseen, W.maybe = {}, {}
 function W.Sweep(fresh)
-  if fresh then for k in pairs(W.unseen) do W.unseen[k] = nil end end
+  if fresh then
+    for k in pairs(W.unseen) do W.unseen[k] = nil end
+    for k in pairs(W.maybe) do W.maybe[k] = nil end
+  end
   for _, unit in ipairs(TOKENS) do
-    if K.Ask(UnitExists, unit) == true and token(unit) and engaged(unit) and K.Ask(UnitIsTapDenied, unit) ~= true then
-      local info = W.ident[unit] or identify(unit)
-      if info then K.Fight.Mob(info)
-      elseif unit:find("^nameplate") then W.unseen[unit .. "#" .. (W.gen[unit] or 0)] = unit end
+    if K.Ask(UnitExists, unit) == true and token(unit) and K.Ask(UnitIsTapDenied, unit) ~= true then
+      local e = engaged(unit)
+      if e ~= false then
+        local info = W.ident[unit] or identify(unit)
+        if e == true then
+          if info then K.Fight.Mob(info)
+          elseif unit:find("^nameplate") then W.unseen[unit .. "#" .. (W.gen[unit] or 0)] = unit end
+        elseif info then
+          W.maybe[info.name] = info
+        end
+      end
     end
   end
   local n = 0

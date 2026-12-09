@@ -288,20 +288,16 @@ function L.Fight(db, fight, groups, left, spells)
   for _, g in ipairs(groups) do seen(g.mob) end
   for _, s in ipairs(spells) do seen(s.mob) end
   local enc = fight.encounter
-  -- creatures that fought with no name this client could read (the game hides who a unit is in some fights, and a
-  -- mob may die before it is ever named): what they did is kept under one entry for the place, never thrown away, and
-  -- never filed under the one creature that did have a name
+  -- creatures that fought with no name this client could read (the game may hide who a unit is in a fight, and a mob
+  -- may die before it is ever named): what they cast is not filed under the one creature that did have a name. It is
+  -- left out, and counted (result.unplaced, the diag)
   local unnamed = (fight.unnamed or 0) > 0
   if not enc then
     for _, g in ipairs(groups) do
       if (g.kind == "cast" or g.kind == "channel" or g.kind == "instant") and not (g.mob or g.src) then unnamed = true end
     end
   end
-  local placeholder
-  if not enc and (count == 0 or unnamed) then
-    if count == 0 and #groups == 0 and #spells == 0 then return nil end
-    placeholder = "Unnamed creatures" .. ((fight.sub or fight.zone) and (", " .. (fight.sub or fight.zone)) or "")
-  end
+  if not enc and count == 0 then return nil end
   local only
   if count == 1 and not unnamed then only = next(names) end
 
@@ -314,7 +310,6 @@ function L.Fight(db, fight, groups, left, spells)
     if not m then m = { key = key, abil = {}, pulls = 0, secs = 0 }; db.mobs[key] = m end
     m.name = enc and enc.name or name
     m.boss = enc and enc.id or nil
-    if name == placeholder then m.unnamed = true end
     local info = not enc and fight.mobs and fight.mobs[name] or nil
     if info then
       m.ctype, m.class, m.level, m.cid = info.ctype or m.ctype, info.class or m.class, info.level or m.level, info.cid or m.cid
@@ -333,12 +328,12 @@ function L.Fight(db, fight, groups, left, spells)
   local casted = {}
   -- the meter first: every spell of every mob, cast seen or not
   for _, s in ipairs(spells) do
-    local who = enc and enc.name or s.mob or only or placeholder
+    local who = enc and enc.name or s.mob or only
     if who and addSpell(mob(who), s) then result.new = result.new + 1 end
   end
   -- then what was timed: its casts, rhythm and hits, onto the spell it was named as (or kept unnamed)
   for _, g in ipairs(groups) do
-    local who = enc and enc.name or g.mob or g.src or only or placeholder
+    local who = enc and enc.name or g.mob or g.src or only
     -- (swings are split by who was hit, below: the pooled group is nobody's)
     if g.shared or g.kind == "melee" then who = nil end
     if who then
@@ -367,8 +362,6 @@ function L.Fight(db, fight, groups, left, spells)
     for n in pairs(fight.mobs or {}) do if not touched["n:" .. n] then rest[#rest + 1] = n end end
     table.sort(rest)
     for _, n in ipairs(rest) do mob(n) end
-    -- (a fight in which nobody had a name still happened)
-    if count == 0 and placeholder then mob(placeholder) end
   end
   -- (melee the game's meter did not name: the entry for it is made here)
   local function meleeOf(m, creature, make)

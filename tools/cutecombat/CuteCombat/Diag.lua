@@ -18,6 +18,8 @@ function D.Save(last)
     boss = last.fight.encounter and last.fight.encounter.name or nil,
     casts = w.casts, idPlain = w.idPlain, idSecret = w.idSecret, unitSecret = w.unitSecret,
     namePlain = w.namePlain, nameSecret = w.nameSecret,
+    mobs = (function() local n = 0 for _ in pairs(last.fight.mobs or {}) do n = n + 1 end return n end)(), noName = last.fight.unnamed or 0,
+    combatHidden = w.combatHidden or 0, threatHidden = w.threatHidden or 0, threatOff = K.Watch.noThreat and 1 or 0,
     hits = h.n, hitsPlain = h.plain, hitsSecret = h.secret, kept = #last.fight.hits,
     meter = meter and (meter.ok and "read" or (meter.why or "?")) or "not asked", spells = mt.spells or 0, never = mt.never or 0,
     meterOn = K.Meter.State().on, aimed = K.Warn.stats.aimed or 0,
@@ -39,7 +41,8 @@ function D.Lines()
   end
   lines[#lines + 1] = ("Last fight: %s, %d s."):format(d.boss or "no encounter", d.secs or 0)
   lines[#lines + 1] = ("Casts: %d timed. Spell readable in the fight: %d, hidden: %d. Unit hidden: %d."):format(d.casts, d.idPlain, d.idSecret, d.unitSecret)
-  lines[#lines + 1] = ("Mob names: readable %d, hidden %d."):format(d.namePlain, d.nameSecret)
+  lines[#lines + 1] = ("Mob names: readable %d, hidden %d. In the fight: %d creatures named, %d with no name; 'in combat' not answered %d times, the threat list %d times%s."):format(
+    d.namePlain, d.nameSecret, d.mobs or 0, d.noName or 0, d.combatHidden or 0, d.threatHidden or 0, (d.threatOff or 0) > 0 and ", and it is of no use here" or "")
   lines[#lines + 1] = ("Hits: %d events, readable %d, hidden %d, kept %d."):format(d.hits, d.hitsPlain, d.hitsSecret, d.kept)
   lines[#lines + 1] = ("Damage meter after the fight: %s, %d spells, %d never secret. The game's setting for it: %s."):format(d.meter, d.spells, d.never,
     d.meterOn == true and "on" or d.meterOn == false and "OFF (Options, Advanced, Enable Damage Meter)" or "not readable")
