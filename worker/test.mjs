@@ -169,6 +169,9 @@ check('an error keeps its where, file and line', ccCut.includes('"after the figh
 check('a word shaped like a name and a GUID become (?)', scrubMessage('Share: start: bad sender \\"Helga-ForeverNormal\\" (Player-5139-00A1B2C3)\\nTove, UNIT_DIED, UnitName, K') ===
   '(?): start: bad sender \\"(?)-ForeverNormal\\" ((?))\\n(?), UNIT_DIED, UnitName, K');
 check('a name the game wrote in \\ddd escapes too', scrubMessage('from Bj\\195\\184rn at Interface\\\\AddOns\\\\CuteCombat\\\\Share.lua:12') === 'from (?) at Interface\\\\AddOns\\\\CuteCombat\\\\Share.lua:12');
+check('a folder of the PC\'s own in a path is a word like any other; the file and line stay',
+  scrubMessage('C:\\\\Users\\\\Helga\\\\WoW\\\\Interface\\\\AddOns\\\\CuteCombat\\\\Fight.lua:12: oops, ...ace/AddOns/Cute/Window.lua:7') ===
+  'C:\\\\(?)\\\\(?)\\\\WoW\\\\Interface\\\\AddOns\\\\CuteCombat\\\\Fight.lua:12: oops, ...ace/AddOns/(?)/Window.lua:7');
 check('a file cut short is none', stripCombatDiag('CuteCombatDB = {\n["diag"] = {\n') === null);
 check('another file is none', stripCombatDiag('QuestBankDB = {\n}\n') === null);
 check('a file with no fight and no error keeps nothing', stripCombatDiag('CuteCombatDB = {\n["mobs"] = {\n["n:Helga"] = {\n},\n},\n["settings"] = {\n},\n}\n') === '');

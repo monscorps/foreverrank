@@ -89,6 +89,7 @@ export function stripSavedVariables(text) {
  *           so), and three texts: the version, the meter's answer (small letters) and the encounter's name
  *   errors  each as its message, version and time; a word of the message shaped like a character's name (a capital,
  *           then small letters) and a player's GUID become (?), wherever they stand but in the file and line
+ *           (Fight.lua:12, and the game's own Interface/AddOns/ before it; any other folder of a path is a word)
  * Every time goes to the minute. The same rule is written in uploader/QuestBank-Uploader.ps1 (Get-CombatDiagText)
  * and tools/probe_pull.py (strip_combat); tools/fixtures/probe/CuteCombat.lua and CuteCombat.sent.lua hold a file
  * and what must come out of it, byte for byte, here and in the uploader.
@@ -102,7 +103,7 @@ const CC_TABLE = /^\s*(?:--[^\n]*\n\s*)*(?:\["[^"\\]*"\]\s*=\s*)?\{/;
 const CC_FIELD = /^\s*(?:--[^\n]*\n\s*)*\["([a-z][A-Za-z0-9]{0,23})"\]\s*=\s*(?:(-?[0-9]+(?:\.[0-9]+)?(?:[eE][-+]?[0-9]+)?|true|false)|"((?:[^"\\]|\\.)*)")\s*$/;
 const CC_VERSION = /^[0-9][0-9A-Za-z.+-]{0,19}$/;
 const CC_METER = /^[a-z ?]{1,40}$/;
-const CC_WORD = /((?:[A-Za-z0-9_.-]|\/|\\\\)*\.lua:[0-9]+)|Player-[0-9]+-[0-9A-Fa-f]+|\\(?![0-9])[\s\S]|((?:[A-Za-z0-9_]|[^\x00-\x7F]|\\[0-9]{1,3})+)/g;
+const CC_WORD = /(Interface(?:\/|\\\\)AddOns(?:\/|\\\\)|[A-Za-z0-9_]+\.lua:[0-9]+)|Player-[0-9]+-[0-9A-Fa-f]+|\\(?![0-9])[\s\S]|((?:[A-Za-z0-9_]|[^\x00-\x7F]|\\[0-9]{1,3})+)/g;
 const CC_NAME = /^(?:[A-Z]|[^\x00-\x7F]|\\[0-9]{1,3})(?:[a-z]|[^\x00-\x7F]|\\[0-9]{1,3})+$/;
 
 /** An error's message as it may be kept (the inside of its Lua string, escapes as written: \ddd counts as a letter,

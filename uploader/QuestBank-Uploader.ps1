@@ -225,11 +225,12 @@ function Get-SavedEntries([string]$text, [string]$names = "QuestBankDB|CuteQuest
 }
 
 # An error's message as it may leave: a word shaped like a character's name (a capital, then small letters) and a
-# player's GUID become (?), wherever they stand but in the file and line (Fight.lua:12). No error of Cute Combat names
+# player's GUID become (?), wherever they stand but in the file and line (Fight.lua:12, and the game's own
+# Interface/AddOns/ before it; any other folder of a path is a word like the rest). No error of Cute Combat names
 # anyone today, but its text is the game's to write, so nothing shaped like a name goes. $s is the inside of the Lua
 # string, escapes as written: \ddd counts as a letter, any other escape stays as it is
 function Get-CombatScrub([string]$s) {
-  $word = [regex]::new('((?:[A-Za-z0-9_.-]|/|\\\\)*\.lua:[0-9]+)|Player-[0-9]+-[0-9A-Fa-f]+|\\(?![0-9])[\s\S]|((?:[A-Za-z0-9_]|[^\x00-\x7F]|\\[0-9]{1,3})+)')
+  $word = [regex]::new('(Interface(?:/|\\\\)AddOns(?:/|\\\\)|[A-Za-z0-9_]+\.lua:[0-9]+)|Player-[0-9]+-[0-9A-Fa-f]+|\\(?![0-9])[\s\S]|((?:[A-Za-z0-9_]|[^\x00-\x7F]|\\[0-9]{1,3})+)')
   $name = [regex]::new('\A(?:[A-Z]|[^\x00-\x7F]|\\[0-9]{1,3})(?:[a-z]|[^\x00-\x7F]|\\[0-9]{1,3})+\z')
   return $word.Replace($s, [System.Text.RegularExpressions.MatchEvaluator]{
     param($m)

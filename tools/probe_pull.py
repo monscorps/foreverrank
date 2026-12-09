@@ -243,6 +243,7 @@ def strip(data):
 #           and three texts: the version, the meter's answer (small letters) and the encounter's name
 #   errors  each as its message, version and time; a word of the message shaped like a character's name (a capital,
 #           then small letters) and a player's GUID become (?), wherever they stand but in the file and line
+#           (Fight.lua:12, and the game's own Interface/AddOns/ before it; any other folder of a path is a word)
 # Every time goes to the minute.
 COMBAT = "cutecombat-diag"
 CC_ALLOW = ("diag", "errors")
@@ -251,7 +252,7 @@ CC_ERROR_KEYS = ("msg", "v", "at")
 _CC_FIELD = re.compile(r"[a-z][A-Za-z0-9]{0,23}")
 _CC_VERSION = re.compile(r"[0-9][0-9A-Za-z.+-]{0,19}")
 _CC_METER = re.compile(r"[a-z ?]{1,40}")
-_CC_WORD = re.compile(r"((?:[A-Za-z0-9_./\\-])*\.lua:[0-9]+)|Player-[0-9]+-[0-9A-Fa-f]+|((?:[A-Za-z0-9_]|[^\x00-\x7F])+)")
+_CC_WORD = re.compile(r"(Interface[/\\]AddOns[/\\]|[A-Za-z0-9_]+\.lua:[0-9]+)|Player-[0-9]+-[0-9A-Fa-f]+|((?:[A-Za-z0-9_]|[^\x00-\x7F])+)")
 _CC_NAME = re.compile(r"(?:[A-Z]|[^\x00-\x7F])(?:[a-z]|[^\x00-\x7F])+")
 
 
@@ -2218,6 +2219,8 @@ def selftest_combat():
     assert scrub_message('Share: start: bad sender "Helga-ForeverNormal" (Player-5139-00A1B2C3)\nTove, UNIT_DIED, UnitName, K') == \
         '(?): start: bad sender "(?)-ForeverNormal" ((?))\n(?), UNIT_DIED, UnitName, K'
     assert scrub_message("from Bj\u00f8rn at Interface\\AddOns\\CuteCombat\\Share.lua:12") == "from (?) at Interface\\AddOns\\CuteCombat\\Share.lua:12"
+    assert scrub_message("C:\\Users\\Helga\\WoW\\Interface\\AddOns\\CuteCombat\\Fight.lua:12: oops, ...ace/AddOns/Cute/Window.lua:7") == \
+        "C:\\(?)\\(?)\\WoW\\Interface\\AddOns\\CuteCombat\\Fight.lua:12: oops, ...ace/AddOns/(?)/Window.lua:7", "a folder of the PC's own is a word like any other"
     assert strip_combat({"mobs": {"n:Helga": {}}, "settings": {}}) == {} and strip_combat({"diag": "Helga", "errors": {"Helga": 1}}) == {}
     assert strip_combat({"errors": [{"msg": "x", "v": "Helga", "at": True}] * 25}) == {"errors": [{"msg": "x"}] * 20}, "the last twenty, each field by its shape"
 

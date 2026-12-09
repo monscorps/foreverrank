@@ -795,6 +795,7 @@ Check "times to the minute" ($out.Contains('["when"] = 29851666,') -and $out.Con
 Check "an error keeps its where, file and line" ($out.Contains('"after the fight: pooling: Interface/AddOns/CuteCombat/Pool.lua:120: attempt to index local ''lp'' (a nil value)"'))
 Check "a word shaped like a name and a GUID become (?)" ((Get-CombatScrub 'Share: start: bad sender \"Helga-ForeverNormal\" (Player-5139-00A1B2C3)\nTove, UNIT_DIED, UnitName, K') -ceq '(?): start: bad sender \"(?)-ForeverNormal\" ((?))\n(?), UNIT_DIED, UnitName, K')
 Check "a name the game wrote in \ddd escapes too, the file and line kept" ((Get-CombatScrub 'from Bj\195\184rn at Interface\\AddOns\\CuteCombat\\Share.lua:12') -ceq 'from (?) at Interface\\AddOns\\CuteCombat\\Share.lua:12')
+Check "a folder of the PC's own in a path is a word like any other; the file and line stay" ((Get-CombatScrub 'C:\\Users\\Helga\\WoW\\Interface\\AddOns\\CuteCombat\\Fight.lua:12: oops, ...ace/AddOns/Cute/Window.lua:7') -ceq 'C:\\(?)\\(?)\\WoW\\Interface\\AddOns\\CuteCombat\\Fight.lua:12: oops, ...ace/AddOns/(?)/Window.lua:7')
 Check "cut again it is the same" ((Get-CombatDiagText $out) -ceq $out)
 Check "with the line ends Windows writes (CRLF) it is the same" ((Get-CombatDiagText ($latin.GetString($utf8.GetBytes($ccFull)).Replace("`n", "`r`n"))) -ceq $out)
 Check "the lists" (($CombatAllow -join ",") -ceq "diag,errors" -and ($CombatErrorKeys -join ",") -ceq "msg,v,at" -and ($DiagFiles -join ",") -ceq "CuteCombat.lua")
