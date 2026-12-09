@@ -14,7 +14,7 @@ import html, json, os, re, subprocess, sys, tempfile
 HERE = os.path.dirname(os.path.abspath(__file__))
 CHROME = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
 ICONS = {  # the mock gives spell 4101 the texture 130000 + 4101: its icon on Wowhead's image CDN, as the site's
-    4101: "spell_fire_selfdestruct", 4102: "spell_shadow_shadowbolt", 4103: "spell_fire_fireball02", 4104: "spell_fire_fireshield",
+    4101: "spell_fire_selfdestruct", 4102: "spell_shadow_shadowbolt", 4103: "spell_fire_fireball02", 4104: "spell_holy_powerwordshield",
     4105: "spell_fire_soulburn", 4106: "spell_fire_meteorstorm", 4107: "ability_warrior_sunder", "note": "inv_misc_note_01", "melee": "ability_meleedamage", "question": "inv_misc_questionmark",
 }
 MARK = {1: "background:#f2d22e;clip-path:polygon(50% 0,62% 36%,100% 38%,70% 60%,80% 100%,50% 76%,20% 100%,30% 60%,0 38%,38% 36%)",
@@ -34,6 +34,11 @@ scenario("pictures of the window", function()
   c.spell(4103, "Molten Spit", 1.5, { school = 4 })
   c.spell(4104, "Cinder Shell", 0, { noMeter = true, never = true })
   c.spell(4105, "Searing Brand", 0, { school = 4 })
+  c.spell(4107, "Sunder Armor", 0, { school = 1 })
+  -- (who is what: the leader tanks, the other two are ranged)
+  c.units.raid1.class, c.units.raid1.role = "WARRIOR", "TANK"
+  c.units.raid2.class = "MAGE"
+  c.units.raid3.class = "HUNTER"
   local boss = c.mob("Pyrelord Vexa", { "boss1" }, { class = "worldboss", ctype = "Elemental" })
   local enc = { id = 9911, name = "Pyrelord Vexa" }
   for pull = 1, 3 do
@@ -43,6 +48,9 @@ scenario("pictures of the window", function()
     for _, t in ipairs({ 15, 43, 58, 89 }) do c.cast(t, boss, c.spells[4103], { hits = { { "raid2", 1200 + pull * 10 } } }) end
     c.instant(100, boss, c.spells[4104])
     for t = 12, 96, 40 do c.debuff(t, { "raid2", "raid3" }, c.spells[4105], { from = boss, kind = "Magic", dur = 12 }) end
+    c.debuff(18, "raid1", c.spells[4107], { from = boss, dur = 30, stacks = 1 })
+    c.stack(27, "raid1", c.spells[4107], 2)
+    c.stack(36, "raid1", c.spells[4107], 3)
     c.at(101, function() c.K.Fight.Mark("shell up") end)
     c.melee(boss, 2, 140, 2, "raid1", 900)
     c.finish()
@@ -104,7 +112,10 @@ scenario("pictures of the window", function()
         if what then
           local ok, l, r, t, b = pcall(rectOf, o, root)
           if ok and l then
-            local cl, cr, ct, cb = rectOf(clipOf(o), root)
+            -- (inside a list that is scrolled: drawn where the scroll has it)
+            local sf = clipOf(o)
+            if sf ~= root and type(sf.__scroll) == "number" then t, b = t + sf.__scroll, b + sf.__scroll end
+            local cl, cr, ct, cb = rectOf(sf, root)
             if not (r < cl or l > cr or t < cb or b > ct) then
               items[#items + 1] = ('{"k":"%s","a":%.2f,"d":%d,"l":%.1f,"r":%.1f,"t":%.1f,"b":%.1f,"cl":%.1f,"cr":%.1f,"ct":%.1f,"cb":%.1f,"text":"%s","size":%d,"j":"%s","col":[%s],"bd":[%s],"edge":[%s],"tex":"%s"}'):format(
                 what, alphaOf(o), depth(o), l, r, -t, -b, cl, cr, -ct, -cb, esc(o.__text or ""), o.__fontSize or 12, esc(o.__justify or ""),
@@ -117,6 +128,13 @@ scenario("pictures of the window", function()
     out[#out + 1] = ('{"title":"%s","w":%d,"h":%d,"items":[%s]}'):format(esc(title), root.__w, root.__h, table.concat(items, ","))
   end
   W.Open("e:9911", "time"); snap("list")
+  -- (and the list's end: the phase's bar, the uses under it, what cannot be timed)
+  do
+    local _, most = W.scroll.bar:GetMinMaxValues()
+    W.scroll.bar:SetValue(math.max(0, (most or 0) - 150)); snap("list-phase")
+    W.scroll.bar:SetValue(most or 0); snap("list-end")
+    W.scroll.bar:SetValue(0)
+  end
   c.spell(4106, "Cinder Rain", 0, { school = 4 })
   click(W.addSpell); snap("add-a-spell")
   W.ed.spellBox:SetText("4106"); click(W.ed.addBtn); snap("your-spell-open")
@@ -134,17 +152,15 @@ scenario("pictures of the window", function()
   W.Open(nil, "options"); W.optOpen = "overlay"; W.Refresh(); snap("options")
   -- the two overlays, 42 seconds into the next pull: the fight so far, and what comes
   W.frame:Hide()
-  c.units.raid2.role = "TANK"
-  c.spell(4107, "Sunder Armor", 0, { school = 1 })
   c.pull(150, enc)
   for t = 22, 96, 19 do c.cast(t, boss, c.spells[4101], { hits = { { "raid1", 3100 }, { "raid2", 3250 }, { "raid3", 3400 } } }) end
   c.cast(30, boss, c.spells[4102], { cutAt = 1.4 })
   for _, t in ipairs({ 15, 43, 58, 89 }) do c.cast(t, boss, c.spells[4103], { hits = { { "raid2", 1240 } } }) end
   for t = 12, 96, 40 do c.debuff(t, { "raid2", "raid3" }, c.spells[4105], { from = boss, kind = "Magic", dur = 12 }) end
-  c.debuff(18, "raid2", c.spells[4107], { from = boss, dur = 30, stacks = 1 })
-  c.stack(27, "raid2", c.spells[4107], 2)
-  c.stack(36, "raid2", c.spells[4107], 3)
-  c.melee(boss, 2, 140, 2, "raid2", 900)
+  c.debuff(18, "raid1", c.spells[4107], { from = boss, dur = 30, stacks = 1 })
+  c.stack(27, "raid1", c.spells[4107], 2)
+  c.stack(36, "raid1", c.spells[4107], 3)
+  c.melee(boss, 2, 140, 2, "raid1", 900)
   c.at(42.2, function()
     c.update()
     snap("overlay-casts", c.env.CuteCombatStrip)

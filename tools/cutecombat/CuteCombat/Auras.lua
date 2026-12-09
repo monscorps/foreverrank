@@ -48,14 +48,10 @@ local function keyOf(au)
   local inst, id = plain(au.auraInstanceID), plain(au.spellId)
   return (type(inst) == "number" and inst) or (type(id) == "number" and ("s" .. id)) or nil
 end
--- who a member is, for a note: their name, and "tank" or "healer" when the game (or, for you, your own choice) says
-local ROLE = { TANK = "tank", HEALER = "healer", tank = "tank", healer = "healer" }
+-- who a member is, for a note: their name, and which kind of member: tank, healer, melee or ranged (Core's RoleOf)
 local function whoIs(unit)
   local name = K.Ask(UnitName, unit)
-  local role
-  if unit == "player" then role = ROLE[K.Me().role or ""]
-  elseif type(UnitGroupRolesAssigned) == "function" then role = ROLE[K.Ask(UnitGroupRolesAssigned, unit) or ""] end
-  return type(name) == "string" and name ~= "" and name or nil, role
+  return type(name) == "string" and name ~= "" and name or nil, K.RoleOf(unit)
 end
 -- A debuff that stacks (the game counts its applications from 1; one that does not stack says 0) is followed while
 -- it is on a member, cur.stk[unit][key] = { n, src }: each time its count goes up it was put on again, and that is a
@@ -82,10 +78,10 @@ local function keep(cur, unit, au, id, name, src, info, hidden, byLook, stacks)
     f.who[unit] = true
     f.note.n = f.note.n + 1
     if stacks and stacks > (f.note.stacks or 1) then f.note.stacks = stacks end
-    if f.note.role ~= "tank" then
-      local who, role = whoIs(unit)
-      if role == "tank" then f.note.who, f.note.role = who, role end
-    end
+    local who, role = whoIs(unit)
+    local kind = role or "other"
+    f.note.roles[kind] = (f.note.roles[kind] or 0) + 1
+    if role == "tank" and f.note.role ~= "tank" then f.note.who, f.note.role = who, role end
     if hidden then s.auraSecret = s.auraSecret + 1 end
     return
   end
@@ -99,7 +95,9 @@ local function keep(cur, unit, au, id, name, src, info, hidden, byLook, stacks)
                  kind = type(kind) == "string" and kind ~= "" and kind or nil, src = src,
                  dur = type(dur) == "number" and dur > 0 and dur or nil, n = 1,
                  icon = (type(icon) == "number" or type(icon) == "string") and icon or nil,
-                 stacks = stacks and stacks > 1 and stacks or nil, who = who, role = role }
+                 stacks = stacks and stacks > 1 and stacks or nil, who = who, role = role,
+                 -- (which kinds of member it landed on, counted: "a disease on two ranged")
+                 roles = { [role or "other"] = 1 } }
   cur.folds = cur.folds or {}
   cur.folds[id] = { note = note, at = now, src = src, who = { [unit] = true }, kept = (f and f.kept or 0) + 1 }
   s.auras = s.auras + 1

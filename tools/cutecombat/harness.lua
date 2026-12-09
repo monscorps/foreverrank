@@ -177,6 +177,8 @@ local function newClient(opt)
   env.PlaySound = function() c.sounds = c.sounds + 1 end
   env.GetNumGroupMembers = function() return c.members or 0 end
   env.UnitGroupRolesAssigned = function(u) if u == "player" then return opt.role or "NONE" end return (c.units[u] and c.units[u].role) or "NONE" end
+  -- (a member's class, as its token: c.units[u].class = "MAGE")
+  env.UnitClassBase = function(u) return c.units[u] and c.units[u].class or nil end
   env.UnitIsDeadOrGhost = function(u) local x = c.units[u]; return x ~= nil and x.dead == true end
   -- (who leads: the player unless opt.leader is false; opt.assist; a raid's other members by c.units[...].leader/assist)
   env.UnitIsGroupLeader = function(u) if u == "player" then return opt.leader ~= false end local x = c.units[u]; return x ~= nil and x.leader == true end
@@ -763,10 +765,13 @@ end
 local function winRow(W, want)
   for _, r in ipairs(winRows(W)) do if r.line and want(r) then return r end end
 end
-local function winLines(W, small)
+-- (slim: the recording's slim rows too, each later use of an ability; left out otherwise, so the list reads as its lines)
+local function winLines(W, small, slim)
   local t = {}
   for _, r in ipairs(winRows(W)) do
-    if r.kindNow == "bar" then
+    if r.line and r.line.slim and not slim then
+      -- (a later use of a line above it)
+    elseif r.kindNow == "bar" then
       local how = r.barHow:GetText()
       t[#t + 1] = "# " .. r.barName:GetText() .. (how ~= "" and (": " .. how) or "") .. ((r.stillFs and r.stillFs:IsShown()) and (" (" .. r.stillFs:GetText() .. ")") or "")
     elseif r.name:GetText() ~= "" or r.at:GetText() ~= "" then
@@ -1352,7 +1357,7 @@ scenario("the window's one list: a line an ability with its one button, reminder
   pick(c, "Spread")
   r1 = waveRow()
   check(P.Ability(m, r1.line.a).act == "spread" and r1.btn:GetText() == "Spread", "Spread chosen: " .. r1.btn:GetText())
-  check(winLines(W) == "# From the pull / 0:20 Flame Wave [Spread] / # Not timed: no cast to go by / Melee []", winLines(W))
+  check(winLines(W) == "# From the pull: recorded, 1:10 / 0:20 Flame Wave [Spread] / # Not timed: no cast to go by / Melee []", winLines(W))
   -- a reminder: the bar's button opens a new line under it
   local bar = winRow(W, function(r) return r.kindNow == "bar" and r.line.add and not r.line.phase end)
   click(bar.add)
@@ -1367,7 +1372,7 @@ scenario("the window's one list: a line an ability with its one button, reminder
   click(new.btn); pick(c, "Adds")
   click(e.addBtn)
   check(W.open == nil and not e:IsShown(), "added")
-  check(winLines(W) == "# From the pull / 0:20 Flame Wave [Spread] / 0:45 Adds spawn [Adds] / # Not timed: no cast to go by / Melee []", winLines(W))
+  check(winLines(W) == "# From the pull: recorded, 1:10 / 0:20 Flame Wave [Spread] / 0:45 Adds spawn [Adds] / # Not timed: no cast to go by / Melee []", winLines(W))
   -- a phase: one pick makes it; one that begins at a time opens for its time
   click(W.addPhase)
   check(pick(c, "at a time"), "Add a phase: how it begins is the one pick")
@@ -1380,7 +1385,7 @@ scenario("the window's one list: a line an ability with its one button, reminder
   check(e.countBtn:GetText() == "from Phase 2" and e.name:GetText() == "" and e.every:GetText() == "", "counted from the bar that was pressed: " .. e.countBtn:GetText())
   e.name:SetText("Run out"); e.time:SetText("10")
   click(e.addBtn)
-  check(winLines(W) == "# From the pull / 0:20 Flame Wave [Spread] / 0:45 Adds spawn [Adds] / # Phase 2: begins at 2:00 / +0:10 Run out [Add a call] / # Not timed: no cast to go by / Melee []", winLines(W))
+  check(winLines(W) == "# From the pull: recorded, 1:10 / 0:20 Flame Wave [Spread] / 0:45 Adds spawn [Adds] / # Phase 2: begins at 2:00 / +0:10 Run out [Add a call] / # Not timed: no cast to go by / Melee []", winLines(W))
   local mine
   for _, r in ipairs(W.mobRows) do if r:IsShown() and r.sub:GetText():find("your timeline$") then mine = r end end
   check(mine ~= nil, "the list marks it as yours")
@@ -1393,7 +1398,7 @@ scenario("the window's one list: a line an ability with its one button, reminder
   check(e.on:IsShown() and e.on:GetChecked() == true and e.name:GetText() == "Flame Wave", "an ability opens with its tick: on the timeline")
   e.on.__checked = false; click(e.on)
   click(e.done)
-  check(winLines(W) == "# From the pull / 0:20 Flame Wave [off the timeline] / # Phase 2: begins at 2:00 / +0:10 Run out [Add a call] / # Not timed: no cast to go by / Melee []", winLines(W))
+  check(winLines(W) == "# From the pull: recorded, 1:10 / 0:20 Flame Wave [off the timeline] / # Phase 2: begins at 2:00 / +0:10 Run out [Add a call] / # Not timed: no cast to go by / Melee []", winLines(W))
   check(not P.AbilityOn(m, c.ability("e:9300", 1701)) and P.Ability(m, c.ability("e:9300", 1701)).label == nil, "the wave is off the timeline, its name still the game's")
   -- the band: warn and chat ticks, the lead
   W.band.chat.__checked = true
@@ -1917,7 +1922,7 @@ scenario("timers per phase: a wave every 20 s that comes every 8 s in phase 2 ha
   local seg = wave.ph and wave.ph[ph.id]
   local tm2 = seg and L.TimerOf(seg.gaps)
   check(tm2 and tm2.regular and math.abs(tm2.mid - 8) < 0.1 and math.abs(seg.first.min - 4) < 0.1, "in phase 2: first 4 s in, then every 8 s")
-  check(winLines(W) == "# From the pull / 0:10 Flame Wave [Add a call] / # Phase 2: begins at 1:00 (Still comes: Flame Wave at +0:04, every 8 s)", winLines(W))
+  check(winLines(W) == "# From the pull: recorded, 1:40 / 0:10 Flame Wave [Add a call] / # Phase 2: begins at 1:00 (Still comes: Flame Wave at +0:04, every 8 s)", winLines(W))
   local wr = winRow(W, function(r) return r.line.a ~= nil end)
   check(wr and wr.small:GetText():find("every 20 s", 1, true), "the line keeps the rhythm from the pull: " .. tostring(wr and wr.small:GetText()))
   -- pull 2: the warnings follow each phase's own rhythm
@@ -2003,7 +2008,7 @@ scenario("noted by itself: enemies appearing and the boss frames changing show o
   W.Open("e:9900", "time")
   local heads = {}
   for _, r in ipairs(winRows(W)) do if r.kindNow == "bar" and not r.line.plain then heads[#heads + 1] = r.barName:GetText() .. (r.barHow:GetText() ~= "" and (": " .. r.barHow:GetText()) or "") end end
-  check(table.concat(heads, " / ") == "From the pull / Adds phase: begins when enemies appear / Second boss: begins when the boss frames change", table.concat(heads, " / "))
+  check(table.concat(heads, " / ") == "From the pull: recorded, 1:30 / Adds phase: begins when enemies appear / Second boss: begins when the boss frames change", table.concat(heads, " / "))
 end)
 
 
@@ -2057,16 +2062,19 @@ scenario("pooled: an add only one member's game could see reaches the leader's l
   check(wave.casts == 3 and #wave.gaps == 2, "what the leader saw whole is left as it was")
   local W = lead.K.Window
   W.Open("e:10100", "last")
-  check(W.sum:GetText() == "Wipe after 1:20  ·  with what 2 others saw", W.sum:GetText())
+  check(W.sum:GetText() == "The timeline  ·  Wipe after 1:20  ·  with what 2 others saw", W.sum:GetText())
   local t = (winLines(W):gsub(" %[[^%]]*%]", ""))
   check(t == "0:10 Flame Wave / 0:15 Dark Mending / 0:30 Flame Wave / 0:31 Dark Mending / 0:47 Dark Mending / 0:50 Flame Wave / 1:03 Dark Mending", t)
   -- on the timeline at once, to give a call and send
   W.Open("e:10100", "time")
   local rows = {}
   for _, r in ipairs(winRows(W)) do
-    if r.kindNow == "line" and r.line and r.line.a and not r.line.untimed then rows[#rows + 1] = r.at:GetText() .. " " .. r.name:GetText() .. " {" .. (r.small:GetText():match("every [%d%.]+ s") or "") .. "}" end
+    if r.kindNow == "line" and r.line and r.line.a and not r.line.untimed and not r.line.slim then rows[#rows + 1] = r.at:GetText() .. " " .. r.name:GetText() .. " {" .. (r.small:GetText():match("every [%d%.]+ s") or "") .. "}" end
   end
   check(table.concat(rows, " / ") == "0:10 Flame Wave {every 20 s} / 0:15 Dark Mending {every 16 s}", table.concat(rows, " / "))
+  -- (and the recording has what the members' games saw: each later use is a slim row at its time)
+  local later = (winLines(W, false, true):gsub(" %[[^%]]*%]", ""))
+  check(later:find("0:31 Dark Mending / 0:47 Dark Mending / 0:50 Flame Wave / 1:03 Dark Mending", 1, true) ~= nil, "the recording holds the pooled casts: " .. later)
   -- a pull's data that comes long after is for another pull: not merged
   lead.to(lead.clock + 200)
   lead.fire("CHAT_MSG_ADDON", "CuteCombat", "P9:1:1:P^1^e:10100\nC^2502^cast^3^70", "RAID", "Late-Realm")
@@ -4508,7 +4516,7 @@ scenario("the owner's report on 0.7.0: \"diseases and shit can't see em now in t
   local rotA = c.ability("n:Plague Hound", 7101)
   check(rotA and c.text(rotA, m):find("every 3 s", 1, true) and c.text(rotA, m):find("Nature", 1, true), "the disease's ticks keep their rhythm and school: " .. tostring(rotA and c.text(rotA, m)))
   c.K.Window.Open("n:Plague Hound", "time")
-  check(winLines(c.K.Window) == "# From the pull / 0:04 Infected Bite [Add a call] / # Not timed: no cast to go by / Melee [] / Festering Rot []", winLines(c.K.Window))
+  check(winLines(c.K.Window) == "# From the pull: recorded, 0:40 / 0:04 Infected Bite [Add a call] / # Not timed: no cast to go by / Melee [] / Festering Rot []", winLines(c.K.Window))
   -- the same, and the game says what lands: the bite is what applies the disease
   local d, dm = hound({ party = 2 }, true)
   local bite = d.ability("n:Plague Hound", 7102)
@@ -4804,7 +4812,7 @@ scenario("a bite and the disease it leaves, when a tick lands with a bite: each 
   check(bite and bite.casts == 15 and bite.hitMin == 60 and bite.hitMax == 60, "the bite has all its bites and only them: " .. tostring(bite and bite.casts) .. " casts, " .. tostring(bite and bite.hitMin) .. "-" .. tostring(bite and bite.hitMax))
   check(rot and rot.hitMin == 22 and rot.hitMax == 22 and (rot.ticks or 0) == 33, "the disease has all its ticks and only them: " .. tostring(rot and rot.ticks))
   c.K.Window.Open("n:Plague Hound", "time")
-  check(winLines(c.K.Window) == "# From the pull / 0:04 Infected Bite [Add a call] / # Not timed: no cast to go by / Melee [] / Festering Rot []", winLines(c.K.Window))
+  check(winLines(c.K.Window) == "# From the pull: recorded, 0:40 / 0:04 Infected Bite [Add a call] / # Not timed: no cast to go by / Melee [] / Festering Rot []", winLines(c.K.Window))
   -- totals 300 and 264, the tick at 0:33.2 beside a bite in every pull
   local _, _, rows2 = hound({ 1, 5, 11, 23, 33 }, 3.2, 33.3, 24, 3)
   check(rows2 == want, "a tick with a bite every pull, totals 300 and 264: " .. rows2)
@@ -5512,8 +5520,10 @@ scenario("calls: a follower's wrong guess at a cast's start does not silence the
   e.K.Settings().chatWhat = "act"
   e.said = {}
   e.pull(40, een)
-  e.debuff(15.3, { "raid2" }, brand, { from = eb, kind = "Magic", dur = 10 })
-  e.instant(18.2, eb, stomp, { { "raid3", 300 } })
+  -- (the stomp is expected where the recording, the first pull, has it: 0:18, its warning due at 0:13. The brand's
+  -- line goes to chat at 0:12.3, the stomp's is held for the gap, and the stomp comes early, at 0:14.2)
+  e.debuff(12.3, { "raid2" }, brand, { from = eb, kind = "Magic", dur = 10 })
+  e.instant(14.2, eb, stomp, { { "raid3", 300 } })
   e.finish()
   noErrors(e)
   local chat = table.concat(e.said, " // ")
@@ -5755,6 +5765,269 @@ scenario("the fight so far, reviewed: a debuff never takes the row of a cast und
   local rows = {}
   for _, r in ipairs(winRows(W)) do if r.name:GetText():find("Flame Wave", 1, true) then rows[#rows + 1] = r.at:GetText() .. " " .. r.name:GetText() end end
   check(table.concat(rows, " | ") == "0:20 Flame Wave  ·  Scorch on tank Orren | 0:22 Flame Wave  ·  Scorch on Brann", "each wave's own debuff: " .. table.concat(rows, " | "))
+end)
+
+
+----------------------------------------------------------------------------
+-- 0.8.2: the Timeline tab is the recording (step 2 of "the fight writes its own timeline")
+----------------------------------------------------------------------------
+scenario("the timeline is the recording: every use at its time, the first with its call and the later ones slim; a longer pull adds past its end, a shorter one changes nothing; a use taken off and brought back; the last pull used as the timeline", function()
+  local a, m, boss = leaderWithBoss({})
+  local P, W, L = a.K.Plan, a.K.Window, a.K.Learn
+  local wave = a.ability("e:9600", 2201)
+  local function all() return (winLines(W, false, true)) end
+  W.Open("e:9600", "time")
+  -- the one pull so far, 1:30 with four waves: it is the recording
+  check(type(m.rec) == "table" and #m.rec.lines == 4 and m.rec.dur == 90, "the first pull is the recording: " .. tostring(m.rec and #m.rec.lines))
+  check(all() == "# From the pull: recorded, 1:30 / 0:20 Flame Wave [Add a call] / 0:40 Flame Wave [] / 1:00 Flame Wave [] / 1:20 Flame Wave []", all())
+  -- its call is on its first line; the later uses follow it, in words
+  P.SetAbility(m, wave, "act", "move"); P.SetAbility(m, wave, "mark", 4)
+  W.Refresh()
+  local t = all():gsub("|T.-|t", "^")
+  check(t == "# From the pull: recorded, 1:30 / 0:20 Flame Wave [Move] / 0:40 Flame Wave [Move ^] / 1:00 Flame Wave [Move ^] / 1:20 Flame Wave [Move ^]", t)
+  local slim = winRow(W, function(r) return r.line.slim and r.at:GetText() == "1:00" end)
+  check(slim and slim.drop:IsShown() and not slim.btn:IsShown() and not slim.cog:IsShown() and slim:GetHeight() == 22, "a later use is a slim row: its x, no button, no cog")
+  check(#layoutProblems(a, W.frame) == 0, "nothing cut or overlapping: " .. table.concat(layoutProblems(a, W.frame), "; "))
+  -- a shorter pull, the waves at other times: the recording stands as it was
+  a.pull(50, ENC)
+  for _, at in ipairs({ 25, 45 }) do a.cast(at, boss, a.spells[2201], { hits = { { "raid3", 900 } } }) end
+  a.finish()
+  noErrors(a)
+  W.Refresh()
+  check(#m.rec.lines == 4 and m.rec.dur == 90 and winRow(W, function(r) return r.line.a == wave and not r.line.slim end).at:GetText() == "0:20", "a shorter pull changes nothing of it")
+  -- a longer pull: what it showed past 1:30 is added, nothing before it is touched
+  a.pull(150, ENC)
+  for _, at in ipairs({ 22, 42, 62, 82, 102, 122, 142 }) do a.cast(at, boss, a.spells[2201], { hits = { { "raid3", 900 } } }) end
+  a.finish()
+  noErrors(a)
+  W.Refresh()
+  t = all():gsub(" %[[^%]]*%]", "")
+  check(t == "# From the pull: recorded, 2:30 / 0:20 Flame Wave / 0:40 Flame Wave / 1:00 Flame Wave / 1:20 Flame Wave / 1:42 Flame Wave / 2:02 Flame Wave / 2:22 Flame Wave", "a longer pull adds what lies past the end: " .. t)
+  -- a use taken off, and brought back
+  click(winRow(W, function(r) return r.line.slim and r.at:GetText() == "1:00" end).drop)
+  t = all():gsub(" %[[^%]]*%]", "")
+  check(not t:find("1:00 Flame Wave", 1, true) and t:find("1 use taken off", 1, true) and W.backBtn:IsShown(), "taken off: " .. t)
+  check(#layoutProblems(a, W.frame) == 0, "the row for what was taken off lies clear: " .. table.concat(layoutProblems(a, W.frame), "; "))
+  click(W.backBtn)
+  t = all():gsub(" %[[^%]]*%]", "")
+  check(t:find("1:00 Flame Wave", 1, true) and not t:find("taken off", 1, true) and not W.backBtn:IsShown(), "brought back: " .. t)
+  -- the last pull as the timeline: its times from here on; the call stays (it is the boss's, not the recording's)
+  W.Open("e:9600", "last")
+  check(W.useLast:IsShown() and W.useLast:GetText() == "Use as timeline" and not W.sum:GetText():find("The timeline", 1, true), "the Last pull offers itself: " .. W.sum:GetText())
+  check(#layoutProblems(a, W.frame) == 0, "its button and the pull's summary lie clear: " .. table.concat(layoutProblems(a, W.frame), "; "))
+  click(W.useLast)
+  check(W.view == "time", "and the list shows it")
+  t = all():gsub("|T.-|t", "^")
+  check(t:find("# From the pull: recorded, 2:30 / 0:22 Flame Wave [Move] / 0:42 Flame Wave [Move ^]", 1, true) == 1 and #m.rec.lines == 7, "the last pull is the recording: " .. t)
+  W.Open("e:9600", "last")
+  check(not W.useLast:IsShown() and W.sum:GetText():find("^The timeline"), "and the Last pull says it is the timeline: " .. W.sum:GetText())
+  -- a phase that begins at 1:00: the uses after it stand under its bar, counted from it
+  P.AddPhase(m, { name = "Phase 2", how = "time", at = 60 })
+  W.Relearn(m)
+  W.Open("e:9600", "time")
+  t = all():gsub(" %[[^%]]*%]", "")
+  check(t:find("0:42 Flame Wave / # Phase 2: begins at 1:00", 1, true) and t:find("+0:02 Flame Wave / +0:22 Flame Wave", 1, true), "under the phase's bar, counted from it: " .. t)
+  check(#layoutProblems(a, W.frame) == 0, "with a phase: " .. table.concat(layoutProblems(a, W.frame), "; "))
+  -- the tactic names the wave once a stretch of the fight (from the pull, and where it comes again in phase 2), never
+  -- once a use
+  local out = W.Tactic(m)
+  local n = 0
+  for _, e in ipairs(out) do if (e.plain or ""):find("Flame Wave", 1, true) and e.kind == "line" then n = n + 1 end end
+  check(n == 2, "the tactic says the wave once a stretch, seven uses or not: " .. n)
+  -- a save from before this version: a kept last pull and no recording: taken as the recording when the list is opened
+  m.rec = nil
+  W.Refresh()
+  check(type(m.rec) == "table" and #m.rec.lines == 7, "an older save's last pull becomes the recording")
+  noErrors(a)
+end)
+
+scenario("the recording's other rows: enemies appearing becomes a reminder where it stands; an ability the recording does not have stands at the time it was learned; a timeline you were sent is its author's list", function()
+  local world = {}
+  local a, m, boss = leaderWithBoss(world)
+  local P, W = a.K.Plan, a.K.Window
+  local nova = a.spell(2301, "Shadow Nova", 3, { school = 32 })
+  -- a second pull, shorter, in which enemies appear at 0:30 and a nova is cast at 0:35 (the first pull had neither)
+  a.pull(60, ENC)
+  a.cast(20, boss, a.spells[2201], { hits = { { "raid3", 900 } } })
+  a.at(30, function() for i = 1, 4 do a.units["nameplate" .. i] = { name = "Add", guid = "Creature-0-1-2-3-77-0000" .. i }; a.fire("NAME_PLATE_UNIT_ADDED", "nameplate" .. i) end end)
+  a.cast(35, boss, nova, { hits = { { "raid3", 700 } } })
+  a.finish()
+  noErrors(a)
+  W.Open("e:9600", "time")
+  local t = winLines(W, false, true):gsub(" %[[^%]]*%]", "")
+  -- (the recording is still the first pull: the nova stands at its learned time, with its own line)
+  check(t:find("0:35 Shadow Nova", 1, true) and #m.rec.lines == 4, "what the recording does not have stands at its learned time: " .. t)
+  -- the newer pull as the recording: enemies appearing is a row of it, and becomes a reminder
+  W.Open("e:9600", "last"); click(W.useLast)
+  local adds = winRow(W, function(r) return r.line.note ~= nil end)
+  check(adds and adds.at:GetText() == "0:30" and adds.name:GetText():find("enemies appeared", 1, true) and adds.add:IsShown(), "enemies appearing is a row of the recording: " .. tostring(adds and adds.name:GetText()))
+  check(#layoutProblems(a, W.frame) == 0, "its row lies clear: " .. table.concat(layoutProblems(a, W.frame), "; "))
+  click(adds.add)
+  check(W.open and W.open.kind == "new" and W.ed.time:GetText() == "0:30" and W.ed.name:GetText() == "Adds", "a reminder opens at its time, with its word: " .. W.ed.time:GetText() .. " " .. W.ed.name:GetText())
+  click(W.ed.addBtn)
+  adds = winRow(W, function(r) return r.line.note ~= nil end)
+  check(#P.Get(m).events == 1 and adds and not adds.add:IsShown() and adds.offWords:GetText():find("on your timeline", 1, true), "made: the row says it is on your timeline")
+  -- sent to a follower: the author's list, a line an ability, no slim rows (the recording is not sent)
+  local b = raidOf({ name = "Brann", leader = false, world = world })
+  b.K.Settings().takeShared = true
+  b.spell(2201, "Flame Wave", 2, { school = 4 }); b.spell(2301, "Shadow Nova", 3, { school = 32 })
+  P.SetAbility(m, a.ability("e:9600", 2201), "act", "move")
+  check(a.K.Share.Send(m) == true, "the leader sends")
+  a.to(a.clock + 3); b.to(b.clock + 3)
+  b.K.Window.Open("e:9600", "time")
+  local slim = 0
+  for _, r in ipairs(winRows(b.K.Window)) do if r.line and r.line.slim then slim = slim + 1 end end
+  local bt = winLines(b.K.Window)
+  check(slim == 0 and bt:find("0:20 Flame Wave [Move]", 1, true), "a follower reads the author's list: " .. bt)
+  noErrors(a); noErrors(b)
+end)
+
+
+scenario("the timeline says what lands on which kind of player (the owner: \"timeline needs to show stuff like doing a disease on ranged\"): the tank, a healer, melee, ranged, on each use and, once seen three times, in the line's facts; never a name", function()
+  local c = raidOf({ name = "Helga" })
+  c.units.raid1.class, c.units.raid1.role = "WARRIOR", "TANK"
+  c.units.raid2.class = "MAGE"
+  c.units.raid3.class = "HUNTER"
+  c.units.raid4 = { name = "Lysa", guid = "Player-1-0103", player = true, class = "PRIEST", role = "HEALER" }
+  c.units.raid5 = { name = "Dorn", guid = "Player-1-0104", player = true, class = "ROGUE" }
+  c.members = 5
+  local rot = c.spell(8701, "Creeping Rot", 0, { school = 8 })
+  local sunder = c.spell(8702, "Sunder Armor", 0, { school = 1 })
+  local wave = c.spell(8703, "Flame Wave", 2, { school = 4 })
+  local scorch = c.spell(8704, "Scorch", 0, { school = 4 })
+  local boss = c.mob("Rotmaw", { "boss1" }, { class = "worldboss" })
+  local enc = { id = 9990, name = "Rotmaw" }
+  c.pull(60, enc)
+  -- a disease on the two ranged, three times; the tank's armor sundered once, twice, three times over; a wave that
+  -- scorches a healer and a melee
+  for _, t in ipairs({ 12, 32, 52 }) do c.debuff(t, { "raid2", "raid3" }, rot, { from = boss, kind = "Disease", dur = 15 }) end
+  c.debuff(18, "raid1", sunder, { from = boss, dur = 30, stacks = 1 })
+  c.stack(27, "raid1", sunder, 2)
+  c.stack(36, "raid1", sunder, 3)
+  c.cast(20, boss, wave, { hits = { { "raid4", 900 }, { "raid5", 900 } } })
+  c.debuff(22.3, { "raid4", "raid5" }, scorch, { from = boss, kind = "Magic", dur = 8 })
+  c.melee(boss, 2, 58, 2, "raid1", 500)
+  c.finish()
+  noErrors(c)
+  local m = c.mobEntry("e:9990")
+  local W = c.K.Window
+  W.Open("e:9990", "time")
+  local t = winLines(W, false, true):gsub(" %[[^%]]*%]", ""):gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")
+  -- (a line whose facts already say on which kind it lands does not say it again after its name; its later uses do)
+  check(t == "# From the pull: recorded, 1:00 / 0:12 Creeping Rot / 0:18 Sunder Armor / 0:20 Flame Wave  ·  Scorch on a healer, melee / 0:27 Sunder Armor  ·  on the tank (2) / 0:32 Creeping Rot  ·  on 2 ranged / 0:36 Sunder Armor  ·  on the tank (3) / 0:52 Creeping Rot  ·  on 2 ranged / # Not timed: no cast to go by / Melee", t)
+  local first = winRow(W, function(r) return r.line.a and r.line.a.id == 8701 and not r.line.slim end)
+  check(first and first.small:GetText():find("on 2 ranged", 1, true), "the disease's first row says it in its facts: " .. tostring(first and first.small:GetText()))
+  -- the line's facts: seen three times on the same kind, it says so
+  local function facts(id)
+    local a = c.ability("e:9990", id)
+    return a and c.text(a, m) or "?"
+  end
+  check(facts(8701):find("Disease; lasts 15 s; on 2 ranged", 1, true), "the disease's line: " .. facts(8701))
+  check(facts(8702):find("on the tank", 1, true), "the sunder's line: " .. facts(8702))
+  check(facts(8703):find("applies Scorch (Magic, 8 s) to 2", 1, true) and not facts(8703):find("to 2 ", 1, true), "a wave that has scorched one pair only says how many, not yet which kind: " .. facts(8703))
+  check(#layoutProblems(c, W.frame) == 0, "nothing cut or overlapping: " .. table.concat(layoutProblems(c, W.frame), "; "))
+  -- no name of a member is in the recording
+  local function words(o, out)
+    if type(o) == "table" then for k, v in pairs(o) do words(k, out); words(v, out) end elseif type(o) == "string" then out[#out + 1] = o end
+    return out
+  end
+  local saved = table.concat(words(m.rec, {}), " ")
+  check(not saved:find("Orren", 1, true) and not saved:find("Brann", 1, true) and not saved:find("Helga", 1, true) and not saved:find("Lysa", 1, true), "the recording holds kinds, never names: " .. saved:sub(1, 120))
+  -- a member whose class may be either, with no role given: no kind is claimed
+  c.units.raid3.class = "SHAMAN"
+  check(c.K.RoleOf("raid3") == nil and c.K.RoleOf("raid2") == "ranged" and c.K.RoleOf("raid1") == "tank" and c.K.RoleOf("raid4") == "healer" and c.K.RoleOf("raid5") == "melee", "kinds: a shaman dealing damage may be either")
+end)
+
+
+scenario("the recording, reviewed: what is called and what is sent go by the time the timeline shows; \"Bring back\" never stays on another view; a longer pull's phase is kept; a kill is not added to; a recording that is full ends where its last line stands", function()
+  -- the first wave came at 0:20 in the first pull and at 0:26 in the second, which you made the timeline
+  local world = {}
+  local a, m, boss = leaderWithBoss(world)
+  local P, W = a.K.Plan, a.K.Window
+  a.pull(60, ENC)
+  for _, at in ipairs({ 26, 46 }) do a.cast(at, boss, a.spells[2201], { hits = { { "raid3", 900 } } }) end
+  a.finish()
+  P.SetAbility(m, a.ability("e:9600", 2201), "act", "move")
+  W.Open("e:9600", "last"); click(W.useLast)
+  check(winLines(W):find("0:26 Flame Wave [Move]", 1, true), "the timeline shows the wave at 0:26: " .. winLines(W))
+  local shown = {}
+  local function watch(t)
+    a.at(t, function()
+      local f = a.env.CuteCombatWarn
+      shown[t] = (f and f:IsShown() and f.text:GetText():find("Flame Wave", 1, true)) and f.text:GetText() or ""
+    end)
+  end
+  a.pull(70, ENC)
+  watch(18.5); watch(20.5); watch(21.5)
+  a.cast(26, boss, a.spells[2201], { hits = { { "raid3", 900 } } })
+  a.finish()
+  noErrors(a)
+  check(shown[18.5] == "" and shown[20.5] == "" and shown[21.5]:find("Move: Flame Wave in", 1, true), "its warning comes 5 s before 0:26, not before a time the timeline does not show: "
+    .. shown[18.5] .. " | " .. shown[20.5] .. " | " .. shown[21.5])
+  local b = raidOf({ name = "Brann", leader = false, world = world })
+  b.K.Settings().takeShared = true
+  b.spell(2201, "Flame Wave", 2, { school = 4 })
+  check(a.K.Share.Send(m) == true, "sent")
+  a.to(a.clock + 3); b.to(b.clock + 3)
+  b.K.Window.Open("e:9600", "time")
+  check(winLines(b.K.Window):find("0:26 Flame Wave [Move]", 1, true), "a follower reads the same time: " .. winLines(b.K.Window))
+
+  -- a use taken off, then the Last pull: its "Bring back" is not left there
+  W.Open("e:9600", "time")
+  click(winRow(W, function(r) return r.line.slim end).drop)
+  check(W.backBtn:IsShown(), "taken off: Bring back is on the timeline")
+  W.Open("e:9600", "last")
+  check(not W.backBtn:IsShown() and #layoutProblems(a, W.frame) == 0, "and not on the Last pull: " .. table.concat(layoutProblems(a, W.frame), "; "))
+  W.Open("e:9600", "tactic")
+  check(not W.backBtn:IsShown(), "nor on the Tactic")
+
+  -- a longer pull in which a phase was begun by hand before the recording's end: what it adds stands under that phase
+  local c, cm, cb = leaderWithBoss({})
+  local nova = c.spell(2301, "Shadow Nova", 3, { school = 32 })
+  c.K.Plan.AddPhase(cm, { name = "Burn", how = "manual" })
+  c.pull(150, ENC)
+  for i = 0, 3 do c.cast(20 + i * 20, cb, c.spells[2201], { hits = { { "raid3", 900 } } }) end
+  c.at(80, function() c.env.SlashCmdList.CUTECOMBAT("phase") end)
+  for _, at in ipairs({ 84, 100, 116, 132 }) do c.cast(at, cb, nova, { hits = { { "raid3", 700 } } }) end
+  c.finish()
+  noErrors(c)
+  c.K.Window.Open("e:9600", "time")
+  local t = winLines(c.K.Window, false, true):gsub(" %[[^%]]*%]", "")
+  check(t:find("# Burn: begins by hand", 1, true) and t:find("+0:10 Shadow Nova / +0:26 Shadow Nova / +0:42 Shadow Nova", 1, true), "what the longer pull added stands under the phase it was in: " .. t)
+
+  -- a kill is whole: a longer wipe adds nothing to it
+  local d = raidOf({ name = "Helga" })
+  local dsp = d.spell(2201, "Flame Wave", 2, { school = 4 })
+  local db = d.mob("Pyrelord", { "boss1" }, { class = "worldboss" })
+  d.kill = true
+  d.pull(90, ENC)
+  for i = 0, 3 do d.cast(20 + i * 20, db, dsp, { hits = { { "raid3", 900 } } }) end
+  d.finish()
+  d.kill = false
+  d.pull(110, ENC)
+  for i = 0, 4 do d.cast(20 + i * 20, db, dsp, { hits = { { "raid3", 900 } } }) end
+  d.finish()
+  noErrors(d)
+  local dm = d.mobEntry("e:9600")
+  d.K.Window.Open("e:9600", "time")
+  check(dm.rec.kill == true and dm.rec.dur == 90 and #dm.rec.lines == 4 and winLines(d.K.Window):find("recorded, a kill, 1:30", 1, true), "the kill stays as it was: " .. winLines(d.K.Window))
+
+  -- pulls so long that the recording fills: it ends where its last line stands, and says what a thinned pull left out
+  local e = raidOf({ name = "Helga" })
+  local esp = e.spell(2201, "Flame Wave", 0, { school = 4 })
+  local eb = e.mob("Pyrelord", { "boss1" }, { class = "worldboss" })
+  for _, len in ipairs({ 300, 900, 1800 }) do
+    e.pull(len, ENC)
+    for at = 2, len - 2, 2 do e.instant(at, eb, esp, { { "raid3", 900 } }) end
+    e.finish()
+  end
+  noErrors(e)
+  local em = e.mobEntry("e:9600")
+  local last = em.rec.lines[#em.rec.lines]
+  check(#em.rec.lines == e.K.Learn.MAX_REC and em.rec.dur < 1800 and em.rec.dur - last.t <= 10, "full: it ends where its last line stands: " .. #em.rec.lines .. " lines, " .. em.rec.dur .. " s, last at " .. last.t)
+  e.K.Window.Open("e:9600", "time")
+  check(em.rec.thin == true and winLines(e.K.Window):find("every second use of what came most often left out", 1, true), "and its bar says a thinned pull left uses out")
+  check(#layoutProblems(e, e.K.Window.frame) == 0, "that bar lies clear: " .. table.concat(layoutProblems(e, e.K.Window.frame), "; "))
 end)
 
 print(("%d checks, %d failed"):format(checks, failures))

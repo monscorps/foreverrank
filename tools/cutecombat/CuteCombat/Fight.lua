@@ -617,6 +617,7 @@ local function finish(done, meter)
         end
         if best and not best.who and not best.on then
           best.who, best.role, best.st, best.on, best.deb = x.who, x.role, x.st, (x.n or 1) > 1 and x.n or nil, x.deb
+          best.roles = x.roles
         end
       end
     end
@@ -661,6 +662,8 @@ local function finish(done, meter)
     if K.Runs then lines, thin = K.Runs.Fit(lines, 250, function(l) return kinds[l.k] == "aura" end) end
     while #lines > 250 do table.remove(lines) end
     m.lastPull = { when = done.when, dur = done.dur, kill = done.kill, lines = lines, thin = thin }
+    -- (the mob's recording: this pull is it when there is none yet; a longer one adds what lies past its end)
+    K.Learn.Record(m, m.lastPull)
   end
   -- (a boss pull, in a group: what your game saw goes to the leaders, if you chose that)
   step("pooling", function()

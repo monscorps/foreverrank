@@ -653,3 +653,42 @@ One reviewer over 0.8.0's change, with reproductions: four defects, each fixed a
 - "Keep what happened" switched off in the middle of a fight left the kept rows up until the fight ended.
 - A crowd's finished row counted a cast that had left it for a row of its own.
 
+### 0.8.2 (2026-12-09, night): step 2, the Timeline tab is the recording
+
+- **The recording** (`Learn.Record`, `m.rec = { when, dur, kill, lines }`): a pull's lines less what belongs to that
+  evening alone (who died, your marks, on whom a debuff landed). The first pull is it. A later pull more than 5 s
+  longer adds what it showed past the recording's end and changes nothing before it. "Use as timeline" on the Last
+  pull makes that pull the recording (`Window.UseLast`). What members' games pooled into the pull reaches it too
+  (`Learn.RecordPooled`). A save with a kept last pull and no recording takes that pull as it, once. Your calls,
+  reminders and phases are the mob's, not the recording's: none of this touches them. At most 400 lines.
+- **The list** (`Window.Model` chooses: `recModel` where the mob has a recording, else the list as before, which a
+  mob with no kept pull and a timeline you were sent still use). Bars stand where your phases begin IN the recording
+  (`Plan.Cuts` over its lines, so a phase defined afterwards cuts it at once); a phase it never reached has its bar
+  last. An ability's first use is its line as before (facts, call, cog); each later use is a slim row at its time
+  that says the call it follows, with an x that takes that one use off (`gone`; "N uses taken off · Bring back"
+  stands at the list's end). Enemies appearing, the boss frames changing and damage with no cast are slim rows that
+  become a reminder where they stand. What the recording does not have (an ability met in another pull, a spell
+  you added) stands at the time it was learned. The first bar says which pull it is: "recorded, 2:30".
+- **Not changed**: the Tactic says a line once a stretch, never once a use; what is sent to the raid is the
+  abilities, reminders and phases, as before (a follower reads the author's list); warnings still go by what was
+  learned of each ability, not by the recording: that is step 3.
+- `window_pics.py` draws a scrolled list where the scroll has it, and two more views (the list's middle and end).
+- **On which kind of player** (the owner, on seeing the pictures: "looks right, but timeline needs to show stuff
+  like doing a disease on ranged etc"). `Core.RoleOf(unit)`: tank or healer as the game has the member's role (your
+  own from Options); else by class, "ranged" (mage, warlock, hunter, priest) or "melee" (rogue, warrior, paladin);
+  nothing for a druid or a shaman dealing damage, which may be either. The classes are the game's own few, the one
+  list this addon carries. A debuff's note counts the kinds it landed on (`roles`); the pull's lines and the
+  recording carry them (never names: who it was is that evening's). The Timeline's rows say it: "Searing Brand · on
+  2 ranged", "Sunder Armor · on the tank (2)", "Flame Wave · Scorch on a healer, melee". Once a debuff has landed
+  three times and four landings in five were on one kind, its line's facts say so ("Disease · lasts 15 s · on 2
+  ranged"; "applies Scorch (Magic, 8 s) to the tank"), and its first row no longer repeats it after its name.
+- **What is called is what is shown** (the review's main finding): where the recording has an ability's first use
+  in a stretch, that is when it is expected there (`Plan.RecFirst`, used by `Plan.Next`), ahead of the window
+  learned over all pulls; what is sent to the raid carries the same time. Later uses still go by the learned
+  rhythm: following the recording use by use is step 3.
+- **The review of step 2** (one reviewer, five findings, each a check that fails on the code before): "Bring back"
+  stayed on the Last pull's rows; a longer pull that was already in a phase at the recording's end lost that phase
+  (it now begins at the seam); a kill was added to by a longer wipe; a recording that was full still moved its end
+  to the pull's (it ends where its last line stands), and one taken from a thinned pull did not say so (its bar
+  does). 881 checks.
+

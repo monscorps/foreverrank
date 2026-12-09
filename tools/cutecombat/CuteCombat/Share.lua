@@ -33,6 +33,7 @@ function Sh.Pack(m, author)
   for _, ph in ipairs(p.phases) do if ph.how == "ability" and ph.k then needed[ph.k] = true end end
   -- (debuffs of their own go last: a reader from before 0.7 refuses that kind, and the abilities it does take keep
   -- the numbers the phases and phase timers name them by)
+  local recd = P.RecFirst(m)
   local list = {}
   for _, a in ipairs(m.abil) do if a.kind ~= "aura" then list[#list + 1] = a end end
   for _, a in ipairs(m.abil) do if a.kind == "aura" then list[#list + 1] = a end end
@@ -45,6 +46,9 @@ function Sh.Pack(m, author)
       local tm = K.Learn.Timer(a)
       -- (a first use that moves from pull to pull is no time to warn by: the same test the author's own client makes)
       local first = a.first and (a.first.n >= 2 or m.boss) and a.first.max - a.first.min <= 6 and (a.first.min + a.first.max) / 2 or nil
+      -- (where your recording has its first use from the pull: that time, the one your own list shows and warns by)
+      local rf = recd and recd[a.k]
+      if rf and rf.id == 0 then first = rf.t end
       out[#out + 1] = table.concat({ "A", a.id and tostring(a.id) or "", a.kind, num(a.len), num(first), num(tm and tm.regular and tm.mid or nil),
         s and s.act or "", clean((s and s.label) or (not a.id and K.Learn.Label(a)) or ""), on and "" or "1", clean(a.src or ""),
         clean(s and s.aim or ""), s and s.icon and tostring(s.icon) or "", s and P.Mark(s.mark) and tostring(s.mark) or "" }, "^")

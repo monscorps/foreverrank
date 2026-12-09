@@ -163,7 +163,11 @@ function Po.Receive(sender, text)
       end
     end
   end
-  if added > 0 then table.sort(lines, function(x, y) return x.t < y.t end) end
+  if added > 0 then
+    table.sort(lines, function(x, y) return x.t < y.t end)
+    -- (and the mob's recording, where it was taken from this pull)
+    L.RecordPooled(m, lp)
+  end
   local cuts
   for a, n in pairs(touched) do
     cuts = cuts or P.Cuts(m, lines)

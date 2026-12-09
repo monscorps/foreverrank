@@ -5,7 +5,7 @@
 -- This file: the namespace, the guards for the client's secret values, the saved data, events and the slash command.
 -- The combat log (COMBAT_LOG_EVENT_UNFILTERED) is closed to addons on this client and is never registered.
 local ADDON, K = ...
-K.version = "0.8.1"
+K.version = "0.8.2"
 K.NAME = "Cute Combat"
 CuteCombat = K
 
@@ -79,6 +79,18 @@ function K.Me()
   if set == "tank" or set == "healer" or set == "dps" then me.role = set
   else me.role = type(UnitGroupRolesAssigned) == "function" and ROLE[K.Ask(UnitGroupRolesAssigned, "player") or ""] or nil end
   return me
+end
+-- Which kind of member a unit is, for "a disease on the ranged": "tank" or "healer" as the game has their role (your
+-- own as you chose it in Options); else by what their class fights with, "ranged" or "melee"; nil where neither says
+-- (a druid or a shaman dealing damage may be either). The classes are the game's own few, not content to be learned
+local RANGE = { MAGE = "ranged", WARLOCK = "ranged", HUNTER = "ranged", PRIEST = "ranged", ROGUE = "melee", WARRIOR = "melee", PALADIN = "melee" }
+function K.RoleOf(unit)
+  local role
+  if unit == "player" then role = K.Me().role
+  elseif type(UnitGroupRolesAssigned) == "function" then role = ROLE[K.Ask(UnitGroupRolesAssigned, unit) or ""] end
+  if role == "tank" or role == "healer" then return role end
+  local class = K.Ask(UnitClassBase, unit)
+  return type(class) == "string" and RANGE[class] or nil
 end
 -- a member by name: do they lead or assist (asked of the roster, out of a fight)
 function K.LeadsByName(name)

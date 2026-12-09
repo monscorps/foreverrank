@@ -82,6 +82,113 @@ local function rekey(m, from, to)
   if type(m.lastPull) == "table" then
     for _, line in ipairs(m.lastPull.lines) do if line.k == from.k then line.k = to.k end end
   end
+  if type(m.rec) == "table" and type(m.rec.lines) == "table" then
+    for _, line in ipairs(m.rec.lines) do if line.k == from.k then line.k = to.k end end
+  end
+end
+-- The recording: one pull of a boss (or of the elite or rare a last pull is kept for) as it went, kept as that
+-- mob's timeline: m.rec = { when, dur, kill, lines }. Its lines are the pull's own, less what belongs to that
+-- evening alone (who died, your marks, the names of those a debuff landed on): each use of an ability at its time
+-- (with the debuff it left, on which kinds of member, how many times over), the phases
+-- that began, enemies appearing, damage on the raid with no cast.
+--   the first pull is it. A later pull that ran longer adds what lies past its end, and changes nothing before it
+--   again: this pull is it from here on (your calls, reminders and phases are the mob's, not the recording's: kept)
+-- Returns whether the recording changed
+L.MAX_REC = 400
+local function recLine(l)
+  if l.dead or l.mark then return nil end
+  if l.k then
+    -- (which kinds of member a debuff landed on is the fight's; who they were is that evening's, and is left out)
+    local roles
+    if type(l.roles) == "table" then roles = {}; for kind, n in pairs(l.roles) do roles[kind] = n end end
+    return { t = l.t, k = l.k, n = (l.n or 1) > 1 and l.n or nil, deb = l.deb, roles = roles, st = l.st }
+  end
+  if l.phase then return { t = l.t, phase = l.phase, id = l.id } end
+  if l.adds or l.frames then return { t = l.t, adds = l.adds, frames = l.frames } end
+  if l.wide then return { t = l.t, wide = l.wide, school = l.school, avg = l.avg, times = l.times, over = l.over } end
+  return nil
+end
+function L.Record(m, lp, again)
+  if type(lp) ~= "table" or type(lp.lines) ~= "table" then return false end
+  local rec = type(m.rec) == "table" and type(m.rec.lines) == "table" and m.rec or nil
+  -- (lines are taken until the recording is full: it then ends where its last line stands, so a later pull can
+  -- still add past that. A pull so long that its lines were thinned says so: every second use of what came most
+  -- often is not in it)
+  local function take(from)
+    local full
+    for _, l in ipairs(lp.lines) do
+      if l.t > from then
+        local c = recLine(l)
+        if c then
+          if #rec.lines >= L.MAX_REC then full = l.t break end
+          rec.lines[#rec.lines + 1] = c
+        end
+      end
+    end
+    rec.dur = full or lp.dur or 0
+    if type(lp.thin) == "table" and next(lp.thin) ~= nil then rec.thin = true end
+    rec.rev = (rec.rev or 0) + 1
+  end
+  if again or not rec then
+    rec = { when = lp.when, dur = 0, kill = lp.kill or nil, lines = {} }
+    m.rec = rec
+    take(-1)
+    if rec.dur < (lp.dur or 0) then rec.kill = nil end
+    return true
+  end
+  -- (a longer pull: what it showed past the recording's end is added to it. A kill has nothing past its end)
+  local was = rec.dur or 0
+  if rec.kill or (lp.dur or 0) <= was + 5 then return false end
+  -- (a phase the longer pull was already in when it passed that end, and the recording never began: it begins at
+  -- the seam, so what is added stands under its bar)
+  for _, l in ipairs(lp.lines) do
+    if l.phase and l.t <= was and #rec.lines < L.MAX_REC then
+      local has = false
+      for _, r in ipairs(rec.lines) do
+        if r.phase and ((l.id ~= nil and r.id == l.id) or (l.id == nil and r.phase == l.phase)) then has = true break end
+      end
+      if not has then rec.lines[#rec.lines + 1] = { t = was, phase = l.phase, id = l.id } end
+    end
+  end
+  take(was)
+  if rec.dur >= (lp.dur or 0) then rec.kill = lp.kill or nil end
+  rec.grew, rec.grewFrom = lp.when, was
+  return true
+end
+-- what members' games added to the pull the recording was taken from (Pool): added to the recording too, where it
+-- does not have that ability at that moment yet
+function L.RecordPooled(m, lp)
+  local rec = type(m.rec) == "table" and type(m.rec.lines) == "table" and m.rec or nil
+  if not rec or type(lp) ~= "table" or type(lp.lines) ~= "table" then return false end
+  local from
+  if rec.when == lp.when then from = 0 elseif rec.grew == lp.when then from = rec.grewFrom or math.huge else return false end
+  local have = {}
+  local function keyOf(l) return l.k or (l.adds and "adds") or (l.frames and "frames") or nil end
+  for _, l in ipairs(rec.lines) do
+    local key = keyOf(l)
+    if key then
+      local h = have[key]
+      if not h then h = {}; have[key] = h end
+      h[#h + 1] = l.t
+    end
+  end
+  local added = false
+  for _, l in ipairs(lp.lines) do
+    local key = l.pooled and l.t >= from and keyOf(l) or nil
+    if key and #rec.lines < L.MAX_REC then
+      local h = have[key]
+      if not h then h = {}; have[key] = h end
+      local dup = false
+      for _, t in ipairs(h) do if math.abs(t - l.t) <= (l.k and 1.2 or 4) then dup = true break end end
+      local c = not dup and recLine(l) or nil
+      if c then rec.lines[#rec.lines + 1] = c; h[#h + 1] = l.t; added = true end
+    end
+  end
+  if added then
+    table.sort(rec.lines, function(x, y) return x.t < y.t end)
+    rec.rev = (rec.rev or 0) + 1
+  end
+  return added
 end
 local function moveTimes(from, to)
   if from._t then to._t = to._t or {}; for _, t in ipairs(from._t) do to._t[#to._t + 1] = t end; to._cuts = from._cuts end
@@ -470,6 +577,46 @@ local function auraOn(a, x)
   au.n = au.n + 1
   au.hit = math.max(au.hit, x.n or 1)
   if x.stacks then au.stacks = math.max(au.stacks or 0, x.stacks) end
+  -- (on which kinds of member it lands, counted over every landing: "on ranged")
+  if type(x.roles) == "table" then
+    au.on = au.on or {}
+    for kind, n in pairs(x.roles) do au.on[kind] = (au.on[kind] or 0) + n end
+  end
+end
+-- the kind of member a debuff lands on, when four landings in five were on that kind: "tank", "healer", "melee",
+-- "ranged"; nil while it has landed fewer than three times, or lands on any of you
+function L.AuraOn(au)
+  if type(au) ~= "table" or type(au.on) ~= "table" then return nil end
+  local total, best, most = 0, nil, 0
+  for kind, n in pairs(au.on) do
+    total = total + n
+    if n > most then best, most = kind, n end
+  end
+  if total < 3 or best == "other" or most < 0.8 * total then return nil end
+  return best
+end
+-- the words for it: "the tank", "2 healers", "ranged"
+local function kindWords(kind, n)
+  n = n or 1
+  if kind == "tank" then return n > 1 and (n .. " tanks") or "the tank" end
+  if kind == "healer" then return n > 1 and (n .. " healers") or "a healer" end
+  if kind == "melee" or kind == "ranged" then return n > 1 and (n .. " " .. kind) or kind end
+  return n > 1 and (n .. " of you") or "one of you"
+end
+L.KindWords = kindWords
+-- one landing's kinds as words: "the tank", "2 ranged", "a healer, 2 ranged"; nil where no kind is known
+local KINDS = { "tank", "healer", "melee", "ranged" }
+function L.RolesWords(roles)
+  if type(roles) ~= "table" then return nil end
+  local parts, known = {}, false
+  for _, kind in ipairs(KINDS) do
+    local n = roles[kind]
+    if n and n > 0 then parts[#parts + 1] = kindWords(kind, n); known = true end
+  end
+  if not known then return nil end
+  local other = roles.other
+  if other and other > 0 then parts[#parts + 1] = other .. " more" end
+  return table.concat(parts, ", ")
 end
 local function fromSame(a, src) return not (a.src and src and a.src ~= src) end
 -- An ability you add yourself, by its spell, for one the addon has not learned: a row of that spell with nothing seen
@@ -631,7 +778,7 @@ function L.Auras(db, fight, groups, res)
         -- (a cast the game's meter never named is named by what it puts on you)
         if not by.id and not by.cands and not by.name then by.name, by.named = x.name, "aura" end
         -- (for the pull's lines: on whom it landed and how many times over, on the line of the cast that put it there)
-        onWhom[#onWhom + 1] = { mk = key, k = by.k, t = x.t, ct = type(from) == "table" and from.t or nil, who = x.who, role = x.role, st = x.stacks, n = x.n, deb = x.name }
+        onWhom[#onWhom + 1] = { mk = key, k = by.k, t = x.t, ct = type(from) == "table" and from.t or nil, who = x.who, role = x.role, st = x.stacks, n = x.n, deb = x.name, roles = x.roles }
       else
         local a = L.AuraOf(m, x)
         if not a then
@@ -660,7 +807,7 @@ function L.Auras(db, fight, groups, res)
           local o = own[a]
           if not o then o = { m = m, times = {} }; own[a] = o; order[#order + 1] = a end
           o.times[#o.times + 1] = x.t
-          onWhom[#onWhom + 1] = { mk = key, k = a.k, t = x.t, ct = x.t, who = x.who, role = x.role, st = x.stacks, n = x.n }
+          onWhom[#onWhom + 1] = { mk = key, k = a.k, t = x.t, ct = x.t, who = x.who, role = x.role, st = x.stacks, n = x.n, roles = x.roles }
         else
           dropped = dropped + 1
         end
@@ -830,7 +977,9 @@ local function describeAura(a, m)
   local au = a.aura or {}
   local parts = { au.kind or "debuff" }
   if au.dur then parts[#parts + 1] = "lasts " .. K.Secs(au.dur) .. " s" end
-  if (au.hit or 0) > 1 then parts[#parts + 1] = "on " .. au.hit .. " of you" end
+  local kind = L.AuraOn(au)
+  if kind then parts[#parts + 1] = "on " .. kindWords(kind, au.hit)
+  elseif (au.hit or 0) > 1 then parts[#parts + 1] = "on " .. au.hit .. " of you" end
   -- (known so far by its ticks alone, a line of its own since you asked for it: what it does a tick, and nothing
   -- of "no cast seen yet": it was seen, ticking)
   if a.casts == 0 and (a.ticks or 0) > 0 then
@@ -859,8 +1008,9 @@ function L.Describe(a, m)
   local au = a.aura
   if au and au.name then
     local w = auraWords(au)
+    local kind = L.AuraOn(au)
     parts[#parts + 1] = "applies " .. au.name .. (#w > 0 and (" (" .. table.concat(w, ", ") .. ")") or "")
-      .. ((au.hit or 0) > 1 and (" to " .. au.hit) or "")
+      .. (kind and (" to " .. kindWords(kind, au.hit)) or ((au.hit or 0) > 1 and (" to " .. au.hit) or ""))
   end
   if a.kind ~= "melee" then
     parts[#parts + 1] = a.targets >= 2 and ("AoE (" .. a.targets .. " hit)") or a.targets == 1 and "single target" or nil

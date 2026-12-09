@@ -197,7 +197,7 @@ local function rhythm(first, tm, plus)
   if tm and tm.regular then parts[#parts + 1] = "every " .. K.Secs(tm.mid) .. " s" end
   return table.concat(parts, ", ")
 end
-function W.Model(m)
+local function listModel(m)
   local p = P.Get(m)
   local bars = { { lines = {} } }
   local barOf = {}
@@ -290,6 +290,198 @@ function W.Model(m)
     for _, a in ipairs(untimed) do rows[#rows + 1] = { kind = "line", a = a, untimed = true, several = several } end
   end
   return rows
+end
+-- The recording as the list (a boss, or the elite or rare a pull is kept for): m.rec's lines in the order of the
+-- fight, under the bar of the stretch each fell in (where your phases begin in the recording: Plan.Cuts).
+--   an ability's first use is its line, with its call, as in the list above; every later use is a slim row at its
+--     time, which follows that call (line.slim; line.rec is the recording's own line, which can be taken off: gone)
+--   what happened with no ability (enemies appearing, the boss frames changing, damage with no cast) is a slim row
+--     that can become a reminder (line.note)
+--   your reminders stand among them at their times; an ability the recording does not have (learned in another
+--     pull, or added by you and not seen yet) stands under "From the pull" with no time
+-- rows.gone: how many rows were taken off
+local function recModel(m)
+  local p = P.Get(m)
+  local rec = m.rec
+  local cuts = P.Cuts(m, rec.lines)
+  local bars = { { lines = {}, t0 = 0 } }
+  local barOf = {}
+  for _, c in ipairs(cuts) do
+    local ph = P.Phase(m, c.id)
+    if ph and not barOf[ph.id] then
+      local b = { phase = ph, lines = {}, t0 = c.t }
+      bars[#bars + 1] = b
+      barOf[ph.id] = b
+    end
+  end
+  -- (a phase the recording never reached: its bar stands last, for its reminders)
+  for _, ph in ipairs(p.phases) do
+    if not barOf[ph.id] then
+      local b = { phase = ph, lines = {} }
+      bars[#bars + 1] = b
+      barOf[ph.id] = b
+    end
+  end
+  local function barAt(t)
+    local best = bars[1]
+    for i = 2, #bars do
+      local b = bars[i]
+      if b.t0 and b.t0 <= t and b.t0 >= (best.t0 or 0) then best = b end
+    end
+    return best
+  end
+  local several, one = false, nil
+  local byK = {}
+  for _, a in ipairs(m.abil) do
+    byK[a.k] = a
+    if a.src then if one and one ~= a.src then several = true end one = a.src end
+  end
+  local seen, gone, order = {}, 0, 0
+  for _, l in ipairs(rec.lines) do
+    if l.gone then gone = gone + 1
+    elseif l.k then
+      local a = byK[l.k]
+      if a and P.CanTime(a) then
+        local s = p.abil[a.k]
+        local bar = barAt(l.t)
+        order = order + 1
+        if not seen[a.k] then
+          seen[a.k] = true
+          bar.lines[#bar.lines + 1] = { kind = "line", a = a, at = l.t - (bar.t0 or 0), inPhase = bar.phase ~= nil, off = (s and s.off) and true or nil,
+                                        several = several, n = l.n, order = order, first = l }
+        elseif not (s and s.off) then
+          bar.lines[#bar.lines + 1] = { kind = "line", a = a, at = l.t - (bar.t0 or 0), inPhase = bar.phase ~= nil, slim = true, rec = l, n = l.n, order = order }
+        end
+      end
+    elseif l.adds or l.frames or l.wide then
+      local bar = barAt(l.t)
+      order = order + 1
+      bar.lines[#bar.lines + 1] = { kind = "line", note = l, at = l.t - (bar.t0 or 0), inPhase = bar.phase ~= nil, slim = true, rec = l, order = order }
+    end
+  end
+  -- (what the recording does not have, an ability met in another pull or one you added: at the time it was learned
+  -- to come first, in the stretch it was first seen in, as the list places it)
+  for _, a in ipairs(m.abil) do
+    if P.CanTime(a) and not seen[a.k] then
+      local s = p.abil[a.k]
+      local bar, at, inPhase = bars[1], nil, false
+      if a.first then
+        if (a.first.n >= 2 or m.boss) and a.first.max - a.first.min <= 6 then at = (a.first.min + a.first.max) / 2 end
+      else
+        for _, ph in ipairs(p.phases) do
+          local seg = a.ph and a.ph[ph.id]
+          if seg then
+            bar, inPhase = barOf[ph.id], true
+            if seg.first and seg.first.max - seg.first.min <= 6 then at = (seg.first.min + seg.first.max) / 2 end
+            break
+          end
+        end
+      end
+      order = order + 1
+      bar.lines[#bar.lines + 1] = { kind = "line", a = a, at = at, inPhase = inPhase, off = (s and s.off) and true or nil, several = several, order = order }
+    end
+  end
+  for _, ev in ipairs(p.events) do
+    local bar = ev.phase and barOf[ev.phase] or bars[1]
+    order = order + 1
+    bar.lines[#bar.lines + 1] = { kind = "line", ev = ev, at = ev.at, inPhase = ev.phase ~= nil and barOf[ev.phase] ~= nil, order = order }
+  end
+  local rows = { gone = gone }
+  local open = W.open
+  for _, b in ipairs(bars) do
+    table.sort(b.lines, function(x, y)
+      -- (a spell you added that was never seen stands first, where it was added, until a fight gives it a time)
+      local ux, uy = x.a ~= nil and L.Unseen(x.a), y.a ~= nil and L.Unseen(y.a)
+      if ux ~= uy then return ux end
+      if (x.at == nil) ~= (y.at == nil) then return x.at ~= nil end
+      if x.at ~= y.at then return (x.at or 0) < (y.at or 0) end
+      return x.order < y.order
+    end)
+    local how
+    if b.phase then how = phaseWords(m, b.phase)
+    else how = "recorded, " .. (rec.kill and "a kill, " or "") .. K.Clock(rec.dur or 0) .. (rec.thin and ", every second use of what came most often left out" or "") end
+    local bar = { kind = "bar", phase = b.phase, name = b.phase and b.phase.name or "From the pull", how = how, add = true, cog = b.phase ~= nil }
+    if b.phase then
+      -- (abilities whose line is under an earlier bar and that come again in this phase, with what was learned in
+      -- it: its rhythm there, which the slim rows of one pull do not say)
+      local still, list = {}, {}
+      for _, a in ipairs(m.abil) do
+        local seg = a.ph and a.ph[b.phase.id]
+        if seg and P.AbilityOn(m, a) then
+          local mine = false
+          for _, l in ipairs(b.lines) do if l.a == a and not l.slim then mine = true end end
+          if not mine then
+            local first = seg.first and seg.first.max - seg.first.min <= 6 and (seg.first.min + seg.first.max) / 2 or nil
+            local tm = L.TimerOf(seg.gaps)
+            local words = rhythm(first, tm, true)
+            local s = p.abil[a.k]
+            still[#still + 1] = ((s and s.label) or W.AbilityName(a)) .. (words ~= "" and (" " .. words) or "")
+            list[#list + 1] = { a = a, at = first, every = tm and tm.regular and tm.mid or nil }
+          end
+        end
+      end
+      if #still > 0 then bar.still, bar.stillList = "Still comes: " .. table.concat(still, SEP), list end
+    end
+    rows[#rows + 1] = bar
+    if open and open.kind == "new" and not open.last and (open.phase or false) == (b.phase and b.phase.id or false) then
+      rows[#rows + 1] = { kind = "line", new = true, inPhase = b.phase ~= nil }
+    end
+    if open and open.kind == "newsp" and not b.phase then rows[#rows + 1] = { kind = "line", newsp = true } end
+    for _, line in ipairs(b.lines) do rows[#rows + 1] = line end
+  end
+  local untimed = {}
+  for _, a in ipairs(m.abil) do if not P.CanTime(a) then untimed[#untimed + 1] = a end end
+  if #untimed > 0 then
+    rows[#rows + 1] = { kind = "bar", plain = true, name = "Not timed", how = "no cast to go by" }
+    table.sort(untimed, function(x, y) return math.max(x.hitSum or 0, x.total or 0) > math.max(y.hitSum or 0, y.total or 0) end)
+    for _, a in ipairs(untimed) do rows[#rows + 1] = { kind = "line", a = a, untimed = true, several = several } end
+  end
+  return rows
+end
+-- what a use of the recording left on which kinds of member: "on 2 ranged", "Scorch on the tank (3)"; "" where it
+-- left nothing that was seen. name: the line's own name (a debuff's line does not name itself again)
+local function leftOn(rl, name)
+  if not rl then return "" end
+  local who = L.RolesWords(rl.roles)
+  if not who and not rl.st then return "" end
+  local deb = rl.deb and rl.deb ~= name and (rl.deb .. " ") or ""
+  return SEP .. deb .. (who and ("on " .. who) or "") .. (rl.st and ((who and " " or "") .. "(" .. rl.st .. ")") or "")
+end
+-- the list's rows: the recording where the mob has one (a pull kept before this version is taken as it, once); else
+-- the list of what it does. A timeline you were sent is its author's list
+function W.Model(m)
+  if not m.shared then
+    if type(m.rec) ~= "table" and type(m.lastPull) == "table" then L.Record(m, m.lastPull) end
+    if type(m.rec) == "table" and type(m.rec.lines) == "table" then return recModel(m) end
+  end
+  return listModel(m)
+end
+-- a use taken off the recording (its slim row's x), and all of them brought back
+function W.DropUse(line)
+  local m = mob()
+  if not (m and line and line.rec) or m.shared then return end
+  line.rec.gone = true
+  m.rec.rev = (m.rec.rev or 0) + 1
+  P.Touch(m)
+  W.Refresh()
+end
+function W.BringBack()
+  local m = mob()
+  if not (m and type(m.rec) == "table") or m.shared then return end
+  for _, l in ipairs(m.rec.lines) do l.gone = nil end
+  m.rec.rev = (m.rec.rev or 0) + 1
+  P.Touch(m)
+  W.Refresh()
+end
+-- the last pull is the recording from here on (your calls, reminders and phases stay: they are the mob's)
+function W.UseLast()
+  local m = mob()
+  if not (m and type(m.lastPull) == "table") or m.shared then return end
+  if W.Leave then W.Leave() end
+  L.Record(m, m.lastPull, true)
+  P.Touch(m)
+  W.view = "time"
+  W.Refresh()
 end
 -- what a line holds of its own: its call, whom it is for, its marker (an ability's are its settings, a reminder's its own)
 function W.LineSet(m, line)
@@ -487,6 +679,17 @@ local function row(i)
   r.cog.hi:SetColorTexture(1, 1, 1, 0.1)
   r.cog:SetScript("OnClick", K.Safe(function() W.Toggle1(r.line) end, "a line's cog"))
   r.add = button(r, "Add a reminder", BTN, function() W.AddPressed(r.line) end, "add a reminder")
+  -- (a later use of an ability, a slim row: taken off the timeline with its x)
+  r.drop = button(r, "x", 20, function() W.DropUse(r.line) end, "take a use off")
+  r.drop:SetScript("OnEnter", K.Safe(function(self)
+    if GameTooltip and GameTooltip.SetOwner then
+      GameTooltip:SetOwner(self, "ANCHOR_LEFT")
+      GameTooltip:AddLine("Take this one off the timeline", 1, 1, 1)
+      GameTooltip:Show()
+    end
+  end, "a use's x: hover"))
+  r.drop:SetScript("OnLeave", function() if GameTooltip then GameTooltip:Hide() end end)
+  r.drop:Hide()
   r:EnableMouse(true)
   r:SetScript("OnEnter", K.Safe(function(self)
     if self.spell and GameTooltip and GameTooltip.SetSpellByID then
@@ -504,6 +707,7 @@ local function isOpen(line)
   if not (o and line) then return false end
   if line.new then return o.kind == "new" end
   if line.newsp then return o.kind == "newsp" end
+  if line.slim then return false end
   if line.kind == "bar" then return o.kind == "ph" and line.phase ~= nil and line.phase.id == o.id end
   if line.ev then return o.kind == "ev" and o.id == line.ev.id end
   if line.a then return o.kind == "a" and o.k == line.a.k end
@@ -512,6 +716,8 @@ end
 -- (the lists the right side can show share one scroll: all but the one being painted are put away)
 function W.HideLists(keep)
   if keep ~= "rows" then for _, r in ipairs(W.rows) do r:Hide() end if W.ed then W.ed:Hide() end end
+  -- (the timeline's "Bring back": shown again by its own paint, never left on another list's rows)
+  if W.backBtn then W.backBtn:Hide() end
   if keep ~= "run" then for _, r in ipairs(W.runRows) do r:Hide() end end
   if keep ~= "tac" then for _, r in ipairs(W.tacRows) do r:Hide() end end
 end
@@ -1128,7 +1334,7 @@ local function dress(r, kind)
   r.band:SetShown(bar)
   r.barName:SetShown(bar); r.barHow:SetShown(bar); r.stillFs:Hide(); r.add:Hide()
   r.at:SetShown(not bar); r.name:SetShown(not bar); r.small:SetShown(not bar); showIcon(r.icon, not bar)
-  r.btn:Hide(); r.cog:Hide(); r.offWords:Hide(); r.tint:Hide(); r.edge:Hide()
+  r.btn:Hide(); r.cog:Hide(); r.offWords:Hide(); r.tint:Hide(); r.edge:Hide(); r.drop:Hide()
   r.spell = nil
 end
 local function paintTimeline(m)
@@ -1187,6 +1393,61 @@ local function paintTimeline(m)
       if open then bh = paintEditor(r, m, line, width) + 4; r.edge:Show() end
       r.band:SetHeight(bh)
       h = bh + 7
+    elseif line.slim then
+      -- a later use of an ability, or a moment with no ability: one slim row at its time
+      dress(r, "line")
+      r.small:SetText("")
+      r.at:SetText((line.inPhase and "+" or "") .. K.Clock(line.at or 0)); Look.Color(r.at, C.DIM)
+      r.name:SetWidth(bx - 84); r.name:SetHeight(14)
+      r.icon:ClearAllPoints(); r.icon:SetSize(14, 14); r.icon:SetPoint("TOPLEFT", 53, -4)
+      local a = line.a
+      if a then
+        local s = P.Ability(m, a)
+        showIcon(r.icon, true)
+        r.icon:SetTexture(abilityIcon(a, s))
+        local own1 = (s and s.label) or W.AbilityName(a)
+        r.name:SetText(own1 .. ((line.n or 1) > 1 and ("  x" .. line.n) or "") .. leftOn(line.rec, own1)); Look.Color(r.name, C.DIM)
+        local look = not a.id and not a.cands and not (s and (s.label or s.icon)) and K.LookOf(m, a) or nil
+        if look then
+          if K.Has(look.name) then pcall(r.name.SetText, r.name, look.name) end
+          if K.Has(look.tex) then pcall(r.icon.SetTexture, r.icon, look.tex) end
+        end
+        r.spell = a.id
+        -- (it follows its line's call: said here as words)
+        local act, mark = s and s.act or nil, s and P.Mark(s.mark) or nil
+        if act or mark then
+          r.offWords:ClearAllPoints(); r.offWords:SetPoint("TOPLEFT", bx + 8, -5)
+          r.offWords:SetText(callWords(act, mark)); r.offWords:Show()
+        end
+        if own then r.drop:ClearAllPoints(); r.drop:SetPoint("TOPLEFT", cx + 1, -1); r.drop:Show() end
+        h = 22
+      else
+        local l = line.note
+        showIcon(r.icon, false)
+        r.name:SetText(l.wide and ((K.School(l.school) or "Damage") .. " damage on " .. l.wide .. " of you, no cast seen")
+          or l.adds and ((l.adds == true and "Enemies" or (l.adds .. " enemies")) .. " appeared") or "The boss frames changed")
+        Look.Color(r.name, C.TEAL)
+        h = 22
+        if own then
+          -- (which bar it stands under: its reminder is counted from there)
+          line.phaseId = nil
+          for i = n - 1, 1, -1 do
+            local up = W.rows[i].line
+            if up and up.kind == "bar" then line.phaseId = up.phase and up.phase.id or nil break end
+          end
+          local near = false
+          for _, ev in ipairs(P.Get(m).events) do
+            if (ev.phase or false) == (line.phaseId or false) and math.abs(ev.at - (line.at or 0)) <= 1 then near = true end
+          end
+          if near then
+            r.offWords:ClearAllPoints(); r.offWords:SetPoint("TOPLEFT", bx + 8, -5)
+            r.offWords:SetText(PINK .. "on your timeline|r"); r.offWords:Show()
+          else
+            r.add:ClearAllPoints(); r.add:SetPoint("TOPLEFT", bx, -1); r.add:Show()
+            h = 26
+          end
+        end
+      end
     else
       dress(r, "line")
       local name, small = W.LineWords(m, line)
@@ -1236,7 +1497,10 @@ local function paintTimeline(m)
           r.icon:SetTexture(abilityIcon(a, s))
           Look.Color(r.name, line.untimed and C.INK or C.WHITE)
           r.spell = a.kind ~= "melee" and a.id or nil
-          r.name:SetText(name)
+          -- (what its first use in the recording left on whom, after its name; not where its facts below already say
+          -- on which kind of member it lands)
+          local left = L.AuraOn(a.aura) == nil and leftOn(line.first, name) or ""
+          r.name:SetText(left ~= "" and (name .. "|cff949494" .. left .. "|r") or name)
           -- (a cast the game's meter never named: as its cast bar called it, drawn)
           local look = not a.id and not a.cands and not (s and (s.label or s.icon)) and a.kind ~= "melee" and K.LookOf(m, a) or nil
           if look then
@@ -1265,6 +1529,23 @@ local function paintTimeline(m)
     r:Show()
     if open then openH = h end
     y = y + h
+  end
+  if own and (rows.gone or 0) > 0 then
+    -- (what was taken off the recording, and the way back)
+    n = n + 1
+    local r = row(n)
+    dress(r, "line")
+    r.line = nil
+    r:ClearAllPoints(); r:SetPoint("TOPLEFT", 0, -y); r:SetWidth(width)
+    r.at:SetText(""); showIcon(r.icon, false)
+    r.name:SetWidth(bx - 84); r.name:SetHeight(14)
+    r.name:SetText(rows.gone .. (rows.gone == 1 and " use taken off" or " uses taken off")); Look.Color(r.name, C.DIM)
+    r.small:SetText("")
+    if not W.backBtn then W.backBtn = button(W.child, "Bring back", 96, function() W.BringBack() end, "bring back what was taken off") end
+    W.backBtn:ClearAllPoints(); W.backBtn:SetPoint("TOPLEFT", r, "TOPLEFT", bx, -2); W.backBtn:Show()
+    r:SetHeight(28)
+    r:Show()
+    y = y + 28
   end
   if own then
     -- (the last line: when a call is said, and that what is missing can be added)
@@ -1359,6 +1640,9 @@ function W.AddPressed(line)
   if line.lastLine then
     local id, t0 = stretchOf(m, line.lastLine.t)
     W.NewReminder(id, math.floor(line.lastLine.t - t0 + 0.5), reminderName(line.lastLine), line.index)
+  elseif line.note then
+    -- (a moment of the recording, as a reminder at its time in its stretch)
+    W.NewReminder(line.phaseId or false, math.floor((line.at or 0) + 0.5), reminderName(line.note))
   else
     W.NewReminder(line.phase and line.phase.id or false)
   end
@@ -1461,11 +1745,17 @@ local function paintLast(m)
     for _, l in ipairs(lp.lines) do if l.dead then dead = dead + 1 end end
     local others = 0
     for _ in pairs(lp.from or {}) do others = others + 1 end
-    W.sum:SetText((lp.kill and "Kill in " or (m.boss and "Wipe after " or "Fight of ")) .. K.Clock(lp.dur)
+    local isIt = type(m.rec) == "table" and m.rec.when == lp.when
+    W.useLast:SetShown(own and not isIt)
+    W.sum:ClearAllPoints()
+    W.sum:SetPoint("TOPRIGHT", (own and not isIt) and -138 or -20, -55)
+    W.sum:SetWidth(width - ((own and not isIt) and 328 or 210))
+    W.sum:SetText((isIt and "The timeline" .. SEP or "") .. (lp.kill and "Kill in " or (m.boss and "Wipe after " or "Fight of ")) .. K.Clock(lp.dur)
       .. (dead > 0 and (SEP .. dead .. (dead == 1 and " death" or " deaths")) or "")
       .. (others > 0 and (SEP .. "with what " .. others .. (others == 1 and " other saw" or " others saw")) or ""))
   else
     W.sum:SetText("")
+    W.useLast:Hide()
   end
 end
 
@@ -1656,6 +1946,10 @@ local function build()
   W.addSpell:SetPoint("TOPRIGHT", -126, -50)
   W.sum = label(body, "dim", "RIGHT")
   W.sum:SetPoint("TOPRIGHT", -20, -55)
+  -- (the Last pull: this pull as the timeline's recording from here on)
+  W.useLast = button(body, "Use as timeline", 112, function() W.UseLast() end, "use the last pull as the timeline")
+  W.useLast:SetPoint("TOPRIGHT", -20, -50)
+  W.useLast:Hide()
   W.sum.mayCut = true
   W.tabRule = hairline(body)
   W.tabRule:SetPoint("TOPLEFT", RX, -73)
@@ -1843,7 +2137,7 @@ function W.Refresh(key)
   W.tabTime:SetShown(m ~= nil); W.tabLast:SetShown(m ~= nil and not m.shared); W.tabTac:SetShown(m ~= nil and not m.shared)
   W.tabTime:On(v == "time"); W.tabLast:On(v == "last"); W.tabTac:On(v == "tac")
   W.tabRule:SetShown(m ~= nil)
-  W.addPhase:Hide(); W.addSpell:Hide(); W.sum:Hide(); W.leader:Hide()
+  W.addPhase:Hide(); W.addSpell:Hide(); W.sum:Hide(); W.leader:Hide(); W.useLast:Hide()
   W.TacticBar(false)
   W.name:SetWidth(width); W.who:SetWidth(width); W.leader:SetWidth(width); W.empty:SetWidth(width)
   W.child:SetWidth(width)

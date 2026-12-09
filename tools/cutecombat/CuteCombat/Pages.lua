@@ -82,7 +82,7 @@ function W.Tactic(m)
                                 every = st.every, act = act, aim = aim, mark = mark, note = s and s.note, mine = false, unnamed = nameless(st.a, s) }
         end
       end
-    elseif not row.new and not row.newsp and not row.off then
+    elseif not row.new and not row.newsp and not row.off and not row.slim then
       local act, aim, mark = W.LineSet(m, row)
       local s = row.a and P.Ability(m, row.a) or nil
       local name = W.LineName(m, row)

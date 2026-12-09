@@ -105,6 +105,7 @@ function P.Touch(m)
   -- (warnings are on from your first change to a timeline, never from a look at it)
   if p.warn == nil then p.warn = true end
   p.edited = K.Time and K.Time() or 0
+  p.rev = (p.rev or 0) + 1
   if K.Share and K.Share.Changed then K.Share.Changed(m) end
 end
 local function nextId(p)
@@ -333,10 +334,35 @@ local function timerOf(state, gaps)
   if tm == nil then tm = K.Learn.TimerOf(gaps) or false; memo[gaps] = tm end
   return tm or nil
 end
+-- When each ability first comes in the mob's recording: P.RecFirst(m)[k] = { id = the phase it stands under (0: from
+-- the pull), t = seconds into that stretch }. The timeline shows the recording, so this is when a line's first use is
+-- expected, ahead of what was learned over all pulls: what is called is what is shown. Worked out once for a
+-- recording and a state of your phases (rec.rev, plan.rev), never kept in the saved data. nil: no recording (or a
+-- timeline you were sent, whose times are its author's)
+local recFirst = setmetatable({}, { __mode = "k" })
+function P.RecFirst(m)
+  local rec = type(m.rec) == "table" and type(m.rec.lines) == "table" and m.rec or nil
+  if not rec or m.shared then return nil end
+  local p = type(m.plan) == "table" and m.plan or nil
+  local c = recFirst[rec]
+  if c and c.rev == (rec.rev or 0) and c.prev == (p and p.rev or 0) and c.plan == p then return c.by end
+  local by = {}
+  local cuts = p and P.Cuts(m, rec.lines) or {}
+  for _, l in ipairs(rec.lines) do
+    if l.k and not by[l.k] then
+      local id, t0 = 0, 0
+      for _, cut in ipairs(cuts) do if cut.t <= l.t then id, t0 = cut.id, cut.t else break end end
+      by[l.k] = { id = id, t = l.t - t0 }
+    end
+  end
+  recFirst[rec] = { rev = rec.rev or 0, prev = p and p.rev or 0, plan = p, by = by }
+  return by
+end
 function P.Next(m, state, t, horizon)
   for i = #out, 1, -1 do out[i] = nil end
   horizon = horizon or 30
   local p = type(m.plan) == "table" and m.plan or nil
+  local recd = P.RecFirst(m)
   -- the phase the fight is in: the one that began last
   local curId, curAt
   for _, ph in ipairs(p and p.phases or {}) do
@@ -349,7 +375,13 @@ function P.Next(m, state, t, horizon)
       if not (s and s.off) then
         local last, eta = state.last[a], nil
         local seg = curId and a.ph and a.ph[curId] or nil
-        if seg then
+        -- (its first use in this stretch, where the recording has it there: the time the timeline shows)
+        local rf = recd and recd[a.k]
+        -- (seen already in this stretch: from the pull, any use at all, one from the moments before the clock too)
+        local seen = last ~= nil and (not curId or last >= curAt)
+        if rf and rf.id == (curId or 0) and not seen then
+          eta = (curAt or 0) + rf.t
+        elseif seg then
           -- (in a phase it was seen in before: its rhythm there, counted from the phase's start until it is used)
           if last and last >= curAt then
             local tm = timerOf(state, seg.gaps)
