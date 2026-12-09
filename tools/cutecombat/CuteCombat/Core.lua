@@ -5,7 +5,7 @@
 -- This file: the namespace, the guards for the client's secret values, the saved data, events and the slash command.
 -- The combat log (COMBAT_LOG_EVENT_UNFILTERED) is closed to addons on this client and is never registered.
 local ADDON, K = ...
-K.version = "0.7.3"
+K.version = "0.8.0"
 K.NAME = "Cute Combat"
 CuteCombat = K
 
@@ -134,7 +134,8 @@ end
 ----------------------------------------------------------------------------
 K.DEFAULTS = {
   where = "always", -- the overlay shows: "always", "instance" (dungeons and raids), "boss" (boss fights only), "never"
-  rows = 5,         -- casts shown at once, at most (1 to 8)
+  rows = 8,         -- rows of the casts overlay, at most (1 to 12)
+  keep = true,      -- the casts overlay keeps what happened: finished casts stay, debuffs on you are rows
   instants = false, -- instant casts too
   predict = true,   -- lines for what a known mob does next
   locked = true,    -- the overlay stays where it is (/ccombat move unlocks it)

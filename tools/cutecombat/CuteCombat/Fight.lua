@@ -105,6 +105,8 @@ function F.Aura(note)
   if not cur or #cur.auras >= 400 then return false end
   note.at = cur.start + note.t
   cur.auras[#cur.auras + 1] = note
+  -- (a row of the fight so far, on the casts overlay)
+  if K.Strip and K.Strip.Aura then K.Strip.Aura(note) end
   local now = K.Now() - cur.start
   local sent = K.Share and K.Share.For(F.Key()) or nil
   if sent then
@@ -587,6 +589,28 @@ local function finish(done, meter)
           -- (a crowd casting the same thing within a second and a half is one line with a count)
           if last and t - last.t <= 1.5 then last.n = last.n + 1
           else last = { t = t, k = g.abilK, n = 1 }; lines[#lines + 1] = last end
+        end
+      end
+    end
+    -- (the debuffs: on whom each landed and how many times over, on the line of what put it there: the latest line of
+    -- that ability that began before it, no longer ago than its cast lasts)
+    if res and res.marks and #res.marks > 0 then
+      local byK, lens = {}, {}
+      for _, l in ipairs(lines) do
+        local list = byK[l.k]
+        if not list then list = {}; byK[l.k] = list end
+        list[#list + 1] = l
+      end
+      for _, a in ipairs(m.abil) do lens[a.k] = (a.kind == "cast" or a.kind == "channel") and (a.len or 0) or 0 end
+      for _, x in ipairs(res.marks) do
+        local best
+        if x.mk == key then
+          for _, l in ipairs(byK[x.k] or {}) do
+            if l.t <= x.t + 0.5 and x.t - l.t <= (lens[x.k] or 0) + 1.6 and (not best or l.t > best.t) then best = l end
+          end
+        end
+        if best and not best.who and not best.on then
+          best.who, best.role, best.st, best.on, best.deb = x.who, x.role, x.st, (x.n or 1) > 1 and x.n or nil, x.deb
         end
       end
     end

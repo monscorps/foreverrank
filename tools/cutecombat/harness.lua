@@ -105,7 +105,7 @@ local function newClient(opt)
         elseif k == "IsShown" then return self.__shown
         elseif k == "SetText" then self.__text = issecret(a[1]) and ("<secret:" .. tostring(reveal(a[1])) .. ">") or (a[1] == nil and "" or tostring(a[1]))
         elseif k == "GetText" then return self.__text
-        elseif k == "SetTexture" then self.__tex = issecret(a[1]) and "<secret>" or a[1]
+        elseif k == "SetTexture" then self.__tex = issecret(a[1]) and ("<secret:" .. tostring(reveal(a[1])) .. ">") or a[1]
         elseif k == "SetHeight" then self.__h = a[1]
         elseif k == "GetHeight" then return self.__h or 0
         elseif k == "SetChecked" then self.__checked = a[1]
@@ -176,7 +176,7 @@ local function newClient(opt)
   env.IsInGroup = function() return (opt.party or 0) > 0 or opt.raid or false end
   env.PlaySound = function() c.sounds = c.sounds + 1 end
   env.GetNumGroupMembers = function() return c.members or 0 end
-  env.UnitGroupRolesAssigned = function(u) if u == "player" then return opt.role or "NONE" end return "NONE" end
+  env.UnitGroupRolesAssigned = function(u) if u == "player" then return opt.role or "NONE" end return (c.units[u] and c.units[u].role) or "NONE" end
   env.UnitIsDeadOrGhost = function(u) local x = c.units[u]; return x ~= nil and x.dead == true end
   -- (who leads: the player unless opt.leader is false; opt.assist; a raid's other members by c.units[...].leader/assist)
   env.UnitIsGroupLeader = function(u) if u == "player" then return opt.leader ~= false end local x = c.units[u]; return x ~= nil and x.leader == true end
@@ -498,6 +498,20 @@ local function newClient(opt)
         end
         local info = { isFullUpdate = false, addedAuras = { au } }
         if not auraEvent(unit, au) then c.fire("UNIT_AURA", unit, o.secretInfo and secret(info) or info) end
+      end
+    end)
+  end
+  -- a debuff that is on a member is put on once more at t: its count is n from then, and the game tells of the change
+  -- (updatedAuraInstanceIDs, where this client's event says anything)
+  function c.stack(t, unit, sp, n)
+    c.at(t, function()
+      for _, au in ipairs(c.auras[unit] or {}) do
+        if reveal(au.spellId) == sp.id then
+          au.applications = n
+          if opt.auraNoList or opt.auraSecretList then auraEvent(unit, au)
+          else c.fire("UNIT_AURA", unit, { isFullUpdate = false, updatedAuraInstanceIDs = { au.auraInstanceID } }) end
+          return
+        end
       end
     end)
   end
@@ -1121,6 +1135,7 @@ end)
 
 scenario("a pull of twenty: the overlay holds its rows: your target's cast, and one row with a count for the crowd", function()
   local c = newClient({})
+  c.K.Settings().keep = false -- (the overlay with what happened not kept: only what is being cast)
   local sp = c.spell(1301, "Fireball", 2, { school = 4 })
   local mine = c.mob("Flamecaller", { "target" })
   local crowd = {}
@@ -1163,6 +1178,7 @@ end)
 
 scenario("the overlay shows where you asked: boss fights only, never; instants only when asked; a quiet end when nothing was learned", function()
   local c = newClient({})
+  c.K.Settings().keep = false -- (the overlay with what happened not kept: only what is being cast)
   local sp = c.spell(1401, "Smash", 1.5, { school = 1 })
   local zap = c.spell(1402, "Zap", 0, { school = 8 })
   local mob = c.mob("Ogre", { "target" })
@@ -2335,6 +2351,7 @@ end)
 
 scenario("a sample out of a fight: /ccombat test shows made-up casts and a warning for sixteen seconds, learns nothing, and a real pull ends it", function()
   local c = newClient({})
+  c.K.Settings().keep = false -- (the overlay with what happened not kept: only what is being cast)
   c.env.SlashCmdList.CUTECOMBAT("test")
   local strip = c.env.CuteCombatStrip
   c.to(c.clock + 2); c.update()
@@ -2342,7 +2359,7 @@ scenario("a sample out of a fight: /ccombat test shows made-up casts and a warni
   local names, nexts = {}, {}
   for _, r in ipairs(c.K.Strip.rows) do if r:IsShown() then names[#names + 1] = r.name:GetText() .. r.count:GetText() end end
   for _, r in ipairs(c.K.Strip.nrows) do if r:IsShown() then nexts[#nexts + 1] = r.name:GetText() .. " " .. r.when:GetText() end end
-  check(table.concat(names, " | ") == "Fireballx12 | Shadow Bolt Volley", "the casts: " .. table.concat(names, " | "))
+  check(table.concat(names, " | ") == "Shadow Bolt Volley | Fireballx12", "the casts, the oldest first: " .. table.concat(names, " | "))
   check(c.env.CuteCombatNext:IsShown() and table.concat(nexts, " | ") == "Move: Flame Wave 6 | Adds: Adds spawn 14 | Kick: Dark Mending 1:13",
     "the timeline, its own overlay: three to come with their countdowns: " .. table.concat(nexts, " | "))
   c.to(c.clock + 2); c.update()
@@ -2602,7 +2619,7 @@ scenario("four different mobs, one of them a caster, the game's meter switched o
   -- the log: the cast the meter never named reads as the game showed it, name and icon
   c.K.Window.Open("n:Defias Conjurer", "abil")
   local r = winRow(c.K.Window, function(x) return x.line.a ~= nil end)
-  check(r and r.name:GetText() == "<secret:Shadow Bolt>" and r.icon.__tex == "<secret>", "the card's row is the game's own name and icon: " .. tostring(r and r.name:GetText()))
+  check(r and r.name:GetText() == "<secret:Shadow Bolt>" and tostring(r.icon.__tex):find("^<secret:") ~= nil, "the card's row is the game's own name and icon: " .. tostring(r and r.name:GetText()))
   -- said once, and the game's setting can be turned on from here
   local told = 0
   for _, line in ipairs(c.chat) do if line:find("damage meter is off", 1, true) then told = told + 1 end end
@@ -2680,6 +2697,7 @@ end)
 
 scenario("the overlay's rows are full of casts that matter: an ordinary mob's cast gets none, and gives its own up to one that matters", function()
   local c = newClient()
+  c.K.Settings().keep = false -- (the overlay with what happened not kept: only what is being cast)
   c.K.Settings().rows = 3
   local eb = c.spell(911, "Elite Bolt", 4, { school = 32 })
   local ib = c.spell(912, "Imp Bolt", 4, { school = 4 })
@@ -3194,6 +3212,7 @@ end)
 
 scenario("the casts overlay keeps true: a crowd's row takes the next cast's name, a freed row goes to a cast that waited, no row outlives its cast", function()
   local c = newClient()
+  c.K.Settings().keep = false -- (the overlay with what happened not kept: only what is being cast)
   c.K.Settings().rows = 2
   local a = c.spell(911, "Fireball", 3, { school = 4 })
   local b = c.spell(912, "Frostbolt", 6, { school = 16 })
@@ -3221,7 +3240,7 @@ scenario("the casts overlay keeps true: a crowd's row takes the next cast's name
   c.finish()
   noErrors(c)
   check(crowd == "<secret:Frostbolt>", "the imps' row, the first imp's cast over: the second's spell by its own name: " .. tostring(crowd))
-  check(full == "<secret:Frostbolt> | <secret:Fireball>", "two elites hold both rows: " .. tostring(full))
+  check(full == "<secret:Fireball> | <secret:Frostbolt>", "two elites hold both rows, the older first: " .. tostring(full))
   check(freed and freed:find("<secret:Frostbolt>", 1, true) and select(2, freed:gsub("Frostbolt", "")) == 2, "an elite's cast over: the whelp's cast, still going, has the row: " .. tostring(freed))
   check(stuck == "", "the plate gone in the middle of a cast: no row left behind: '" .. tostring(stuck) .. "'")
 end)
@@ -5525,6 +5544,143 @@ scenario("a disease given its own line by its id says what was seen of it at onc
   local words = row and row.small:GetText() or ""
   check(words == "Disease  ·  lasts 18 s  ·  14 a tick", "its line (0.7.2: \"debuff · no cast seen yet\"): " .. words)
   noErrors(c)
+end)
+
+
+----------------------------------------------------------------------------
+-- 0.8.0: the fight writes its own timeline (the owner: "i want a timeline being built while i do the encounter of
+-- what happened so far.. casts is good but initially casts was a timeline as it should be really"; "we need to know
+-- when a tank get sunder armor, fire debuff etc")
+----------------------------------------------------------------------------
+-- the casts overlay as it reads: a row is its time, its name, its count, on whom, and what stands at its right end
+local function stripSoFar(c)
+  local out = {}
+  for _, r in ipairs(c.K.Strip.rows) do
+    if r:IsShown() then
+      local parts = { r.at:GetText(), (r.name:GetText():gsub("<secret:(.-)>", "%1")) }
+      for _, fs in ipairs({ r.count, r.who, r.when }) do if fs:GetText() ~= "" then parts[#parts + 1] = fs:GetText() end end
+      out[#out + 1] = table.concat(parts, " ")
+    end
+  end
+  return table.concat(out, " | ")
+end
+scenario("the casts overlay is the fight so far: what was cast stays with its time, the oldest at the top; a debuff on one of you is a row, with on whom and how many times over", function()
+  local c = newClient({ party = 2 })
+  c.units.party1.role = "TANK"
+  local wave = c.spell(8601, "Flame Wave", 2, { school = 4 })
+  local bolt = c.spell(8602, "Shadow Bolt", 3, { school = 32 })
+  local sunder = c.spell(8603, "Sunder Armor", 0, { school = 1 })
+  local scorch = c.spell(8604, "Scorch", 0, { school = 4 })
+  local mob = c.mob("Warlord", { "target" }, { class = "elite" })
+  c.fire("PLAYER_TARGET_CHANGED")
+  local at = {}
+  c.pull(40)
+  c.cast(5, mob, wave, { hits = { { "player", 300 } } })
+  c.cast(10, mob, bolt, { cutAt = 1.2 })
+  c.debuff(12, "party1", sunder, { from = mob, dur = 30, stacks = 1 })
+  c.stack(16, "party1", sunder, 2)
+  c.debuff(18, { "player", "party2" }, scorch, { from = mob, kind = "Magic", dur = 8 })
+  c.stack(20, "party1", sunder, 3)
+  c.cast(21, mob, wave, { hits = { { "player", 300 } } })
+  c.at(22, function() c.update(); at.full = stripSoFar(c) end)
+  -- (four rows only: the oldest of what happened go, the cast under way stays)
+  c.at(22.2, function() c.K.Settings().rows = 4; c.K.Strip.Refresh() end)
+  c.cast(24, mob, bolt, { hits = { { "player", 500 } } })
+  c.at(25, function() c.update(); at.four = stripSoFar(c) end)
+  c.melee(mob, 1, 38, 2, "party1", 40)
+  c.finish()
+  noErrors(c)
+  check(at.full == "0:05 Flame Wave 2 | 0:10 Shadow Bolt cut | 0:12 Sunder Armor Mate1 | 0:16 Sunder Armor Mate1 (2) | 0:18 Scorch Ysolde +1 | 0:20 Sunder Armor Mate1 (3) | 0:21 Flame Wave 1",
+    "the fight so far at 0:22: " .. tostring(at.full))
+  check(at.four == "0:18 Scorch Ysolde +1 | 0:20 Sunder Armor Mate1 (3) | 0:21 Flame Wave 2 | 0:24 Shadow Bolt 1", "with four rows the newest four stand, the oldest gone: " .. tostring(at.four))
+  -- after the fight: the record's lines say on whom, and the debuff is learned with each time it was put on
+  local m = c.mobEntry("n:Warlord")
+  local sa
+  for _, a in ipairs(m.abil) do if a.id == 8603 then sa = a end end
+  check(sa and sa.kind == "aura" and sa.casts == 3 and sa.aura and sa.aura.stacks == 3, "Sunder Armor: put on three times, up to 3: " .. tostring(sa and sa.casts) .. " / " .. tostring(sa and sa.aura and sa.aura.stacks))
+  local W = c.K.Window
+  W.Open("n:Warlord", "last")
+  local words = {}
+  for _, r in ipairs(winRows(W)) do
+    local t = r.name:GetText()
+    if t:find("Sunder Armor", 1, true) or t:find("Scorch", 1, true) then words[#words + 1] = r.at:GetText() .. " " .. t end
+  end
+  check(table.concat(words, " | ") == "0:12 Sunder Armor  ·  on tank Mate1 | 0:16 Sunder Armor  ·  on tank Mate1 (2) | 0:18 Scorch  ·  on Ysolde +1 | 0:20 Sunder Armor  ·  on tank Mate1 (3)",
+    "the Last pull says on whom: " .. table.concat(words, " | "))
+  check(#layoutProblems(c, W.frame) == 0, "nothing cut in the Last pull: " .. table.concat(layoutProblems(c, W.frame), "; "))
+  -- the choice off: only what is being cast, as before; debuffs are not rows
+  local d = newClient({ party = 2 })
+  d.K.Settings().keep = false
+  local dw = d.spell(8601, "Flame Wave", 2, { school = 4 })
+  local ds = d.spell(8603, "Sunder Armor", 0, { school = 1 })
+  local dm = d.mob("Warlord", { "target" }, { class = "elite" })
+  d.fire("PLAYER_TARGET_CHANGED")
+  local off
+  d.pull(30)
+  d.cast(5, dm, dw, { hits = { { "player", 300 } } })
+  d.debuff(12, "party1", ds, { from = dm, dur = 30, stacks = 1 })
+  d.cast(14, dm, dw, { hits = { { "player", 300 } } })
+  d.at(15, function() d.update(); off = stripSoFar(d) end)
+  d.finish()
+  noErrors(d)
+  check(off == "0:14 Flame Wave 1", "\"Keep what happened\" off: only the cast under way: " .. tostring(off))
+end)
+
+scenario("a debuff that stacks: each time it is put on again is noted, with its count, however the game tells of debuffs; one that does not stack is not read again", function()
+  for _, way in ipairs(WAYS) do
+    local c = newClient(with(way))
+    c.units.party1.role = "TANK"
+    local sunder = c.spell(8603, "Sunder Armor", 0, { school = 1 })
+    local hex = c.spell(8605, "Hex", 0, { school = 32 })
+    local mob = c.mob("Warlord", { "target" }, { class = "elite" })
+    c.fire("PLAYER_TARGET_CHANGED")
+    local notes, reads0, reads1 = nil, nil, nil
+    c.pull(30)
+    c.melee(mob, 1, 28, 2, "party1", 40)
+    c.debuff(5, "party1", sunder, { from = mob, dur = 30, stacks = 1 })
+    c.debuff(6, "player", hex, { from = mob, kind = "Curse", dur = 30 })
+    c.stack(9, "party1", sunder, 2)
+    c.stack(13, "party1", sunder, 3)
+    -- (the hex, which does not stack, is told as changed: nothing of it is read again, nothing noted)
+    c.at(15, function() reads0 = (c.auraOneReads or 0) + (c.auraReads or 0) end)
+    c.at(15.5, function()
+      local au = c.auras.player[1]
+      if way[2].auraNoList then c.fire("UNIT_AURA", "player") else c.fire("UNIT_AURA", "player", { isFullUpdate = false, updatedAuraInstanceIDs = { au.auraInstanceID } }) end
+    end)
+    c.at(16, function() reads1 = (c.auraOneReads or 0) + (c.auraReads or 0) end)
+    -- (it falls to one and climbs again: counted on from there)
+    c.stack(18, "party1", sunder, 1)
+    c.stack(21, "party1", sunder, 2)
+    c.at(29, function()
+      local out = {}
+      for _, n in ipairs(c.K.Fight.cur.auras) do
+        out[#out + 1] = ("%s@%.0f%s%s"):format(n.name, n.t, n.stacks and (" (" .. n.stacks .. ")") or "", n.role and (" " .. n.role .. " " .. tostring(n.who)) or "")
+      end
+      notes = table.concat(out, ", ")
+    end)
+    c.finish()
+    noErrors(c)
+    check(notes == "Sunder Armor@5 tank Mate1, Hex@6, Sunder Armor@9 (2) tank Mate1, Sunder Armor@13 (3) tank Mate1, Sunder Armor@21 (2) tank Mate1", way[1] .. ": " .. tostring(notes))
+    if not way[2].auraNoList then check(reads1 == reads0, way[1] .. ": a change to one that does not stack costs no read: " .. tostring(reads0) .. " -> " .. tostring(reads1)) end
+  end
+end)
+
+scenario("the record says what a cast put on whom: a boss's wave that scorches two of you, the tank among them", function()
+  local a, m, boss = leaderWithBoss({})
+  a.units.raid2.role = "TANK"
+  local scorch = a.spell(8604, "Scorch", 0, { school = 4 })
+  a.pull(60, ENC)
+  for i = 0, 1 do
+    a.cast(20 + i * 20, boss, a.spells[2201], { hits = { { "raid3", 900 } } })
+    a.debuff(22.3 + i * 20, { "raid3", "raid2" }, scorch, { from = boss, kind = "Magic", dur = 8 })
+  end
+  a.finish()
+  noErrors(a)
+  local W = a.K.Window
+  W.Open("e:9600", "last")
+  local rows = {}
+  for _, r in ipairs(winRows(W)) do if r.name:GetText():find("Flame Wave", 1, true) then rows[#rows + 1] = r.at:GetText() .. " " .. r.name:GetText() end end
+  check(table.concat(rows, " | ") == "0:20 Flame Wave  ·  Scorch on tank Orren +1 | 0:40 Flame Wave  ·  Scorch on tank Orren +1", "the wave's lines: " .. table.concat(rows, " | "))
 end)
 
 print(("%d checks, %d failed"):format(checks, failures))

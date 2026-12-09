@@ -381,7 +381,7 @@ end
 -- Options: five groups that fold; a closed group says in one line where its settings stand
 ----------------------------------------------------------------------------
 local WHERE = { { "always", "Always" }, { "instance", "In dungeons and raids" }, { "boss", "Boss fights only" }, { "never", "Never" } }
-local ROWS = { { 3, "3" }, { 5, "5" }, { 8, "8" } }
+local ROWS = { { 3, "3" }, { 5, "5" }, { 8, "8" }, { 12, "12" } }
 local CHAT_WHAT = { { "act", "Lines with a call, and phases" }, { "mine", "My reminders and phases" }, { "all", "Everything on the timeline" } }
 local CHAT_CHAN = { { "RAID", "Raid chat" }, { "RAID_WARNING", "Raid warning" } }
 local CHAT_GAP = { { 0, "No gap" }, { 3, "3 s" }, { 5, "5 s" }, { 10, "10 s" } }
@@ -430,10 +430,11 @@ function W.BuildOptions(v)
   end
   local strip = function() K.Strip.Refresh() end
   local g = group("overlay", "The overlays", function(x)
-    return textOf(WHERE, x.where) .. SEP .. (x.rows or 5) .. " cast rows" .. (x.instants and (SEP .. "instants") or "") .. (x.predict and (SEP .. "the timeline") or "")
+    return textOf(WHERE, x.where) .. SEP .. (x.rows or 8) .. " rows" .. (x.keep ~= false and (SEP .. "what happened stays") or "") .. (x.instants and (SEP .. "instants") or "") .. (x.predict and (SEP .. "the timeline") or "")
   end)
   row(g, "Show them", WHERE, "where", 180, strip)
-  row(g, "Cast rows", ROWS, "rows", 60, strip)
+  row(g, "Rows", ROWS, "rows", 60, strip)
+  check(g, "Keep what happened: finished casts, debuffs on you", "keep", strip)
   check(g, "Instant casts too", "instants", strip)
   check(g, "The timeline overlay: what comes next", "predict", strip)
   local move = button(g.box, "", 150, function() s().locked = not s().locked; K.Strip.Refresh(); W.Refresh() end, "options: move the overlays")

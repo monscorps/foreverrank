@@ -592,3 +592,50 @@ held, none refuted, all in what 0.7.2 itself added. Each fixed and kept as a sce
   3 s" after it happened). It is dropped when its ability was seen since it was held.
 - **A disease given its own line** read "debuff · no cast seen yet" until the next pull. It takes what the game
   showed of the debuff from the ability that puts it on, and says what it does a tick.
+
+## 0.8.0 (2026-12-09, night): the fight writes its own timeline
+
+The owner, in their words: "how do we solve the fact that i want a timeline being 'built' while i do the encounter
+of what happened so far.. casts is good but initially casts was a timeline as it should be really.. the 'timeline'
+is the boss tactic when encounter is recorded once with or without modifications to it"; then, to the proposal:
+"great yes, we need to know when a tank get sunder armor, fire debuff etc"; "build it".
+
+The design they agreed to, in three steps:
+
+1. **The overlay is the fight so far** (this version). What 0.1.0's overlay was (a running list, newest cast with its
+   time) plus what 0.6.0 added (what comes next).
+2. **The Timeline tab is the recording**: every use at its time, in order, from the first full pull; an ability's
+   first use carries its call, later uses are slim rows; a longer pull only adds past its end, nothing you changed is
+   overwritten, "Record again" replaces it. Today's one-line-an-ability list goes away; its facts stay on each
+   ability's first row. NOT BUILT YET.
+3. **The next pull follows the recording**: each line is expected where the recording has it, counted from the line
+   before it, so a boss with a fixed script but no steady rhythm gets its calls beforehand. NOT BUILT YET.
+
+### Step 1, as built
+
+- **Strip.lua**: the casts overlay keeps what happened. Rows stand oldest first; each has its time in the pull in a
+  column of its own (the Timeline overlay's rows too: placed one under the other they read as one timeline). A
+  finished cast stays, dimmed, with how it ended (its length, or "cut" in red); an instant, where instants are shown,
+  is a row at once. A crowd's finished row says how many of them there were at most. At most `rows` rows (now 3, 5,
+  8 or 12; 8 where nothing was chosen): what is finished gives its row up first, the oldest of it, so a cast under
+  way that matters always has one. Options: "Keep what happened" (on); off, it is the overlay of 0.6. The overlay is
+  20 px wider (240). Ten paints a second touch a row only when its place, alpha or bar is another one.
+- **A debuff on one of you is a row** (amber): its name and icon (plain), on whom ("Orren", "Orren +1", "3 of you"),
+  how many times over ("(3)"). `Strip.Aura(note)`, told by `Fight.Aura`.
+- **Auras.lua**: a note says on whom (`who`, the first of you; a tank among those it landed on in the same moment is
+  the one named) and their role (`role`: tank or healer, from UnitGroupRolesAssigned; your own from Options). A
+  debuff that stacks (the game counts its applications from 1; 0 means it does not stack) is followed while it is on
+  a member (`cur.stk`): each time its count goes up it was put on again, and that is a note like a landing, with
+  `stacks`. Told by `updatedAuraInstanceIDs` where the event says anything; found by reading the followed ones
+  again on a look. One that does not stack is never read again.
+- **The record**: `Learn.Auras` hands back on whom each note landed (`res.marks`), and the pull's lines carry it
+  (`who`, `role`, `st`, `on`, and `deb` when the line is the cast that put the debuff there). Last pull reads
+  "Sunder Armor · on tank Orren (3)", "Flame Wave · Scorch on tank Orren +1". Members' names are kept in the saved
+  last pull as a death's already was; nothing of it is uploaded (the uploader sends the diag and the errors only).
+- **Calls**: a debuff put on again counts as that line seen once more, as its first landing does. A call "from N
+  stacks" is not built.
+- **Pictures**: `window_pics.py` draws the two overlays 42 s into a pull from their real layout (it honours alpha
+  now, and the mock keeps what a secret texture was, for the picture only); `--page` writes them into mock.html, so
+  nothing but the warning line is drawn by hand any more.
+- 830 checks. Not run in the game.
+

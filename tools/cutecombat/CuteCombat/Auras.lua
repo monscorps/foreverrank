@@ -43,8 +43,72 @@ local function caster(unit)
   return nil
 end
 
--- (the fight's last note of each spell, cur.folds[spell] = { note, at, src, who = { [unit] }, kept = notes of it }:
--- kept on the fight, so it goes with it)
+-- which one it is: the game's own number for this very debuff; where it gives none, its spell
+local function keyOf(au)
+  local inst, id = plain(au.auraInstanceID), plain(au.spellId)
+  return (type(inst) == "number" and inst) or (type(id) == "number" and ("s" .. id)) or nil
+end
+-- who a member is, for a note: their name, and "tank" or "healer" when the game (or, for you, your own choice) says
+local ROLE = { TANK = "tank", HEALER = "healer", tank = "tank", healer = "healer" }
+local function whoIs(unit)
+  local name = K.Ask(UnitName, unit)
+  local role
+  if unit == "player" then role = ROLE[K.Me().role or ""]
+  elseif type(UnitGroupRolesAssigned) == "function" then role = ROLE[K.Ask(UnitGroupRolesAssigned, unit) or ""] end
+  return type(name) == "string" and name ~= "" and name or nil, role
+end
+-- A debuff that stacks (the game counts its applications from 1; one that does not stack says 0) is followed while
+-- it is on a member, cur.stk[unit][key] = { n, src }: each time its count goes up it was put on again, and that is a
+-- note too ("Sunder Armor on the tank, 3")
+local function follow(cur, unit, key, n, src)
+  if not key or type(n) ~= "number" or n < 1 then return end
+  cur.stk = cur.stk or {}
+  local t = cur.stk[unit]
+  if not t then t = {}; cur.stk[unit] = t end
+  local e = t[key]
+  if e then e.n = n else t[key] = { n = n, src = src } end
+end
+-- one landing kept: with the same spell on others of you in this moment it is their note, counted; else a note of
+-- its own. (cur.folds[spell] = { note, at, src, who = { [unit] }, kept = notes of it }: kept on the fight, so it
+-- goes with it.) stacks: how many times it is on them now, for one that stacks
+local function keep(cur, unit, au, id, name, src, info, hidden, byLook, stacks)
+  local s = A.stats
+  local now = K.Now()
+  local f = cur.folds and cur.folds[id]
+  if f and now - f.at <= A.FOLD and f.src == src and not f.who[unit] then
+    -- (one more of you, the same moment: the note it began counts them. The moment runs on from the latest of you,
+    -- so one that spreads member to member is one note. A tank among them is the one it names)
+    f.at = now
+    f.who[unit] = true
+    f.note.n = f.note.n + 1
+    if stacks and stacks > (f.note.stacks or 1) then f.note.stacks = stacks end
+    if f.note.role ~= "tank" then
+      local who, role = whoIs(unit)
+      if role == "tank" then f.note.who, f.note.role = who, role end
+    end
+    if hidden then s.auraSecret = s.auraSecret + 1 end
+    return
+  end
+  -- (past the fight's cap or the spell's own: counted, /ccombat diag)
+  if #cur.auras >= A.MAX or (f and f.kept >= A.PER_SPELL) then s.auraCapped = s.auraCapped + 1 return end
+  local kind, dur, icon = plain(au.dispelName), plain(au.duration), plain(au.icon)
+  if not hidden and (isSecret(au.dispelName) or isSecret(au.duration) or isSecret(au.icon) or isSecret(au.applications)) then hidden = true end
+  if hidden then s.auraSecret = s.auraSecret + 1 end
+  local who, role = whoIs(unit)
+  local note = { t = now - cur.start, id = id, name = type(name) == "string" and name ~= "" and name or nil,
+                 kind = type(kind) == "string" and kind ~= "" and kind or nil, src = src,
+                 dur = type(dur) == "number" and dur > 0 and dur or nil, n = 1,
+                 icon = (type(icon) == "number" or type(icon) == "string") and icon or nil,
+                 stacks = stacks and stacks > 1 and stacks or nil, who = who, role = role }
+  cur.folds = cur.folds or {}
+  cur.folds[id] = { note = note, at = now, src = src, who = { [unit] = true }, kept = (f and f.kept or 0) + 1 }
+  s.auras = s.auras + 1
+  if byLook then s.auraByLook = s.auraByLook + 1 end
+  if not src then s.auraNoSrc = s.auraNoSrc + 1 end
+  -- (the caster is in this fight: told as a cast tells it, unless the fight knows it already)
+  if src and not cur.casters[src] then K.Fight.Mob(info or { name = src }) end
+  K.Fight.Aura(note)
+end
 local function added(cur, unit, au, harmful)
   local s = A.stats
   if isSecret(au) then s.auraSecret = s.auraSecret + 1 return end
@@ -76,35 +140,24 @@ local function added(cur, unit, au, harmful)
   end
   local src, info
   if type(from) == "string" and from ~= "" then src, info = caster(from) end
-  local now = K.Now()
-  local f = cur.folds and cur.folds[id]
-  if f and now - f.at <= A.FOLD and f.src == src and not f.who[unit] then
-    -- (one more of you, the same moment: the note it began counts them. The moment runs on from the latest of you,
-    -- so one that spreads member to member is one note)
-    f.at = now
-    f.who[unit] = true
-    f.note.n = f.note.n + 1
-    if hidden then s.auraSecret = s.auraSecret + 1 end
-    return
-  end
-  -- (past the fight's cap or the spell's own: counted, /ccombat diag)
-  if #cur.auras >= A.MAX or (f and f.kept >= A.PER_SPELL) then s.auraCapped = s.auraCapped + 1 return end
-  local kind, dur, icon, stacks = plain(au.dispelName), plain(au.duration), plain(au.icon), plain(au.applications)
-  if not hidden and (isSecret(au.dispelName) or isSecret(au.duration) or isSecret(au.icon) or isSecret(au.applications)) then hidden = true end
-  if hidden then s.auraSecret = s.auraSecret + 1 end
-  local note = { t = now - cur.start, id = id, name = type(name) == "string" and name ~= "" and name or nil,
-                 kind = type(kind) == "string" and kind ~= "" and kind or nil, src = src,
-                 dur = type(dur) == "number" and dur > 0 and dur or nil, n = 1,
-                 icon = (type(icon) == "number" or type(icon) == "string") and icon or nil,
-                 stacks = type(stacks) == "number" and stacks > 1 and stacks or nil }
-  cur.folds = cur.folds or {}
-  cur.folds[id] = { note = note, at = now, src = src, who = { [unit] = true }, kept = (f and f.kept or 0) + 1 }
-  s.auras = s.auras + 1
-  if harmful then s.auraByLook = s.auraByLook + 1 end
-  if not src then s.auraNoSrc = s.auraNoSrc + 1 end
-  -- (the caster is in this fight: told as a cast tells it, unless the fight knows it already)
-  if src and not cur.casters[src] then K.Fight.Mob(info or { name = src }) end
-  K.Fight.Aura(note)
+  local stacks = plain(au.applications)
+  stacks = type(stacks) == "number" and stacks or nil
+  follow(cur, unit, keyOf(au), stacks, src)
+  keep(cur, unit, au, id, name, src, info, hidden, harmful, stacks)
+end
+-- a debuff that is followed, read again: put on once more when its count went up
+local function again(cur, unit, key, au)
+  local t = cur.stk and cur.stk[unit]
+  local e = t and t[key]
+  if not e or isSecret(au) or type(au) ~= "table" then return end
+  local n = plain(au.applications)
+  if type(n) ~= "number" or n < 1 then return end
+  local was = e.n
+  e.n = n
+  if n <= was then return end -- (fewer: some fell off; it counts on from there)
+  local id, name = plain(au.spellId), plain(au.name)
+  if type(id) ~= "number" then return end
+  keep(cur, unit, au, id, name, e.src, nil, false, false, n)
 end
 
 -- A member's debuffs as the game has them, looked through when the event does not say what was added (a client that
@@ -120,11 +173,6 @@ end
 --   Nothing is made for a look but the game's own answers: a member's two sets of numbers are used in turn.
 local LOOK_GAP, LOOK_MOST = 0.25, 64
 local buf = {} -- (a look's new ones, until all of it is read: nothing is noted from half a look)
--- which one it is: the game's own number for this very debuff; where it gives none, its spell
-local function keyOf(au)
-  local inst, id = plain(au.auraInstanceID), plain(au.spellId)
-  return (type(inst) == "number" and inst) or (type(id) == "number" and ("s" .. id)) or nil
-end
 -- the game's list of the numbers of a member's debuffs; nil where it cannot be used (and from then on, this session)
 local function idList(unit)
   if A.noIds then return nil end
@@ -151,6 +199,7 @@ local function sameMember(cur, unit)
   if cur.who[unit] ~= nil or (cur.looked and cur.looked[unit]) then
     if cur.looked then cur.looked[unit] = nil end
     if cur.noted then cur.noted[unit] = nil end
+    if cur.stk then cur.stk[unit] = nil end
   end
   cur.who[unit] = guid
 end
@@ -188,11 +237,16 @@ local function look(cur, unit, base)
     local ok, au = pcall(byIndex, unit, 1, "HARMFUL")
     if ok and au ~= nil then A.noIds = "it said none when there was one"; list = nil end
   end
+  local stk = cur.stk and cur.stk[unit]
   if list then
     for i = 1, #list do
       local key = list[i]
       seen[key] = true
-      if not (was and was[key]) and not (told and told[key]) then
+      if stk and stk[key] and not base then
+        -- (one that stacks, known already: has it been put on again)
+        local ok, au = pcall(UA.GetAuraDataByAuraInstanceID, unit, key)
+        if ok then again(cur, unit, key, au) end
+      elseif not (was and was[key]) and not (told and told[key]) then
         local ok, au = pcall(UA.GetAuraDataByAuraInstanceID, unit, key)
         if ok and isSecret(au) then
           -- (the list is plain and what it lists is not: one by one, then, from here on. This look begins again)
@@ -224,7 +278,8 @@ local function look(cur, unit, base)
         local key = keyOf(au)
         if key then
           seen[key] = true
-          if not (was and was[key]) and not (told and told[key]) then n = n + 1; buf[n] = au end
+          if stk and stk[key] and not base then again(cur, unit, key, au)
+          elseif not (was and was[key]) and not (told and told[key]) then n = n + 1; buf[n] = au end
         end
       end
     end
@@ -232,6 +287,7 @@ local function look(cur, unit, base)
     if not whole then seen.part = true; s.auraCapped = s.auraCapped + 1 end
   end
   cur.spare[unit], cur.looked[unit] = was, seen
+  if stk and not seen.part then for key in pairs(stk) do if not seen[key] then stk[key] = nil end end end
   local sure = not seen.part and not (was and was.part)
   for i = 1, n do
     local au = buf[i]
@@ -289,11 +345,29 @@ local function onAura(unit, info)
   sameMember(cur, unit)
   -- (what left them is forgotten: the fight remembers of a member no more than is on them)
   local told = cur.noted and cur.noted[unit]
+  local stk = cur.stk and cur.stk[unit]
   local gone = info.removedAuraInstanceIDs
-  if told and not isSecret(gone) and type(gone) == "table" then
+  if (told or stk) and not isSecret(gone) and type(gone) == "table" then
     for i = 1, #gone do
       local id = plain(gone[i])
-      if id ~= nil then told[id] = nil end
+      if id ~= nil then
+        if told then told[id] = nil end
+        if stk then stk[id] = nil end
+      end
+    end
+  end
+  -- (one that stacks and is followed, told as changed: read again, by its number; where that read is not to be had,
+  -- with a look)
+  local upd = info.updatedAuraInstanceIDs
+  if stk and not isSecret(upd) and type(upd) == "table" then
+    local one = C_UnitAuras and C_UnitAuras.GetAuraDataByAuraInstanceID
+    for i = 1, #upd do
+      local id = plain(upd[i])
+      if id ~= nil and stk[id] then
+        if type(one) ~= "function" or A.noIds then look(cur, unit) break end
+        local ok, au = pcall(one, unit, id)
+        if ok then again(cur, unit, id, au) end
+      end
     end
   end
   if type(list) ~= "table" then return end

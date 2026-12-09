@@ -15,7 +15,7 @@ A report from a player is first reproduced against the shipped code, then kept a
 harness.lua). `parked/` holds work that is not loaded (Signals.lua: boss emotes and tank swaps as triggers) and the
 window's design (window-redesign/: four designs, the judges, the chosen spec).
 
-| `python3 -I tools/cutecombat/window_pics.py [dir]` | pictures of every view of the window, drawn from its real layout (the harness's rectangles); `--page` also writes the window into mock.html |
+| `python3 -I tools/cutecombat/window_pics.py [dir]` | pictures of every view of the window and of the two overlays in a fight, drawn from their real layout (the harness's rectangles); `--page` also writes the window and the overlays into mock.html |
 | `python3 -I tools/cutecombat/render.py` | the page's picture, mock.html to addons/cute/img/combat.webp (headless Chrome) |
 | `python3 tools/cutecombat/make_logo.py` | its emblem, Cute's girl on a storm-violet aura, from Cute's art (not with -I: Pillow, numpy, scipy) |
 

@@ -15,7 +15,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 CHROME = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
 ICONS = {  # the mock gives spell 4101 the texture 130000 + 4101: its icon on Wowhead's image CDN, as the site's
     4101: "spell_fire_selfdestruct", 4102: "spell_shadow_shadowbolt", 4103: "spell_fire_fireball02", 4104: "spell_fire_fireshield",
-    4105: "spell_fire_soulburn", 4106: "spell_fire_meteorstorm", "note": "inv_misc_note_01", "melee": "ability_meleedamage", "question": "inv_misc_questionmark",
+    4105: "spell_fire_soulburn", 4106: "spell_fire_meteorstorm", 4107: "ability_warrior_sunder", "note": "inv_misc_note_01", "melee": "ability_meleedamage", "question": "inv_misc_questionmark",
 }
 MARK = {1: "background:#f2d22e;clip-path:polygon(50% 0,62% 36%,100% 38%,70% 60%,80% 100%,50% 76%,20% 100%,30% 60%,0 38%,38% 36%)",
         2: "background:#f08c28;border-radius:50%", 3: "background:#b05ad8;transform:rotate(45deg) scale(.72)",
@@ -81,6 +81,12 @@ scenario("pictures of the window", function()
       while p do if p.__shown == false then return false end if p == root then return true end p = p.__parent end
       return false
     end
+    -- (how much of it shows: its own alpha and every frame's above it; nothing at all is not drawn)
+    local function alphaOf(o)
+      local a, p = 1, o
+      while p do a = a * (type(p.__alpha) == "number" and p.__alpha or 1); if p == root then break end; p = p.__parent end
+      return a
+    end
     local function clipOf(o)
       local p = o.__parent
       while p and p ~= root do if p.__kind == "ScrollFrame" then return p end p = p.__parent end
@@ -94,13 +100,14 @@ scenario("pictures of the window", function()
         elseif kind == "FontString" and (o.__text or "") ~= "" then what = "text"
         elseif kind == "EditBox" then what = "EditBox"
         elseif o.__bdc then what = "box" end
+        if what and alphaOf(o) <= 0 then what = nil end
         if what then
           local ok, l, r, t, b = pcall(rectOf, o, root)
           if ok and l then
             local cl, cr, ct, cb = rectOf(clipOf(o), root)
             if not (r < cl or l > cr or t < cb or b > ct) then
-              items[#items + 1] = ('{"k":"%s","d":%d,"l":%.1f,"r":%.1f,"t":%.1f,"b":%.1f,"cl":%.1f,"cr":%.1f,"ct":%.1f,"cb":%.1f,"text":"%s","size":%d,"j":"%s","col":[%s],"bd":[%s],"edge":[%s],"tex":"%s"}'):format(
-                what, depth(o), l, r, -t, -b, cl, cr, -ct, -cb, esc(o.__text or ""), o.__fontSize or 12, esc(o.__justify or ""),
+              items[#items + 1] = ('{"k":"%s","a":%.2f,"d":%d,"l":%.1f,"r":%.1f,"t":%.1f,"b":%.1f,"cl":%.1f,"cr":%.1f,"ct":%.1f,"cb":%.1f,"text":"%s","size":%d,"j":"%s","col":[%s],"bd":[%s],"edge":[%s],"tex":"%s"}'):format(
+                what, alphaOf(o), depth(o), l, r, -t, -b, cl, cr, -ct, -cb, esc(o.__text or ""), o.__fontSize or 12, esc(o.__justify or ""),
                 col(o.__color or o.__tc), col(o.__bdc), col(o.__bdb), esc(o.__tex or ""))
             end
           end
@@ -125,6 +132,25 @@ scenario("pictures of the window", function()
   W.Open("e:9911", "last"); snap("last-pull")
   W.Open("e:9911", "tactic"); snap("tactic")
   W.Open(nil, "options"); W.optOpen = "overlay"; W.Refresh(); snap("options")
+  -- the two overlays, 42 seconds into the next pull: the fight so far, and what comes
+  W.frame:Hide()
+  c.units.raid2.role = "TANK"
+  c.spell(4107, "Sunder Armor", 0, { school = 1 })
+  c.pull(150, enc)
+  for t = 22, 96, 19 do c.cast(t, boss, c.spells[4101], { hits = { { "raid1", 3100 }, { "raid2", 3250 }, { "raid3", 3400 } } }) end
+  c.cast(30, boss, c.spells[4102], { cutAt = 1.4 })
+  for _, t in ipairs({ 15, 43, 58, 89 }) do c.cast(t, boss, c.spells[4103], { hits = { { "raid2", 1240 } } }) end
+  for t = 12, 96, 40 do c.debuff(t, { "raid2", "raid3" }, c.spells[4105], { from = boss, kind = "Magic", dur = 12 }) end
+  c.debuff(18, "raid2", c.spells[4107], { from = boss, dur = 30, stacks = 1 })
+  c.stack(27, "raid2", c.spells[4107], 2)
+  c.stack(36, "raid2", c.spells[4107], 3)
+  c.melee(boss, 2, 140, 2, "raid2", 900)
+  c.at(42.2, function()
+    c.update()
+    snap("overlay-casts", c.env.CuteCombatStrip)
+    snap("overlay-next", c.env.CuteCombatNext)
+  end)
+  c.finish()
   local f = io.open(PICS_OUT, "w"); f:write("[" .. table.concat(out, ",\n") .. "]"); f:close()
 end)
 '''
@@ -155,7 +181,8 @@ def clip(it):
 
 def icon_url(tex):
     name = None
-    if re.fullmatch(r"\d+", tex or ""): name = ICONS.get(int(tex) - 130000)
+    num = re.search(r"\d{6,}", tex or "")
+    if num: name = ICONS.get(int(num.group(0)) - 130000)
     elif "Note" in tex: name = ICONS["note"]
     elif "MeleeDamage" in tex: name = ICONS["melee"]
     elif "QuestionMark" in tex: name = ICONS["question"]
@@ -165,12 +192,13 @@ def icon_url(tex):
 ORDER = {"box": 0, "EditBox": 0, "color": 1, "tex": 2, "text": 3}
 
 
-def fragment(v):
+def fragment(v, ground="#090909", edge="1px solid #000"):
     """the window as absolutely placed boxes, in its own pixels"""
     parts = []
     for it in sorted(v["items"], key=lambda x: (x["d"] + (0.5 if x["k"] in ("color", "tex", "text") else 0), ORDER[x["k"]])):
         l, t, w, h = it["l"], it["t"], it["r"] - it["l"], it["b"] - it["t"]
-        base = "position:absolute;left:%.1fpx;top:%.1fpx;width:%.1fpx;height:%.1fpx;%s" % (l, t, max(w, 0), max(h, 0), clip(it))
+        base = "position:absolute;left:%.1fpx;top:%.1fpx;width:%.1fpx;height:%.1fpx;%s%s" % (
+            l, t, max(w, 0), max(h, 0), clip(it), ("opacity:%.2f;" % it["a"]) if it.get("a", 1) < 1 else "")
         k, txt = it["k"], it["text"]
         if k in ("box", "EditBox"):
             inner = ""
@@ -197,8 +225,8 @@ def fragment(v):
             parts.append('<div style="%scolor:%s;font-size:%dpx;line-height:%dpx;text-align:%s;%s">%s</div>' % (
                 base, css(it["col"]) if it["col"] else "#dbdbdb", size, size + 2, (it["j"] or "left").lower(),
                 "overflow:hidden;" if multi else "white-space:nowrap;overflow:hidden;", rich(txt)))
-    return ('<div style="position:relative;width:%dpx;height:%dpx;background:#090909;border:1px solid #000;overflow:hidden;'
-            "font-family:'Arial Narrow','Helvetica Neue Condensed','Roboto Condensed',Arial,sans-serif;font-stretch:condensed\">\n%s\n</div>") % (v["w"], v["h"], "\n".join(parts))
+    return ('<div style="position:relative;width:%dpx;height:%dpx;background:%s;border:%s;overflow:hidden;'
+            "font-family:'Arial Narrow','Helvetica Neue Condensed','Roboto Condensed',Arial,sans-serif;font-stretch:condensed\">\n%s\n</div>") % (v["w"], v["h"], ground, edge, "\n".join(parts))
 
 
 def views():
@@ -224,7 +252,36 @@ def main():
     outdir = os.path.abspath(args[0]) if args else tempfile.mkdtemp(prefix="cutecombat-pics-")
     os.makedirs(outdir, exist_ok=True)
     logo = "file://" + os.path.join(HERE, "CuteCombat", "art", "logo.png")
-    for v in views():
+    every = views()
+    # the two overlays as one picture, the casts over what comes next, on a stand-in for the game's scene
+    over = [v for v in every if v["title"].startswith("overlay-")]
+    if len(over) == 2:
+        casts = next(v for v in over if v["title"] == "overlay-casts")
+        nxt = next(v for v in over if v["title"] == "overlay-next")
+        w, h = max(casts["w"], nxt["w"]) + 48, casts["h"] + nxt["h"] + 60
+        doc = ('<!doctype html><meta charset="utf-8"><body style="margin:0;background:#3b4a36">'
+               '<div style="padding:20px 24px">%s<div style="height:14px"></div>%s</div></body>') % (
+                   fragment(casts, "transparent", "0"), fragment(nxt, "transparent", "0"))
+        hp = os.path.join(outdir, "overlay.html")
+        open(hp, "w").write(doc)
+        png = os.path.join(outdir, "overlay.png")
+        subprocess.run([CHROME, "--headless=new", "--disable-gpu", "--hide-scrollbars", "--no-first-run", "--force-device-scale-factor=2",
+                        "--window-size=%d,%d" % (w, h), "--virtual-time-budget=6000", "--screenshot=" + png, "file://" + hp], capture_output=True, timeout=120)
+        print(png if os.path.exists(png) else "no picture: overlay")
+        if page:
+            # the page's picture: the two overlays as the addon lays them out, the casts over what comes next
+            mock = os.path.join(HERE, "mock.html")
+            s = open(mock).read()
+            a, b = "<!--@overlays-->", "<!--/@overlays-->"
+            assert s.count(a) == 1 and s.count(b) == 1, "mock.html has no @overlays markers"
+            top = 92
+            both = ('<div style="position:absolute;left:40px;top:%dpx">%s</div>\n<div style="position:absolute;left:40px;top:%dpx">%s</div>\n'
+                    '<div class="cap" style="top:%dpx">The fight so far, each cast and debuff at its time; under it, what comes next on your timeline.</div>') % (
+                        top, fragment(casts, "transparent", "0"), top + casts["h"] + 10, fragment(nxt, "transparent", "0"), top + casts["h"] + nxt["h"] + 20)
+            s = s[:s.index(a) + len(a)] + "\n" + both + "\n" + s[s.index(b):]
+            open(mock, "w").write(s)
+            print("mock.html: the overlays written")
+    for v in [v for v in every if not v["title"].startswith("overlay-")]:
         frag = fragment(v)
         doc = '<!doctype html><meta charset="utf-8"><body style="margin:0;background:#2f3a2c"><div style="margin:16px;box-shadow:0 0 0 4px rgba(0,0,0,.45);width:%dpx">%s</div></body>' % (
             v["w"] + 2, frag.replace('src="LOGO"', 'src="%s"' % logo))

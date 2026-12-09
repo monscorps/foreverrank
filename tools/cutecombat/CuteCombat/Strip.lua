@@ -1,23 +1,30 @@
 -- SPDX-License-Identifier: GPL-3.0-or-later
--- Strip: the two overlays of a fight. Neither is a log (the window is).
---   Casts     what is being cast around you now: a row a cast, its icon and name as the game shows them, the time
---             left. A slim head with the mob's name and the fight's clock.
---   Timeline  what comes next: the three nearest things of the timeline that runs, each with its countdown. Only
---             where there is a timeline worth counting down: a boss, an elite or a rare, one of your own, one sent.
+-- Strip: the two overlays of a fight, which placed one under the other read as one timeline: what happened, what is
+-- happening, what comes.
+--   Casts     the fight so far: a row a cast, its icon and name as the game shows them, with when in the pull it
+--             began. One being cast has its bar and the time left; a finished one stays, dimmed, with how it ended.
+--             A debuff an enemy put on one of you is a row too: on whom, and how many times over. The newest is at
+--             the bottom; the oldest go off the top (the window's Last pull has them all). A slim head with the
+--             mob's name and the fight's clock. (Options: "Keep what happened"; off, a finished cast goes after a
+--             moment and debuffs are not shown.)
+--   Timeline  what comes next: the three nearest things of the timeline that runs, each with its time and its
+--             countdown. Only where there is a timeline worth counting down: a boss, an elite or a rare, one of
+--             your own, one sent.
 -- Each is placed on its own (/ccombat move unlocks both). Rules that keep the casts calm in a pull of twenty mobs:
---   a fixed height: at most `rows` casts, never more
+--   a fixed height: at most `rows` rows, never more; what is finished gives its row up first
 --   who counts: your target, your focus, bosses, elites and rares always; an ordinary mob's cast while there is room
 --   the rest collapse: casts of one kind from one sort of mob are one row with a count
---   a finished cast goes after a moment; instants are left out unless you ask for them
+--   instants are left out unless you ask for them
 --   out of a fight nothing shows but a line about what was learned, and only when something was
 -- The icon and name of an enemy's cast are secrets: handed to the row's texture and text, never read.
 local _, K = ...
 local S = K.Part("Strip", { list = {}, rows = {}, nrows = {}, next = {} })
-local WIDTH, ROW, HEAD, NEXTS = 220, 20, 16, 3
+local WIDTH, ROW, HEAD, NEXTS = 240, 20, 16, 3
+local AT = 30 -- the column of times, left of the icons
 local HORIZON = 60 -- how far ahead the timeline looks, in seconds
 local QUESTION = "Interface\\Icons\\INV_Misc_QuestionMark"
 local COLOR = { cast = { 1, 0.82, 0 }, channel = { 0.31, 0.82, 0.77 }, instant = { 0.7, 0.7, 0.7 }, next = { 1, 0.6, 0.84 },
-                cut = { 0.88, 0.36, 0.33 } }
+                cut = { 0.88, 0.36, 0.33 }, aura = { 0.93, 0.74, 0.35 } }
 local STAY, STAY_CUT = 2.5, 3
 local STALE = 60 -- a cast with no end told for this long is let go (no cast is this long)
 
@@ -31,7 +38,10 @@ local function text(parent, size, justify)
   t:SetWordWrap(false)
   return t
 end
-local function maxRows() return math.max(1, math.min(8, K.Settings().rows or 5)) end
+local MOST = 12
+local function maxRows() return math.max(1, math.min(MOST, K.Settings().rows or 8)) end
+-- what happened stays on the overlay (the default); off, it is the overlay of 0.6: only what is being cast
+local function keeps() return K.Settings().keep ~= false end
 -- (ten paints a second: a text is written only when it is another one)
 local function put(fs, v)
   if fs.ccText ~= v then fs.ccText = v; fs:SetText(v) end
@@ -43,9 +53,14 @@ end
 local function newRow(parent)
   local r = CreateFrame("Frame", nil, parent)
   r:SetSize(WIDTH, ROW)
+  -- (when in the pull: it began then; for a line to come, it is expected then)
+  r.at = text(r, 10, "RIGHT")
+  r.at:SetPoint("LEFT", 0, 1)
+  r.at:SetWidth(AT - 3)
+  r.at:SetTextColor(0.58, 0.58, 0.58)
   r.icon = r:CreateTexture(nil, "ARTWORK")
   r.icon:SetSize(ROW - 4, ROW - 4)
-  r.icon:SetPoint("LEFT", 2, 0)
+  r.icon:SetPoint("LEFT", AT + 2, 0)
   r.icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
   -- (a line to come whose name is one the game showed, a secret: its action word has a text of its own before it)
   r.act = text(r, 11)
@@ -53,7 +68,7 @@ local function newRow(parent)
   r.act:SetTextColor(1, 0.6, 0.84)
   r.name = text(r, 11)
   r.name:SetPoint("LEFT", r.act, "RIGHT", 0, 0)
-  r.name:SetWidth(WIDTH - ROW - 70)
+  r.name:SetWidth(WIDTH - AT - ROW - 70)
   r.count = text(r, 10, "RIGHT")
   r.count:SetPoint("RIGHT", -40, 1)
   r.count:SetWidth(24)
@@ -68,10 +83,15 @@ local function newRow(parent)
   r.you:SetText("YOU")
   r.you:SetTextColor(1, 0.3, 0.3)
   r.you:SetAlpha(0)
+  -- (a debuff's row: on whom, and how many times over)
+  r.who = text(r, 10, "RIGHT")
+  r.who:SetPoint("RIGHT", -3, 1)
+  r.who:SetWidth(96)
+  r.who:SetTextColor(0.86, 0.86, 0.86)
   r.bar = r:CreateTexture(nil, "ARTWORK")
   r.bar:SetHeight(2)
-  r.bar:SetPoint("BOTTOMLEFT", ROW + 2, 0)
-  r.bar:SetWidth(WIDTH - ROW - 5)
+  r.bar:SetPoint("BOTTOMLEFT", AT + ROW + 2, 0)
+  r.bar:SetWidth(WIDTH - AT - ROW - 5)
   r:Hide()
   return r
 end
@@ -111,7 +131,7 @@ local function build()
   f:SetScript("OnMouseUp", K.Safe(function()
     if S.over and S.overKey and K.Window then K.Window.Open(S.overKey) end
   end, "strip: a click"))
-  for i = 1, 8 do S.rows[i] = newRow(f) end
+  for i = 1, MOST do S.rows[i] = newRow(f) end
   local l = newFrame("CuteCombatNext", "pos2", 40, 160)
   S.line = l
   for i = 1, NEXTS do S.nrows[i] = newRow(l) end
@@ -174,7 +194,20 @@ local function matters(unit)
 end
 
 ----------------------------------------------------------------------------
--- the casts: S.list holds a row's entry, { rec, name, tex, len, n, key, recs, weak, goAt }
+-- the casts: S.list holds a row's entry, oldest first: { rec, name, tex, len, n, key, recs, weak, goAt, done } for a
+-- cast (done: when it ended, where what happened is kept; goAt: when its row goes, where it is not), { aura = note,
+-- done } for a debuff
+-- (over the limit: what is finished goes first, the oldest of it; then a cast that does not matter; else the oldest)
+local function trim(e)
+  while #S.list > maxRows() do
+    local drop
+    for i = 1, #S.list do local x = S.list[i]; if (x.goAt or x.done) and x ~= e then drop = i break end end
+    if not drop then
+      for i = 1, #S.list do if S.list[i].weak and S.list[i] ~= e then drop = i break end end
+    end
+    table.remove(S.list, drop or 1)
+  end
+end
 ----------------------------------------------------------------------------
 local function entryOf(rec)
   for _, e in ipairs(S.list) do if e.rec == rec or (e.recs and e.recs[rec]) then return e end end
@@ -239,9 +272,10 @@ function S.Cast(rec, unit, spellID)
     -- (the crowd: one row for a kind of cast from a sort of mob, with a count)
     if key then
       for _, x in ipairs(S.list) do
-        if x.key == key and not x.goAt then
+        if x.key == key and not x.goAt and not x.done then
           x.recs[rec] = true
           x.n = x.n + 1
+          x.peak = math.max(x.peak or 1, x.n)
           x.dirty = true
           return
         end
@@ -249,20 +283,12 @@ function S.Cast(rec, unit, spellID)
     end
     if weak and #S.list >= maxRows() then
       local done
-      for i = #S.list, 1, -1 do if S.list[i].goAt then done = i break end end
+      for i = 1, #S.list do if S.list[i].goAt or S.list[i].done then done = i break end end
       if not done then return end
     end
     e = { rec = rec, key = key, n = 1, recs = key and { [rec] = true } or nil, weak = weak or nil }
-    table.insert(S.list, 1, e)
-    -- (over the limit: a finished one goes first, then one that does not matter, else the oldest)
-    while #S.list > maxRows() do
-      local drop
-      for i = #S.list, 1, -1 do if S.list[i].goAt then drop = i break end end
-      if not drop then
-        for i = #S.list, 1, -1 do if S.list[i].weak and S.list[i] ~= e then drop = i break end end
-      end
-      table.remove(S.list, drop or #S.list)
-    end
+    S.list[#S.list + 1] = e
+    trim(e)
     e.len = K.Fight.Expect(rec)
   elseif rec.kind == "channel" or not e.len then
     -- (or a cast whose first token did not know whose it is: its second one may have said)
@@ -270,7 +296,11 @@ function S.Cast(rec, unit, spellID)
   end
   e.name, e.tex = lookOf(rec, unit, spellID)
   e.dirty = true
-  if rec.kind == "instant" then e.goAt = K.Now() + STAY else e.goAt = nil end
+  e.peak = math.max(e.peak or 1, e.n)
+  e.goAt, e.done = nil, nil
+  if rec.kind == "instant" then
+    if keeps() then e.done = K.Now() else e.goAt = K.Now() + STAY end
+  end
 end
 function S.Close(rec)
   local e = entryOf(rec)
@@ -282,7 +312,15 @@ function S.Close(rec)
     e.n = 1
   end
   e.rec = rec
-  e.goAt = K.Now() + (rec.how == "cut" and STAY_CUT or STAY)
+  -- (it stays, as what happened; or, where that is not kept, goes after a moment)
+  if keeps() then e.done = K.Now() else e.goAt = K.Now() + (rec.how == "cut" and STAY_CUT or STAY) end
+end
+-- a debuff an enemy put on one of you (Auras, through the fight): a row of what happened
+function S.Aura(note)
+  if not S.frame or not S.on or not keeps() then return end
+  local e = { aura = note, done = K.Now(), n = 1, dirty = true }
+  S.list[#S.list + 1] = e
+  trim(e)
 end
 
 -- casts under way that have no row get one where there is room: as the overlay comes on (the cast that began the
@@ -355,16 +393,37 @@ function S.Refresh()
   S.Paint()
 end
 
+-- (ten paints a second: a row is put where it stands only when that is another place)
 local function placeRow(r, parent, y)
-  r:ClearAllPoints()
-  r:SetPoint("TOPLEFT", parent, "TOPLEFT", 0, -y)
-  r:Show()
+  if r.ccY ~= y then
+    r.ccY = y
+    r:ClearAllPoints()
+    r:SetPoint("TOPLEFT", parent, "TOPLEFT", 0, -y)
+  end
+  if not r:IsShown() then r:Show() end
 end
 local function hideRows(rows, from)
   for i = from, #rows do
     local r = rows[i]
     if r.entry or r:IsShown() then r:Hide(); r.entry = nil end
   end
+end
+local function fade(r, a)
+  if r.ccAlpha ~= a then r.ccAlpha = a; r:SetAlpha(a) end
+end
+local function barWide(r, w)
+  if r.ccBar ~= w then r.ccBar = w; r.bar:SetWidth(w) end
+end
+local function barShown(r, on)
+  if r.ccBarOn ~= on then r.ccBarOn = on; r.bar:SetShown(on) end
+end
+-- a debuff's row: on whom ("Borgar", "Borgar +2", "3 of you") and how many times over
+local function onWhom(note)
+  local who = note.who
+  local n = note.n or 1
+  local words = who and (n > 1 and (who .. " +" .. (n - 1)) or who) or (n > 1 and (n .. " of you") or "")
+  if note.stacks then words = words .. (words ~= "" and " " or "") .. "(" .. note.stacks .. ")" end
+  return words
 end
 local function countdown(left)
   if left <= 0.5 then return "now" end
@@ -454,19 +513,22 @@ function S.Paint()
           put(r.act, n.act and (n.act .. ": ") or "")
           -- (the action word before a drawn name takes its room from the name)
           local aw = type(r.act.GetStringWidth) == "function" and K.Plain(r.act:GetStringWidth()) or 0
-          r.name:SetWidth(math.max(40, WIDTH - ROW - 46 - (type(aw) == "number" and aw or 0)))
+          r.name:SetWidth(math.max(40, WIDTH - AT - ROW - 46 - (type(aw) == "number" and aw or 0)))
         else
           put(r.act, "")
           r.name:SetText(n.act and (n.act .. ": " .. n.label) or n.label)
-          r.name:SetWidth(WIDTH - ROW - 46)
+          r.name:SetWidth(WIDTH - AT - ROW - 46)
         end
         r.name:SetTextColor(c[1], c[2], c[3])
         local left = n.eta - t
+        put(r.at, K.Clock(math.max(0, n.eta)))
         put(r.count, "")
+        put(r.who, "")
         put(r.when, countdown(left))
         r.bar:SetColorTexture(c[1], c[2], c[3], 0.9)
-        r.bar:SetWidth(math.max(1, (WIDTH - ROW - 5) * math.max(0, math.min(1, 1 - left / 20))))
-        r:SetAlpha(n.mine and 1 or 0.45)
+        barShown(r, true)
+        barWide(r, math.max(1, math.floor((WIDTH - AT - ROW - 5) * math.max(0, math.min(1, 1 - left / 20)) + 0.5)))
+        fade(r, n.mine and 1 or 0.45)
         placeRow(r, l, y)
         y = y + ROW
       end
@@ -482,48 +544,81 @@ function S.Paint()
     for i = #S.list, 1, -1 do
       local e = S.list[i]
       -- (a cast whose end was never told is let go at last: no row stays for ever)
-      if not e.goAt and not e.demoEnd and e.rec and not e.rec.atEnd and now - e.rec.at > STALE then e.goAt = now end
+      if not e.goAt and not e.done and not e.demoEnd and e.rec and not e.rec.atEnd and now - e.rec.at > STALE then e.goAt = now end
       if e.goAt and now >= e.goAt then table.remove(S.list, i); gone = true end
     end
     -- (a row has gone: a cast still under way that had none may have it)
     if gone and not demo then adopt() end
+    local full = WIDTH - AT - ROW - 5
     for _, e in ipairs(S.list) do
       used = used + 1
       local r = S.rows[used]
       if not r then used = used - 1 break end
-      local rec = e.rec
-      if r.entry ~= e or e.dirty then
-        r.entry, e.dirty = e, nil
-        put(r.act, "")
-        -- (secrets go straight to the widgets; a refused call leaves the question mark and the kind's word)
-        if not (has(e.tex) and pcall(r.icon.SetTexture, r.icon, e.tex)) then r.icon:SetTexture(QUESTION) end
-        if not (has(e.name) and pcall(r.name.SetText, r.name, e.name)) then
-          r.name:SetText(rec.kind == "instant" and "Instant" or rec.kind == "channel" and "Channel" or "Cast")
+      local rec, note = e.rec, e.aura
+      if note then
+        -- a debuff on one of you: its own name and icon (plain), on whom, how many times over
+        if r.entry ~= e or e.dirty or e.shownN ~= note.n or e.shownSt ~= note.stacks or e.shownWho ~= note.who then
+          r.entry, e.dirty, e.shownN, e.shownSt, e.shownWho = e, nil, note.n, note.stacks, note.who
+          put(r.act, "")
+          r.icon:SetTexture(note.icon or QUESTION)
+          r.name:SetText(note.name or "Debuff")
+          local c = COLOR.aura
+          r.name:SetTextColor(c[1], c[2], c[3])
+          r.name:SetWidth(WIDTH - AT - ROW - 104)
+          put(r.at, K.Clock(math.max(0, note.t or 0)))
+          put(r.count, "")
+          put(r.when, "")
+          put(r.who, onWhom(note))
+          r.you:SetAlpha(0)
         end
-        local cut = rec.how == "cut" and e.goAt
-        local c = cut and COLOR.cut or COLOR[rec.kind] or COLOR.cast
-        if cut then r.name:SetTextColor(c[1], c[2], c[3]) else r.name:SetTextColor(0.96, 0.96, 0.96) end
-        r.bar:SetColorTexture(c[1], c[2], c[3], 0.9)
-        put(r.count, e.n > 1 and ("x" .. e.n) or "")
-        r.name:SetWidth(WIDTH - ROW - 70)
-        -- (aimed at you: your own target's, a boss's; a crowd's row is many casts and says nothing)
-        if e.recs or e.goAt or not K.Warn then r.you:SetAlpha(0) else K.ShowIf(r.you, K.Warn.You(rec)) end
-      end
-      local full = WIDTH - ROW - 5
-      if e.goAt then
-        put(r.when, rec.how == "cut" and "cut" or rec.kind == "instant" and "" or (rec.len and K.Secs(rec.len) or ""))
-        r.bar:SetWidth(full)
-        r:SetAlpha(math.max(0.25, math.min(1, (e.goAt - now) / 1.0)))
+        barShown(r, false)
+        fade(r, 0.75)
       else
-        local el = now - rec.at
-        if e.len and e.len > 0 then
-          put(r.when, K.Secs(math.max(0, e.len - el)))
-          r.bar:SetWidth(math.max(1, full * math.min(1, el / e.len)))
-        else
-          put(r.when, K.Secs(el))
-          r.bar:SetWidth(full)
+        local over = e.goAt or e.done
+        if r.entry ~= e or e.dirty then
+          r.entry, e.dirty = e, nil
+          put(r.act, "")
+          put(r.who, "")
+          -- (secrets go straight to the widgets; a refused call leaves the question mark and the kind's word)
+          if not (has(e.tex) and pcall(r.icon.SetTexture, r.icon, e.tex)) then r.icon:SetTexture(QUESTION) end
+          if not (has(e.name) and pcall(r.name.SetText, r.name, e.name)) then
+            r.name:SetText(rec.kind == "instant" and "Instant" or rec.kind == "channel" and "Channel" or "Cast")
+          end
+          local cut = rec.how == "cut" and over
+          local c = cut and COLOR.cut or COLOR[rec.kind] or COLOR.cast
+          if cut then r.name:SetTextColor(c[1], c[2], c[3]) else r.name:SetTextColor(0.96, 0.96, 0.96) end
+          r.bar:SetColorTexture(c[1], c[2], c[3], 0.9)
+          -- (a crowd's row that is over says how many of them there were at most)
+          local n = over and (e.peak or e.n) or e.n
+          put(r.count, n > 1 and ("x" .. n) or "")
+          r.name:SetWidth(WIDTH - AT - ROW - 70)
+          put(r.at, K.Clock(math.max(0, rec.at - cur.start)))
+          -- (aimed at you: your own target's, a boss's; a crowd's row is many casts and says nothing)
+          if e.recs or over or not K.Warn then r.you:SetAlpha(0) else K.ShowIf(r.you, K.Warn.You(rec)) end
         end
-        r:SetAlpha(1)
+        if over then
+          put(r.when, rec.how == "cut" and "cut" or rec.kind == "instant" and "" or (rec.len and K.Secs(rec.len) or ""))
+          if e.done then
+            -- (what happened: it stays, dimmed, with no bar)
+            barShown(r, false)
+            fade(r, rec.how == "cut" and 0.8 or 0.6)
+          else
+            barShown(r, true)
+            barWide(r, full)
+            fade(r, math.max(0.25, math.min(1, (e.goAt - now) / 1.0)))
+          end
+        else
+          local el = now - rec.at
+          barShown(r, true)
+          if e.len and e.len > 0 then
+            put(r.when, K.Secs(math.max(0, e.len - el)))
+            barWide(r, math.max(1, math.floor(full * math.min(1, el / e.len) + 0.5)))
+          else
+            put(r.when, K.Secs(el))
+            barWide(r, full)
+          end
+          fade(r, 1)
+        end
       end
       placeRow(r, f, y)
       y = y + ROW
@@ -540,6 +635,7 @@ local SCRIPT = {
   { 1.5, "cast", "Fireball", 2.0, 12 },
   { 3.0, "warn", "Move: Flame Wave in 5 s" },
   { 4.5, "channel", "Drain Life", 4.0 },
+  { 5.2, "aura", "Sunder Armor", "Borgar", 2 },
   { 6.0, "cast", "Dark Mending", 3.0, nil, 1.2 },
   { 9.0, "cast", "Shadow Bolt Volley", 2.5 },
   { 11.0, "warn", "Adds: Adds spawn in 5 s" },
@@ -564,17 +660,24 @@ function S.DemoStep(now)
     d.step = d.step + 1
     local x = SCRIPT[d.step]
     if x[2] == "warn" then K.Warn.Show(x[3])
+    elseif x[2] == "aura" then
+      if keeps() then
+        local e = { aura = { t = t, name = x[3], who = x[4], role = "tank", stacks = x[5], n = 1 }, done = now, n = 1, dirty = true }
+        S.list[#S.list + 1] = e
+        trim(e)
+      end
     else
       local rec = { kind = x[2], at = now }
-      local e = { rec = rec, n = x[5] or 1, name = x[3], len = x[4], dirty = true, demoEnd = now + (x[6] or x[4]), demoCut = x[6] ~= nil }
-      table.insert(S.list, 1, e)
-      while #S.list > maxRows() do table.remove(S.list) end
+      local e = { rec = rec, n = x[5] or 1, peak = x[5] or 1, name = x[3], len = x[4], dirty = true, demoEnd = now + (x[6] or x[4]), demoCut = x[6] ~= nil }
+      S.list[#S.list + 1] = e
+      trim(e)
     end
   end
   for _, e in ipairs(S.list) do
-    if e.demoEnd and now >= e.demoEnd and not e.goAt then
+    if e.demoEnd and now >= e.demoEnd and not e.goAt and not e.done then
       e.rec.atEnd, e.rec.how, e.rec.len = now, e.demoCut and "cut" or "done", (not e.demoCut) and e.len or nil
-      e.goAt, e.dirty = now + (e.demoCut and STAY_CUT or STAY), true
+      e.dirty = true
+      if keeps() then e.done = now else e.goAt = now + (e.demoCut and STAY_CUT or STAY) end
     end
   end
 end

@@ -1336,7 +1336,16 @@ local function lastWords(m, row1)
   local a = row1.a
   local s = a and P.Ability(m, a) or nil
   local name = a and ((s and s.label) or W.AbilityName(a)) or "An ability no longer kept"
-  return name .. ((line.n or 1) > 1 and ("  x" .. line.n) or ""), nil, row1.first and C.WHITE or C.DIM
+  -- (a debuff it put on one of you: on whom, how many of you, how many times over; named when the line is the cast
+  -- that put it there and not the debuff itself)
+  local on = ""
+  if line.who or line.on or line.st then
+    local who = line.who and ((line.role == "tank" and "tank " or line.role == "healer" and "healer " or "") .. line.who) or nil
+    if who and line.on then who = who .. " +" .. (line.on - 1) elseif not who then who = line.on and (line.on .. " of you") or "one of you" end
+    local deb = line.deb and line.deb ~= name and (line.deb .. " ") or ""
+    on = SEP .. deb .. "on " .. who .. (line.st and (" (" .. line.st .. ")") or "")
+  end
+  return name .. ((line.n or 1) > 1 and ("  x" .. line.n) or "") .. on, nil, row1.first and C.WHITE or C.DIM
 end
 local function reminderName(line)
   return (line.adds and "Adds") or (line.frames and "Boss change") or (line.wide and ((K.School(line.school) or "Raid") .. " damage"))

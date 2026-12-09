@@ -558,6 +558,9 @@ function L.Auras(db, fight, groups, res)
     return list[k]
   end
   local dropped, own, order, later = 0, {}, {}, {}
+  -- (for the pull's lines: on whom each landed, Fight)
+  local onWhom = {}
+  res.marks = onWhom
   -- (a note two casts could have put on waits until the rest of the fight's are placed: by then one of the two may be
   -- known for it. final: the second look, where it is an ability of its own if still nothing says whose it is)
   local function place(x, final)
@@ -625,6 +628,8 @@ function L.Auras(db, fight, groups, res)
         auraOn(by, x)
         -- (a cast the game's meter never named is named by what it puts on you)
         if not by.id and not by.cands and not by.name then by.name, by.named = x.name, "aura" end
+        -- (for the pull's lines: on whom it landed and how many times over, on the line of the cast that put it there)
+        onWhom[#onWhom + 1] = { mk = key, k = by.k, t = x.t, who = x.who, role = x.role, st = x.stacks, n = x.n, deb = x.name }
       else
         local a = L.AuraOf(m, x)
         if not a then
@@ -653,6 +658,7 @@ function L.Auras(db, fight, groups, res)
           local o = own[a]
           if not o then o = { m = m, times = {} }; own[a] = o; order[#order + 1] = a end
           o.times[#o.times + 1] = x.t
+          onWhom[#onWhom + 1] = { mk = key, k = a.k, t = x.t, who = x.who, role = x.role, st = x.stacks, n = x.n }
         else
           dropped = dropped + 1
         end
