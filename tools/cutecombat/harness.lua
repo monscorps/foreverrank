@@ -217,7 +217,8 @@ local function newClient(opt)
   end
   env.UnitExists = function(unit) return c.units[unit] ~= nil end
   env.UnitName = function(unit) return ident(function(u) return u.name end, unit) end
-  env.UnitGUID = function(unit) return ident(function(u) return u.guid end, unit) end
+  local function guidOf(u) return u.guid end
+  env.UnitGUID = function(unit) return ident(guidOf, unit) end
   env.UnitCreatureType = function(unit) return ident(function(u) return u.ctype end, unit) end
   env.UnitClassification = function(unit) local u = c.units[unit]; return u and (u.class or "normal") end
   env.UnitLevel = function(unit) local u = c.units[unit]; return u and (u.level or 20) end
@@ -5339,6 +5340,191 @@ scenario("the window: a line that opens is brought into view wherever the list w
   click(W.ed.done)
   check(#layoutProblems(a, W.frame) == 0, "nothing in the window is cut or overlaps: " .. table.concat(layoutProblems(a, W.frame), "; "))
   noErrors(a)
+end)
+
+
+----------------------------------------------------------------------------
+-- 0.7.3: what the check of 0.7.2 found
+----------------------------------------------------------------------------
+scenario("naming: a cast that leaves a debuff of its own spell keeps that spell, and the aura pulsing beside it keeps its own; a swing that lands with a spell is not learned as the spell's hit", function()
+  local function rowsOf(c, key)
+    local out = {}
+    for _, a in ipairs(c.mobEntry(key).abil) do out[a.name or a.kind] = a end
+    return out
+  end
+  -- a bolt whose slow is the bolt's own spell, and a damage aura of a like total (0.7.2 named the aura's damage the bolt)
+  for _, f in ipairs({ { "Frost Witch", 7401, "Frostbolt", 2, 300, { 1, 11, 21, 31 }, 2.1, 7402, "Frost Aura", 100, 4.5, 3 },
+                       { "Ice Hag", 8801, "Ice Bolt", 2.5, 250, { 2, 14, 26, 38 }, 2.6, 8802, "Chill Aura", 70, 6, 2.5 } }) do
+    for _, events in ipairs({ false, true }) do
+      local c = newClient({ party = 2 })
+      local bolt = c.spell(f[2], f[3], f[4], { school = 16 })
+      local aura = c.spell(f[8], f[9], 0, { school = 16 })
+      local mob = c.mob(f[1], { "target" }, { class = "elite" })
+      c.fire("PLAYER_TARGET_CHANGED")
+      for _ = 1, 2 do
+        c.pull(45)
+        for _, t in ipairs(f[6]) do
+          c.cast(t, mob, bolt, { hits = { { "player", f[5] } } })
+          if events then c.debuff(t + f[7], "player", bolt, { from = mob, kind = "Magic", dur = 6 }) end
+        end
+        for t = f[11], 43, f[12] do c.hits(t, mob, aura, { { "player", f[10] } }) end
+        c.melee(mob, 1.3, 43, 2, "player", 30)
+        c.finish(); c.to(c.clock + 30)
+      end
+      noErrors(c)
+      local r = rowsOf(c, "n:" .. f[1])
+      local b, a = r[f[3]], r[f[9]]
+      check(b and b.kind == "cast" and b.casts == 8 and (b.ticks or 0) == 0, f[1] .. (events and ", the slow seen" or "") .. ": the bolt is its casts, with no ticks: " .. tostring(b and b.kind) .. " " .. tostring(b and b.ticks))
+      check(a and a.kind == "nocast" and (a.ticks or 0) > 20 and a.hitMin == f[10] and a.hitMax == f[10],
+        f[1] .. (events and ", the slow seen" or "") .. ": the aura keeps its own pulses: " .. tostring(a and a.ticks) .. " of " .. tostring(a and a.hitMin) .. "-" .. tostring(a and a.hitMax))
+    end
+  end
+  -- a spell on three of you, and one swing on one of them in that moment (0.7.2: the swing became the spell's hit)
+  local c = newClient({ party = 3 })
+  local nova = c.spell(7301, "Shadow Nova", 0, { school = 32 })
+  local mob = c.mob("Hexer", { "target" }, { class = "elite" })
+  c.fire("PLAYER_TARGET_CHANGED")
+  for _ = 1, 2 do
+    c.pull(35)
+    for _, t in ipairs({ 5, 13, 21, 29 }) do c.instant(t, mob, nova, { { "player", 100 }, { "party1", 100 }, { "party2", 100 } }) end
+    c.melee(mob, 2, 33, 2, "party1", 30)
+    c.hits(21.05, mob, c.MELEE, { { "player", 33 } })
+    c.finish(); c.to(c.clock + 30)
+  end
+  noErrors(c)
+  local n = c.ability("n:Hexer", 7301)
+  check(n and n.hitMin == 100 and n.hitMax == 100, "a swing beside a spell that hit three: the spell's hits are its own: " .. tostring(n and n.hitMin) .. "-" .. tostring(n and n.hitMax))
+  -- a crit swing on the tank in the moment a spell hits them
+  local d = newClient({ party = 2 })
+  local shock = d.spell(7302, "Shadow Shock", 0, { school = 32 })
+  local dm = d.mob("Hexer", { "target" }, { class = "elite" })
+  d.fire("PLAYER_TARGET_CHANGED")
+  for _ = 1, 2 do
+    d.pull(35)
+    for _, t in ipairs({ 5, 13, 21, 29 }) do d.instant(t, dm, shock, { { "player", 100 } }) end
+    d.melee(dm, 2, 33, 2, "player", 30)
+    d.flagged(21, dm, "player", 70, "CRITICAL")
+    d.finish(); d.to(d.clock + 30)
+  end
+  noErrors(d)
+  local s = d.ability("n:Hexer", 7302)
+  check(s and s.hitMin == 100 and s.hitMax == 100, "a crit swing with a spell on the tank: the spell's hits are its own: " .. tostring(s and s.hitMin) .. "-" .. tostring(s and s.hitMax))
+end)
+
+scenario("debuffs: someone leaves the raid and the tokens move up: what the newcomer to a token had on them before the pull is not this fight's", function()
+  for _, way in ipairs(WAYS) do
+    local opt = { raid = true }
+    for k, v in pairs(way[2]) do opt[k] = v end
+    local c = newClient(opt)
+    for i = 1, 3 do c.units["raid" .. i] = { name = "M" .. i, guid = ("Player-1-%04d"):format(200 + i), player = true } end
+    c.members = 3
+    local mob = c.mob("Hexer", { "target", "boss1" }, { class = "worldboss" })
+    c.fire("PLAYER_TARGET_CHANGED")
+    local hex = c.spell(7801, "Fresh Hex", 0, { school = 32 })
+    -- (M3 has carried it since long before the pull)
+    c.auras.raid3 = { { isHarmful = true, spellId = 7802, name = "Ancient Hex", dispelName = "Curse", duration = 600, isFromPlayerOrPlayerPet = false,
+                        sourceUnit = "target", auraInstanceID = 4242, expirationTime = c.clock + 500 } }
+    local got
+    c.pull(20)
+    c.melee(mob, 1, 18, 2, "raid1", 20)
+    c.at(6, function()
+      -- M2 leaves: M3 is raid2 from here on
+      c.units.raid2, c.units.raid3 = c.units.raid3, nil
+      c.auras.raid2, c.auras.raid3 = c.auras.raid3, nil
+      c.members = 2
+      c.fire("GROUP_ROSTER_UPDATE")
+      c.fire("UNIT_AURA", "raid2", { isFullUpdate = true })
+    end)
+    -- (and what lands on them after that is this fight's, as ever)
+    c.debuff(10, "raid2", hex, { from = mob, kind = "Curse", dur = 30 })
+    c.at(12, function() c.fire("UNIT_AURA", "raid2", { isFullUpdate = true }) end)
+    c.at(19, function() got = auraNotes(c) end)
+    c.finish()
+    noErrors(c)
+    check(got == "Fresh Hex@10.0 x1", way[1] .. ": " .. tostring(got))
+  end
+end)
+
+scenario("calls: a follower's wrong guess at a cast's start does not silence the real cast; a planned line held for the chat gap is not said after its ability has come", function()
+  local world = {}
+  local c = raidOf({ name = "Helga", world = world })
+  local b = raidOf({ name = "Brann", leader = false, world = world })
+  b.K.Settings().takeShared = true
+  local function spells(x) return x.spell(8401, "Molten Spit", 1.5, { school = 4 }), x.spell(8402, "Shadow Nova", 4, { school = 32 }) end
+  local spit = spells(c)
+  local bspit, bnova = spells(b)
+  local boss = c.mob("Magmaw", { "boss1" }, { class = "worldboss" })
+  local bboss = b.mob("Magmaw", { "boss1" }, { class = "worldboss" })
+  local enc = { id = 9983, name = "Magmaw" }
+  c.pull(100, enc)
+  for _, t in ipairs({ 10, 23, 55, 61, 90 }) do c.cast(t, boss, spit, { hits = { { "raid3", 800 } } }) end
+  c.finish()
+  local m = c.mobEntry("e:9983")
+  c.K.Plan.SetAbility(m, c.ability("e:9983", 8401), "act", "kick")
+  check(c.K.Share.Send(m) == true, "the leader sends it")
+  c.to(c.clock + 3); b.to(b.clock + 3)
+  check(b.mobEntry("e:9983") == nil, "the follower has never met the boss: only the timeline it was sent")
+  local at = {}
+  b.pull(80, enc)
+  b.cast(12, bboss, bspit, { hits = { { "raid3", 800 } } })
+  b.cast(33, bboss, bnova, { hits = { { "raid3", 1500 } } })
+  b.cast(55, bboss, bspit, { hits = { { "raid3", 800 } } })
+  b.at(55.05, function() local f = b.env.CuteCombatWarn; at.spit = (f and f:IsShown()) and warnText(b) or "" end)
+  b.finish()
+  noErrors(b)
+  check(tostring(at.spit):find("Interrupt: Molten Spit now", 1, true), "the follower is told of the real cast (0.7.2: silent, the guess at 0:33 had used it up): " .. tostring(at.spit))
+
+  -- a planned line held for the gap, and its ability comes early while it waits: not said afterwards
+  local e = raidOf({ name = "Helga" })
+  local P = e.K.Plan
+  local stomp = e.spell(8501, "War Stomp", 0, { school = 1 })
+  local brand = e.spell(8502, "Searing Brand", 0, { school = 4 })
+  local eb = e.mob("Gorehowl", { "boss1" }, { class = "worldboss" })
+  local een = { id = 9984, name = "Gorehowl" }
+  for _, t in ipairs({ 18, 24 }) do
+    e.pull(40, een)
+    e.instant(t, eb, stomp, { { "raid3", 300 } })
+    e.finish()
+  end
+  local em = e.mobEntry("e:9984")
+  P.SetAbility(em, e.ability("e:9984", 8501), "act", "spread")
+  P.SetAbility(em, e.K.Learn.AddSpell(em, 8502), "act", "dispel")
+  P.Get(em).chat = true
+  e.K.Settings().chatWhat = "act"
+  e.said = {}
+  e.pull(40, een)
+  e.debuff(15.3, { "raid2" }, brand, { from = eb, kind = "Magic", dur = 10 })
+  e.instant(18.2, eb, stomp, { { "raid3", 300 } })
+  e.finish()
+  noErrors(e)
+  local chat = table.concat(e.said, " // ")
+  check(chat:find("Dispel: Searing Brand now", 1, true) and not chat:find("War Stomp in", 1, true), "the stomp came while its warning was held: nothing is said of it afterwards: " .. chat)
+end)
+
+scenario("a disease given its own line by its id says what was seen of it at once: what it is, how long it lasts, what it does a tick", function()
+  local c = newClient({ party = 2 })
+  local rot = c.spell(7101, "Festering Rot", 0, { school = 8 })
+  local bite = c.spell(7102, "Infected Bite", 0, { school = 1 })
+  local mob = c.mob("Plague Hound", { "target" }, { class = "elite" })
+  c.fire("PLAYER_TARGET_CHANGED")
+  for _ = 1, 2 do
+    c.pull(40)
+    c.instant(4, mob, bite, { { "player", 60 } })
+    c.instant(25, mob, bite, { { "player", 62 } })
+    for t = 6, 38, 3 do c.hits(t, mob, rot, { { "player", 14 } }) end
+    for _, t in ipairs({ 4.1, 25.1 }) do c.debuff(t, "player", rot, { from = mob, kind = "Disease", dur = 18, ends = true }) end
+    c.melee(mob, 2, 38, 2, "player", 30)
+    c.finish(); c.to(c.clock + 30)
+  end
+  local W = c.K.Window
+  W.Open("n:Plague Hound", "time")
+  click(W.addSpell); W.ed.spellBox:SetText("7101"); click(W.ed.addBtn)
+  click(W.ed.done)
+  local a = c.ability("n:Plague Hound", 7101)
+  local row = winRow(W, function(r) return r.line and r.line.a == a end)
+  local words = row and row.small:GetText() or ""
+  check(words == "Disease  ·  lasts 18 s  ·  14 a tick", "its line (0.7.2: \"debuff · no cast seen yet\"): " .. words)
+  noErrors(c)
 end)
 
 print(("%d checks, %d failed"):format(checks, failures))

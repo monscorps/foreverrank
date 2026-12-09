@@ -5,7 +5,7 @@
 -- This file: the namespace, the guards for the client's secret values, the saved data, events and the slash command.
 -- The combat log (COMBAT_LOG_EVENT_UNFILTERED) is closed to addons on this client and is never registered.
 local ADDON, K = ...
-K.version = "0.7.2"
+K.version = "0.7.3"
 K.NAME = "Cute Combat"
 CuteCombat = K
 

@@ -145,18 +145,23 @@ local function attach(casts, waves, avoids)
     end
   end
   -- physical hits beside a cast that has hits of another school are melee swings that landed then. Unless the
-  -- physical hit is no swing by its size and the other school's hit is on the same member in that moment: then the
-  -- blow is the cast's own, and the other is damage that was ticking on them already (a bite, and a tick of the
-  -- disease from the bite before), which goes back to the damage with no cast
+  -- physical hit is no swing by its size, nor a crit or a crush (a swing of another size), and the other school's
+  -- hit is on nobody the blow did not strike: then the blow is the cast's own, and the other is damage that was
+  -- ticking on them already (a bite, and a tick of the disease from the bite before), which goes back to the damage
+  -- with no cast. A spell that hits several of you, one of whom a swing lands on in that moment, keeps its hits
   for _, c in ipairs(casts) do
     local own = false
     for _, w in ipairs(c.waves) do if not physical(w) then own = true end end
     if own then
       local blow = false
       for _, w in ipairs(c.waves) do
-        if physical(w) and not likeSwing(w) then
+        if physical(w) and not likeSwing(w) and not (w.hits and w.hits[1] and w.hits[1].flag) then
           for _, x in ipairs(c.waves) do
-            if not physical(x) then for who in pairs(w.who) do if x.who[who] then blow = true end end end
+            if not physical(x) then
+              local inside = true
+              for who in pairs(x.who) do if not w.who[who] then inside = false end end
+              if inside then blow = true end
+            end
           end
         end
       end

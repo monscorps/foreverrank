@@ -485,6 +485,13 @@ function L.AddSpell(m, id)
       if a.kind == "nocast" and a.casts == 0 then
         a.kind, a.manual = "aura", true
         a.first, a.gaps, a.ph = nil, {}, nil
+        -- (what the game showed of it as a debuff, on the ability that puts it on you, is this line's too)
+        for _, o in ipairs(m.abil) do
+          local au = o ~= a and o.aura
+          if au and au.id == id and not a.aura then
+            a.aura = { id = id, n = 0, hit = au.hit or 0, name = au.name, kind = au.kind, dur = au.dur, icon = au.icon, stacks = au.stacks }
+          end
+        end
         return a, nil, a
       end
       return nil, "It is on the list already.", a
@@ -816,6 +823,13 @@ local function describeAura(a, m)
   local parts = { au.kind or "debuff" }
   if au.dur then parts[#parts + 1] = "lasts " .. K.Secs(au.dur) .. " s" end
   if (au.hit or 0) > 1 then parts[#parts + 1] = "on " .. au.hit .. " of you" end
+  -- (known so far by its ticks alone, a line of its own since you asked for it: what it does a tick, and nothing
+  -- of "no cast seen yet": it was seen, ticking)
+  if a.casts == 0 and (a.ticks or 0) > 0 then
+    local d = L.Damage(a)
+    if d and d.avg then parts[#parts + 1] = K.Amount(d.avg) .. " a tick" end
+    return parts
+  end
   rhythm(parts, a, m)
   return parts
 end

@@ -108,7 +108,19 @@ function J.Run(groups, spells, hasHits, auras)
         end
         local first
         for _, t in ipairs(g.times or {}) do if not first or t < first then first = t end end
-        if d and not many and first and first >= landed[d.id] - 0.5 and score(g, d) < 0.35 then take(g, d) end
+        -- (not when that spell has a group of its own: a cast that can only be it, or one whose hits add up to it
+        -- more nearly. A bolt that leaves a slow of its own spell is the bolt's cast, and the aura beside it is not)
+        local own = false
+        if d then
+          for _, o in ipairs(open) do
+            if o ~= g and o._c then
+              for _, x in ipairs(o._c) do
+                if x == d and (#o._c == 1 or score(o, d) < score(g, d)) then own = true end
+              end
+            end
+          end
+        end
+        if d and not many and not own and first and first >= landed[d.id] - 0.5 and score(g, d) < 0.35 then take(g, d) end
       end
     end
   end

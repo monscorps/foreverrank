@@ -571,3 +571,24 @@ fixed and kept as a scenario (801 checks). 0.7.1 was handed over as a zip and ne
   `Reveal`). The list's last line and the id box say what the code does; an added line never seen, on a mob with a
   line the game never named, says where its id goes.
 - **Not seen in the game yet**: everything in 0.7.0's and 0.7.1's lists, and the game's list of debuff numbers.
+
+### 0.7.3 (2026-12-09, late): the check of 0.7.2
+
+Four reviewers (naming, the debuff reader, calls and own spells, the window as drawn), a skeptic per finding: six
+held, none refuted, all in what 0.7.2 itself added. Each fixed and kept as a scenario that fails on 0.7.2 (819 checks).
+
+- **Join's debuff rule** took a spell that a group of its own already explained: a bolt that leaves a slow of its
+  own spell, beside a damage aura of a like total, had the aura's pulses named the bolt. The rule now leaves a spell
+  alone when another open group has it as its only candidate, or adds up to it more nearly.
+- **Group's "blow"** took a swing for the cast's own hit when the swing was a crit (no swing by its size) or landed
+  on one of several members a spell hit. A blow is the cast's own only when it carries no flag and the other
+  school's hit is on nobody the blow did not strike.
+- **A raid's tokens move up when someone leaves**: the reader kept what it knew by token, so the newcomer to a
+  token had their old debuffs noted as new. What is kept for a token is now kept for its member (`cur.who`, by
+  GUID); a token that is another's starts anew.
+- **A follower's wrong guess** at a cast's start was never given back (only the author's was), so the real cast was
+  silent on every follower running a sent timeline.
+- **A line held for the chat gap** was said once the gap was over even when its ability had come in between ("in
+  3 s" after it happened). It is dropped when its ability was seen since it was held.
+- **A disease given its own line** read "debuff · no cast seen yet" until the next pull. It takes what the game
+  showed of the debuff from the ability that puts it on, and says what it does a tick.

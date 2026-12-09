@@ -270,8 +270,11 @@ function F.Seen(rec)
     cur.sentState = cur.sentState or K.Plan.NewState()
     local a = K.Share.Match(sent, rec)
     if a then sayNow(sent, K.Plan.Seen(sent, cur.sentState, a, t, K.Now() - cur.start)) end
+    -- (a line of the timeline you were sent, said as this cast began, and the cast was another ability after all:
+    -- that line has not been used)
+    if rec.saidKey and rec.saidState == cur.sentState and a ~= rec.saidA then cur.sentState.fired[rec.saidKey] = nil end
   end
-  if not m then return end
+  if not m then rec.saidKey, rec.saidState, rec.saidA = nil, nil, nil return end
   local list = K.Learn.Match(m, K.Group.Live(rec))
   if #list == 0 and not rec.id then
     local a = K.Learn.Like(m, rec.kind, rec.kind == "instant" and 0 or rec.len, rec.src)
@@ -426,13 +429,14 @@ function F.Tick()
     -- planned lines inside the gap are as before: the later one is left out)
     if not sent and why == "gap" and cur.nowSaid == K.Warn.lastSay then
       cur.owed = cur.owed or {}
-      for _, it in ipairs(held) do cur.owed[#cur.owed + 1] = it end
+      for _, it in ipairs(held) do it.heldAt = t; cur.owed[#cur.owed + 1] = it end
     end
   elseif cur.owed and K.Warn.Free() then
     local owed
     for _, it in ipairs(cur.owed) do
-      -- (only what is still ahead: a line whose moment has passed is not said late)
-      if it.eta - t >= 1 then
+      -- (only what is still ahead: a line whose moment has passed, or whose ability came while it was held, is not
+      -- said late)
+      if it.eta - t >= 1 and not (it.a and state.last[it.a] and state.last[it.a] >= it.heldAt) then
         local name = (it.a and K.Learn.Name(it.a)) or (it.spell and C_Spell and K.Ask(C_Spell.GetSpellName, it.spell)) or nil
         local said = K.Plan.Text(it, name, it.eta - t, it.aim ~= nil, true)
         owed = owed and (owed .. " / " .. said) or said

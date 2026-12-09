@@ -141,12 +141,26 @@ local function idList(unit)
   end
   return list
 end
+-- A raid's tokens move up when someone leaves (raid5 is raid4 from then on): what the fight remembers of a token is of
+-- the member who had it. When it is another's now, that is forgotten, and the newcomer to the token is looked at as
+-- for the first time (what was on them before the pull is not this fight's)
+local function sameMember(cur, unit)
+  local guid = K.Ask(UnitGUID, unit)
+  cur.who = cur.who or {}
+  if cur.who[unit] == guid then return end
+  if cur.who[unit] ~= nil or (cur.looked and cur.looked[unit]) then
+    if cur.looked then cur.looked[unit] = nil end
+    if cur.noted then cur.noted[unit] = nil end
+  end
+  cur.who[unit] = guid
+end
 local function look(cur, unit, base)
   local UA = C_UnitAuras
   local byIndex = UA and UA.GetAuraDataByIndex
   if type(byIndex) ~= "function" then return end
   local now = K.Now()
   cur.looked = cur.looked or {}
+  sameMember(cur, unit)
   local was = cur.looked[unit]
   if was and now - was.at < LOOK_GAP then
     -- (too soon: one more look once the gap is over, so what came in between is not missed)
@@ -272,6 +286,7 @@ local function onAura(unit, info)
     A.stats.auraNoList = A.stats.auraNoList + 1
     return look(cur, unit)
   end
+  sameMember(cur, unit)
   -- (what left them is forgotten: the fight remembers of a member no more than is on them)
   local told = cur.noted and cur.noted[unit]
   local gone = info.removedAuraInstanceIDs
