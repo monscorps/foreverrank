@@ -307,7 +307,12 @@ function L.Fight(db, fight, groups, left, spells)
     local m = touched[key]
     if m then return m end
     m = db.mobs[key]
-    if not m then m = { key = key, abil = {}, pulls = 0, secs = 0 }; db.mobs[key] = m end
+    if not m then
+      m = { key = key, abil = {}, pulls = 0, secs = 0 }; db.mobs[key] = m
+      -- (a card made anew numbers its abilities from 1 again: what the game showed for an older card of this key,
+      -- forgotten since, is not theirs)
+      if K.looks then K.looks[key] = nil end
+    end
     m.name = enc and enc.name or name
     m.boss = enc and enc.id or nil
     local info = not enc and fight.mobs and fight.mobs[name] or nil
@@ -357,11 +362,14 @@ function L.Fight(db, fight, groups, left, spells)
   end
   -- every creature that was in the fight has its card, cast or no cast: who it is, that it was met. (After the ones
   -- that did something, so the card a fight opens on is one with something on it)
+  -- (how many of them cast or did damage by the meter: the Last pull is kept with the one that did, Fight.lua)
+  local did = #order
   if not enc then
     local rest = {}
     for n in pairs(fight.mobs or {}) do if not touched["n:" .. n] then rest[#rest + 1] = n end end
     table.sort(rest)
     for _, n in ipairs(rest) do mob(n) end
+    if did == 1 or (did == 0 and #order == 1) then result.one = order[1] end
   end
   -- (melee the game's meter did not name: the entry for it is made here)
   local function meleeOf(m, creature, make)
@@ -403,6 +411,8 @@ function L.Fight(db, fight, groups, left, spells)
       for _, a in ipairs({ meleeOf(m, creature, fight.meleeOwn) }) do
         if a.kind == "melee" and (not a.src or a.src == creature) then
           a.share = nil
+          -- (on a boss's card the row is this creature's from here on: the meter's melee of another is not this row)
+          if enc and not a.src then a.src = creature end
           local mel = a.mel
           if not mel then mel = { n = 0, sum = 0, crit = 0, crush = 0, gaps = {}, miss = 0, dodge = 0, parry = 0, block = 0, pulls = 0 }; a.mel = mel end
           mel.n, mel.sum = mel.n + d.n, mel.sum + d.sum
@@ -420,7 +430,14 @@ function L.Fight(db, fight, groups, left, spells)
       end
     end
   end
-  result.keys = order
+  -- (a card with nothing on it, a caster whose only cast was never seen to end, is not the one a fight opens on)
+  local full, bare = {}, {}
+  for _, key in ipairs(order) do
+    local list = #touched[key].abil > 0 and full or bare
+    list[#list + 1] = key
+  end
+  for _, key in ipairs(bare) do full[#full + 1] = key end
+  result.keys = full
   L.Trim(db)
   return result
 end
@@ -431,7 +448,7 @@ function L.Trim(db)
   for key, m in pairs(db.mobs) do if not m.boss then list[#list + 1] = m end end
   if #list <= L.MAX_MOBS then return end
   table.sort(list, function(a, b) return (a.last or 0) < (b.last or 0) end)
-  for i = 1, #list - L.MAX_MOBS do db.mobs[list[i].key] = nil end
+  for i = 1, #list - L.MAX_MOBS do db.mobs[list[i].key] = nil; if K.looks then K.looks[list[i].key] = nil end end
 end
 
 -- how often: { lo, hi, mid, n, regular } from the gaps between casts, nil with fewer than two. A gap near twice the
@@ -658,5 +675,8 @@ function L.Replay(m, cuts)
   end
   return true
 end
-function L.Forget(db, key) db.mobs[key] = nil end
-function L.ForgetAll(db) for k in pairs(db.mobs) do db.mobs[k] = nil end end
+function L.Forget(db, key) db.mobs[key] = nil; if K.looks then K.looks[key] = nil end end
+function L.ForgetAll(db)
+  for k in pairs(db.mobs) do db.mobs[k] = nil end
+  if K.looks then for k in pairs(K.looks) do K.looks[k] = nil end end
+end

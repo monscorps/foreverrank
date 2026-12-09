@@ -1,0 +1,134 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Cute Combat: the options, one group open</title>
+<!-- Cute Combat, the window redesigned (final): the options, one group open. Drawn 1:1 at the game's 720 x 480 by build.py;
+     every position is a number from spec.md. Icons from Wowhead's image CDN. Every name is made up. -->
+<style>
+* { box-sizing: border-box; }
+html, body { margin: 0; background: #0b0a0e; }
+body { width: 760px; height: 520px; overflow: hidden; position: relative; }
+.win { position: absolute; left: 20px; top: 20px; width: 720px; height: 480px; background: #14110f; border-radius: 4px;
+  box-shadow: 0 6px 30px rgba(0,0,0,.6); font-family: "Friz Quadrata TT", "Friz Quadrata", Georgia, serif; color: #f5f5f5; }
+.frame { position: absolute; left: 0; top: 0; width: 720px; height: 480px; border: 2px solid #6b5a3a; border-radius: 4px; pointer-events: none; z-index: 30; }
+.title { position: absolute; left: 0; width: 720px; top: 0; height: 23px; background: linear-gradient(#3a2d1c, #241b10); border-radius: 4px 4px 0 0;
+  border-bottom: 1px solid #6b5a3a; text-align: center; line-height: 23px; color: #ffd100; font-size: 13px; letter-spacing: .2px; }
+.x { position: absolute; left: 699px; top: 4px; width: 16px; height: 16px; background: #7a1d14; border: 1px solid #c9a35a; border-radius: 2px;
+  color: #ffd100; font: 11px/13px Arial, sans-serif; text-align: center; }
+.a { position: absolute; white-space: nowrap; }
+.t { font-size: 12.5px; line-height: 14px; letter-spacing: .68px; }
+.s { font-size: 10.5px; line-height: 12px; letter-spacing: .86px; }
+.L { font-size: 16px; line-height: 20px; color: #ffd100; letter-spacing: .2px; }
+.cut { overflow: hidden; text-overflow: ellipsis; }
+.gold { color: #ffd100; } .grey { color: #8a8a8a; } .pink { color: #ff99d6; } .teal { color: #80d1c7; } .red { color: #e05c54; }
+.white { color: #f5f5f5; } .dim { color: #a8a8a8; }
+.dot { color: #5c5c5c; }
+.btn { position: absolute; height: 22px; line-height: 20px; padding: 0 4px; background: linear-gradient(#7a1410, #4e0c09);
+  border: 1px solid #c9a35a; border-radius: 3px; color: #ffd100; font-size: 12.5px; letter-spacing: .68px; white-space: nowrap;
+  text-align: center; overflow: hidden; }
+.btn.on { background: linear-gradient(#b0241d, #74140f); color: #fff; }
+.btn.sm { font-size: 10.5px; letter-spacing: .86px; }
+.btn.val { text-align: left; padding: 0 20px 0 7px; color: #fff; font-size: 10.5px; letter-spacing: .86px; }
+.btn.val.ask { color: #ffd100; }
+.btn.val::after { content: ""; position: absolute; right: 6px; top: 8px; border: 4px solid transparent; border-top: 5px solid #ffd100; border-bottom: 0; }
+.under { position: absolute; height: 2px; background: #ffd100; border-radius: 1px; }
+.cb { position: absolute; width: 15px; height: 15px; border: 1px solid #8a7a52; background: #1c1a16; text-align: center;
+  color: #ffd100; font: 12px/13px Arial, sans-serif; }
+.ed { position: absolute; height: 20px; line-height: 18px; border: 1px solid #5a5a5a; border-radius: 4px; background: #0b0b0b;
+  color: #f5f5f5; padding: 0 5px; font-size: 12.5px; letter-spacing: .68px; overflow: hidden; white-space: nowrap; }
+.ed .ph { color: #6a6a6a; font-size: 10.5px; letter-spacing: .86px; }
+.ed.focus { border-color: #c9a35a; }
+.ed.focus::after { content: ""; display: inline-block; width: 1px; height: 12px; background: #f5f5f5; margin-left: 1px; vertical-align: -2px; }
+.ic { position: absolute; background-color: #3a3530; background-size: 118%; background-position: center; border: 1px solid #000; }
+.gearb { position: absolute; width: 22px; height: 22px; border-radius: 3px; border: 1px solid transparent; }
+.gearb.lit { background: rgba(255,209,0,.16); border-color: rgba(255,209,0,.55); }
+.gearb svg { position: absolute; left: 1px; top: 1px; }
+.pm { position: absolute; width: 16px; height: 16px; background: linear-gradient(#7a1410, #4e0c09); border: 1px solid #c9a35a; border-radius: 2px; }
+.pm::before { content: ""; position: absolute; left: 3px; top: 6px; width: 8px; height: 2px; background: #ffd100; }
+.pm.plus::after { content: ""; position: absolute; left: 6px; top: 3px; width: 2px; height: 8px; background: #ffd100; }
+.search { position: absolute; height: 20px; border: 1px solid #5a5a5a; border-radius: 10px; background: #0b0b0b; color: #777;
+  padding: 0 8px 0 22px; line-height: 18px; font-size: 10.5px; letter-spacing: .86px; }
+.search::before { content: ""; position: absolute; left: 7px; top: 4px; width: 7px; height: 7px; border: 1.5px solid #777; border-radius: 50%; }
+.search::after { content: ""; position: absolute; left: 14px; top: 12px; width: 4px; height: 1.5px; background: #777; transform: rotate(45deg); }
+.mob { position: absolute; height: 32px; }
+.mob.sel { background: rgba(255,153,214,.18); }
+.list { position: absolute; overflow: hidden; }
+.inner { position: absolute; top: 0; width: 460px; }
+.open { position: absolute; background: rgba(255,153,214,.09); border: 1px solid rgba(255,153,214,.34); border-radius: 2px; }
+.band { position: absolute; background: linear-gradient(rgba(255,209,0,.11), rgba(255,209,0,.045)); border-top: 1px solid rgba(255,209,0,.42);
+  border-bottom: 1px solid rgba(255,209,0,.10); }
+.band.plain { background: rgba(255,255,255,.045); border-top-color: rgba(255,255,255,.20); border-bottom-color: rgba(255,255,255,.05); }
+.sep { position: absolute; height: 1px; background: rgba(255,255,255,.055); }
+.rule { position: absolute; height: 1px; background: rgba(107,90,58,.55); }
+.track { position: absolute; width: 16px; background: #0c0b0a; border: 1px solid #2c261c; border-radius: 2px; }
+.arrow { position: absolute; left: -1px; width: 16px; height: 16px; background: linear-gradient(#5a4a2c, #33291a); border: 1px solid #8a7a52; border-radius: 2px; }
+.arrow::after { content: ""; position: absolute; left: 3px; top: 5px; border: 4px solid transparent; }
+.arrow.up::after { border-bottom: 5px solid #ffd100; border-top: 0; top: 4px; }
+.arrow.down::after { border-top: 5px solid #ffd100; border-bottom: 0; }
+.thumb { position: absolute; left: 1px; width: 12px; background: linear-gradient(90deg, #8a7a52, #c9a35a, #8a7a52); border-radius: 2px; }
+.notice { position: absolute; background: rgba(255,209,0,.07); border: 1px solid rgba(255,209,0,.38); border-radius: 3px; }
+.bang { position: absolute; width: 14px; height: 14px; border-radius: 50%; background: #ffd100; color: #14110f; font: bold 11px/14px Arial, sans-serif; text-align: center; }
+.vline { position: absolute; width: 1px; background: rgba(107,90,58,.55); }
+.menu-pop { position: absolute; background: #0d0c0b; border: 1px solid #8a7a52; border-radius: 4px; box-shadow: 0 4px 18px rgba(0,0,0,.8); z-index: 40; }
+.mi { position: absolute; left: 1px; right: 1px; height: 18px; }
+.mi.hot { background: rgba(255,255,255,.11); }
+.radio { position: absolute; left: 9px; width: 11px; height: 11px; border: 1px solid #8a7a52; border-radius: 50%; background: #1c1a16; }
+.radio.sel::after { content: ""; position: absolute; left: 2px; top: 2px; width: 5px; height: 5px; border-radius: 50%; background: #ffd100; }
+.mcb { position: absolute; left: 9px; width: 11px; height: 11px; border: 1px solid #8a7a52; background: #1c1a16; color: #ffd100; font: 10px/9px Arial, sans-serif; text-align: center; }
+.mtrack { position: absolute; right: 3px; width: 4px; background: #2c261c; border-radius: 2px; }
+.mthumb { position: absolute; right: 3px; width: 4px; background: #c9a35a; border-radius: 2px; }
+.cursor { position: absolute; z-index: 60; width: 0; height: 0; border-left: 9px solid #f5f5f5; border-top: 4px solid transparent; border-bottom: 9px solid transparent;
+  transform: rotate(18deg); filter: drop-shadow(0 0 1px #000) drop-shadow(0 0 1px #000); }
+#check { position: absolute; left: 0; top: 0; display: none; }
+</style>
+</head>
+<body>
+<div class="win">
+<div class="title">Cute Combat</div><div class="x">x</div>
+<div class="search" style="left:14px;top:30px;width:116px;">Search</div><div class="btn val" style="left:134px;top:29px;width:62px;">All</div><div class="mob" style="left:12px;top:58px;width:184px"></div><div class="a s gold cut" style="left:16px;top:61px;width:176px;">Pyrelord Vexa</div><div class="a s grey cut" style="left:16px;top:75px;width:176px;">Boss, 6 pulls, your timeline</div><div class="mob" style="left:12px;top:92px;width:184px"></div><div class="a s gold cut" style="left:16px;top:95px;width:176px;">Emberdeep Flamecaller</div><div class="a s grey cut" style="left:16px;top:109px;width:176px;">Elite, 14 fights</div><div class="mob" style="left:12px;top:126px;width:184px"></div><div class="a s gold cut" style="left:16px;top:129px;width:176px;">Cinderscale Broodling</div><div class="a s grey cut" style="left:16px;top:143px;width:176px;">22 fights</div><div class="mob" style="left:12px;top:160px;width:184px"></div><div class="a s gold cut" style="left:16px;top:163px;width:176px;">Warden Halrik</div><div class="a s grey cut" style="left:16px;top:177px;width:176px;">Boss, 3 pulls, your timeline</div><div class="mob" style="left:12px;top:194px;width:184px"></div><div class="a s gold cut" style="left:16px;top:197px;width:176px;">Slagheap Brute</div><div class="a s grey cut" style="left:16px;top:211px;width:176px;">Elite, 9 fights</div><div class="mob" style="left:12px;top:228px;width:184px"></div><div class="a s gold cut" style="left:16px;top:231px;width:176px;">The Drowned Choir</div><div class="a s grey cut" style="left:16px;top:245px;width:176px;">Timeline from Orren</div><div class="mob" style="left:12px;top:262px;width:184px"></div><div class="a s gold cut" style="left:16px;top:265px;width:176px;">Magma Leech</div><div class="a s grey cut" style="left:16px;top:279px;width:176px;">31 fights</div><div class="mob" style="left:12px;top:296px;width:184px"></div><div class="a s gold cut" style="left:16px;top:299px;width:176px;">Gravemaw</div><div class="a s grey cut" style="left:16px;top:313px;width:176px;">Boss, 1 pull</div><div class="mob" style="left:12px;top:330px;width:184px"></div><div class="a s gold cut" style="left:16px;top:333px;width:176px;">Ashen Colossus</div><div class="a s grey cut" style="left:16px;top:347px;width:176px;">Rare, 2 fights</div><div class="mob" style="left:12px;top:364px;width:184px"></div><div class="a s gold cut" style="left:16px;top:367px;width:176px;">Thornwood Stalker</div><div class="a s grey cut" style="left:16px;top:381px;width:176px;">48 fights</div><div class="mob" style="left:12px;top:398px;width:184px"></div><div class="a s gold cut" style="left:16px;top:401px;width:176px;">Gravelhide Basilisk</div><div class="a s grey cut" style="left:16px;top:415px;width:176px;">17 fights</div><div class="btn on" style="left:12px;top:446px;width:68px;">Options</div><div class="under" style="left:14px;top:469px;width:64px;"></div><div class="vline" style="left:211px;top:30px;height:440px"></div><div class="a L" style="left:226px;top:30px;">Options</div><div class="a s grey" style="left:226px;top:53px;">Cute Combat 0.5.0</div><div class="rule" style="left:226px;top:72px;width:460px"></div><div class="open" style="left:223px;top:78px;width:466px;height:162px;"></div><div class="pm" style="left:228px;top:85px"></div><div class="a t gold" style="left:252px;top:86px;">The overlay</div><div class="a s white" style="left:252px;top:113px;">Show it</div><div class="btn val" style="left:400px;top:108px;width:160px;">In dungeons and raids</div><div class="a s white" style="left:252px;top:139px;">Cast rows</div><div class="btn val" style="left:400px;top:134px;width:56px;">5</div><div class="cb" style="left:252px;top:163px;"></div><div class="a s white" style="left:272px;top:165px;">Instant casts too</div><div class="cb" style="left:252px;top:189px;">✓</div><div class="a s white" style="left:272px;top:191px;">What comes next, for a mob met before</div><div class="btn" style="left:252px;top:212px;width:124px;">Move the overlay</div><div class="btn" style="left:380px;top:212px;width:112px;">Show a sample</div><div class="pm plus" style="left:228px;top:247px"></div><div class="a t gold" style="left:252px;top:248px;">General</div><div class="a s grey" style="left:330px;top:249px;">Role from the game · sound · chat line · minimap button</div><div class="pm plus" style="left:228px;top:275px"></div><div class="a t gold" style="left:252px;top:276px;">My group</div><div class="a s grey" style="left:330px;top:277px;">Takes and follows timelines · sends by hand · keeps pulls</div><div class="pm plus" style="left:228px;top:303px"></div><div class="a t gold" style="left:252px;top:304px;">Raid chat</div><div class="a s grey" style="left:330px;top:305px;">Lines with a call, and phases · raid warning · 3 s apart</div><div class="pm plus" style="left:228px;top:331px"></div><div class="a t gold" style="left:252px;top:332px;">Forgetting</div><div class="a s grey" style="left:330px;top:333px;">41 mobs and bosses learned · 3 timelines received</div>
+<div class="frame"></div>
+</div>
+
+<script>
+/* file://...#check : measures what overlaps, what is cut and how wide the text is drawn; read by check.py */
+if (location.hash === '#check') addEventListener('load', function () {
+  var win = document.querySelector('.win'), out = { overlap: [], cut: [], tight: [], t: [], s: [] };
+  function textWidth(e) { var r = document.createRange(); r.selectNodeContents(e); return r.getBoundingClientRect().width; }
+  var els = [].slice.call(win.querySelectorAll('.a,.btn,.ed,.cb,.gearb,.ic,.pm,.search')), vis = [];
+  els.forEach(function (e) {
+    var r = e.getBoundingClientRect();
+    if (r.width < 1 || r.height < 1) return;
+    var list = e.closest('.list');
+    var c = null;
+    if (list) { c = list.getBoundingClientRect(); if (r.bottom <= c.top + 1 || r.top >= c.bottom - 1) return; }
+    var words = (e.textContent || '').trim();
+    var box = { l: r.left, r: r.right, t: c ? Math.max(r.top, c.top) : r.top, b: c ? Math.min(r.bottom, c.bottom) : r.bottom };
+    if (e.classList.contains('a') && words && !e.style.width) { box.r = r.left + textWidth(e); }
+    if (e.classList.contains('a') && e.style.width && e.style.textAlign === 'right') { box.l = r.right - textWidth(e); }
+    else if (e.classList.contains('a') && e.style.width) { box.r = Math.min(r.right, r.left + textWidth(e)); }
+    vis.push({ e: e, r: box, pop: !!e.closest('.menu-pop'), words: words.slice(0, 44), cls: e.className });
+  });
+  for (var i = 0; i < vis.length; i++) for (var j = i + 1; j < vis.length; j++) {
+    var a = vis[i], b = vis[j];
+    if (a.pop !== b.pop || a.e.contains(b.e) || b.e.contains(a.e)) continue;
+    var w = Math.min(a.r.r, b.r.r) - Math.max(a.r.l, b.r.l), h = Math.min(a.r.b, b.r.b) - Math.max(a.r.t, b.r.t);
+    if (w > 0.6 && h > 0.6) out.overlap.push([a.cls + ' "' + a.words + '"', b.cls + ' "' + b.words + '"', Math.round(w), Math.round(h)]);
+  }
+  vis.forEach(function (v) {
+    var e = v.e, cs = getComputedStyle(e);
+    if (e.classList.contains('btn') || e.classList.contains('ed') || e.classList.contains('cut')) {
+      var room = e.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight), need = textWidth(e);
+      if (v.words && need > room + 0.5) out.cut.push([v.cls, v.words, Math.round(need), Math.round(room)]);
+      else if (v.words && e.classList.contains('btn') && room - need < 4) out.tight.push([v.cls, v.words, Math.round(need), Math.round(room)]);
+    }
+    if (e.classList.contains('a') && v.words.length >= 14 && !e.querySelector('*')) {
+      var per = textWidth(e) / (e.textContent || '').length;
+      if (e.classList.contains('t')) out.t.push(per); else if (e.classList.contains('s')) out.s.push(per);
+    }
+  });
+  var pre = document.createElement('pre'); pre.id = 'check'; pre.textContent = JSON.stringify(out); document.body.appendChild(pre);
+});
+</script>
+</body>
+</html>

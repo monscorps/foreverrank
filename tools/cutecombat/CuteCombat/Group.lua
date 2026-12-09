@@ -121,6 +121,14 @@ local function attach(casts, waves, avoids)
     local r = range[next(w.who)]
     return r ~= nil and r.n >= 3 and w.sum >= r.lo * 0.9 and w.sum <= r.hi * 1.1
   end
+  -- (and such a hit is the swing it looks like: it leaves the cast it landed beside, so a buff used on a timer is not
+  -- split into "the uses a swing landed beside" and the rest)
+  for _, c in ipairs(casts) do
+    for k = #c.waves, 1, -1 do
+      local w = c.waves[k]
+      if w.tight and likeSwing(w) then w.cast, w.tight = nil, nil; table.remove(c.waves, k) end
+    end
+  end
   -- (a spell's hit may land later, after its flight: never a physical one, which is as likely a swing. The latest
   -- cast that ended before it and has no hits of its own yet)
   for _, w in ipairs(waves) do

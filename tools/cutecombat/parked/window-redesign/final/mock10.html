@@ -1,0 +1,134 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Cute Combat: a mob met once, the call menu open</title>
+<!-- Cute Combat, the window redesigned (final): a mob met once, the call menu open. Drawn 1:1 at the game's 720 x 480 by build.py;
+     every position is a number from spec.md. Icons from Wowhead's image CDN. Every name is made up. -->
+<style>
+* { box-sizing: border-box; }
+html, body { margin: 0; background: #0b0a0e; }
+body { width: 760px; height: 520px; overflow: hidden; position: relative; }
+.win { position: absolute; left: 20px; top: 20px; width: 720px; height: 480px; background: #14110f; border-radius: 4px;
+  box-shadow: 0 6px 30px rgba(0,0,0,.6); font-family: "Friz Quadrata TT", "Friz Quadrata", Georgia, serif; color: #f5f5f5; }
+.frame { position: absolute; left: 0; top: 0; width: 720px; height: 480px; border: 2px solid #6b5a3a; border-radius: 4px; pointer-events: none; z-index: 30; }
+.title { position: absolute; left: 0; width: 720px; top: 0; height: 23px; background: linear-gradient(#3a2d1c, #241b10); border-radius: 4px 4px 0 0;
+  border-bottom: 1px solid #6b5a3a; text-align: center; line-height: 23px; color: #ffd100; font-size: 13px; letter-spacing: .2px; }
+.x { position: absolute; left: 699px; top: 4px; width: 16px; height: 16px; background: #7a1d14; border: 1px solid #c9a35a; border-radius: 2px;
+  color: #ffd100; font: 11px/13px Arial, sans-serif; text-align: center; }
+.a { position: absolute; white-space: nowrap; }
+.t { font-size: 12.5px; line-height: 14px; letter-spacing: .68px; }
+.s { font-size: 10.5px; line-height: 12px; letter-spacing: .86px; }
+.L { font-size: 16px; line-height: 20px; color: #ffd100; letter-spacing: .2px; }
+.cut { overflow: hidden; text-overflow: ellipsis; }
+.gold { color: #ffd100; } .grey { color: #8a8a8a; } .pink { color: #ff99d6; } .teal { color: #80d1c7; } .red { color: #e05c54; }
+.white { color: #f5f5f5; } .dim { color: #a8a8a8; }
+.dot { color: #5c5c5c; }
+.btn { position: absolute; height: 22px; line-height: 20px; padding: 0 4px; background: linear-gradient(#7a1410, #4e0c09);
+  border: 1px solid #c9a35a; border-radius: 3px; color: #ffd100; font-size: 12.5px; letter-spacing: .68px; white-space: nowrap;
+  text-align: center; overflow: hidden; }
+.btn.on { background: linear-gradient(#b0241d, #74140f); color: #fff; }
+.btn.sm { font-size: 10.5px; letter-spacing: .86px; }
+.btn.val { text-align: left; padding: 0 20px 0 7px; color: #fff; font-size: 10.5px; letter-spacing: .86px; }
+.btn.val.ask { color: #ffd100; }
+.btn.val::after { content: ""; position: absolute; right: 6px; top: 8px; border: 4px solid transparent; border-top: 5px solid #ffd100; border-bottom: 0; }
+.under { position: absolute; height: 2px; background: #ffd100; border-radius: 1px; }
+.cb { position: absolute; width: 15px; height: 15px; border: 1px solid #8a7a52; background: #1c1a16; text-align: center;
+  color: #ffd100; font: 12px/13px Arial, sans-serif; }
+.ed { position: absolute; height: 20px; line-height: 18px; border: 1px solid #5a5a5a; border-radius: 4px; background: #0b0b0b;
+  color: #f5f5f5; padding: 0 5px; font-size: 12.5px; letter-spacing: .68px; overflow: hidden; white-space: nowrap; }
+.ed .ph { color: #6a6a6a; font-size: 10.5px; letter-spacing: .86px; }
+.ed.focus { border-color: #c9a35a; }
+.ed.focus::after { content: ""; display: inline-block; width: 1px; height: 12px; background: #f5f5f5; margin-left: 1px; vertical-align: -2px; }
+.ic { position: absolute; background-color: #3a3530; background-size: 118%; background-position: center; border: 1px solid #000; }
+.gearb { position: absolute; width: 22px; height: 22px; border-radius: 3px; border: 1px solid transparent; }
+.gearb.lit { background: rgba(255,209,0,.16); border-color: rgba(255,209,0,.55); }
+.gearb svg { position: absolute; left: 1px; top: 1px; }
+.pm { position: absolute; width: 16px; height: 16px; background: linear-gradient(#7a1410, #4e0c09); border: 1px solid #c9a35a; border-radius: 2px; }
+.pm::before { content: ""; position: absolute; left: 3px; top: 6px; width: 8px; height: 2px; background: #ffd100; }
+.pm.plus::after { content: ""; position: absolute; left: 6px; top: 3px; width: 2px; height: 8px; background: #ffd100; }
+.search { position: absolute; height: 20px; border: 1px solid #5a5a5a; border-radius: 10px; background: #0b0b0b; color: #777;
+  padding: 0 8px 0 22px; line-height: 18px; font-size: 10.5px; letter-spacing: .86px; }
+.search::before { content: ""; position: absolute; left: 7px; top: 4px; width: 7px; height: 7px; border: 1.5px solid #777; border-radius: 50%; }
+.search::after { content: ""; position: absolute; left: 14px; top: 12px; width: 4px; height: 1.5px; background: #777; transform: rotate(45deg); }
+.mob { position: absolute; height: 32px; }
+.mob.sel { background: rgba(255,153,214,.18); }
+.list { position: absolute; overflow: hidden; }
+.inner { position: absolute; top: 0; width: 460px; }
+.open { position: absolute; background: rgba(255,153,214,.09); border: 1px solid rgba(255,153,214,.34); border-radius: 2px; }
+.band { position: absolute; background: linear-gradient(rgba(255,209,0,.11), rgba(255,209,0,.045)); border-top: 1px solid rgba(255,209,0,.42);
+  border-bottom: 1px solid rgba(255,209,0,.10); }
+.band.plain { background: rgba(255,255,255,.045); border-top-color: rgba(255,255,255,.20); border-bottom-color: rgba(255,255,255,.05); }
+.sep { position: absolute; height: 1px; background: rgba(255,255,255,.055); }
+.rule { position: absolute; height: 1px; background: rgba(107,90,58,.55); }
+.track { position: absolute; width: 16px; background: #0c0b0a; border: 1px solid #2c261c; border-radius: 2px; }
+.arrow { position: absolute; left: -1px; width: 16px; height: 16px; background: linear-gradient(#5a4a2c, #33291a); border: 1px solid #8a7a52; border-radius: 2px; }
+.arrow::after { content: ""; position: absolute; left: 3px; top: 5px; border: 4px solid transparent; }
+.arrow.up::after { border-bottom: 5px solid #ffd100; border-top: 0; top: 4px; }
+.arrow.down::after { border-top: 5px solid #ffd100; border-bottom: 0; }
+.thumb { position: absolute; left: 1px; width: 12px; background: linear-gradient(90deg, #8a7a52, #c9a35a, #8a7a52); border-radius: 2px; }
+.notice { position: absolute; background: rgba(255,209,0,.07); border: 1px solid rgba(255,209,0,.38); border-radius: 3px; }
+.bang { position: absolute; width: 14px; height: 14px; border-radius: 50%; background: #ffd100; color: #14110f; font: bold 11px/14px Arial, sans-serif; text-align: center; }
+.vline { position: absolute; width: 1px; background: rgba(107,90,58,.55); }
+.menu-pop { position: absolute; background: #0d0c0b; border: 1px solid #8a7a52; border-radius: 4px; box-shadow: 0 4px 18px rgba(0,0,0,.8); z-index: 40; }
+.mi { position: absolute; left: 1px; right: 1px; height: 18px; }
+.mi.hot { background: rgba(255,255,255,.11); }
+.radio { position: absolute; left: 9px; width: 11px; height: 11px; border: 1px solid #8a7a52; border-radius: 50%; background: #1c1a16; }
+.radio.sel::after { content: ""; position: absolute; left: 2px; top: 2px; width: 5px; height: 5px; border-radius: 50%; background: #ffd100; }
+.mcb { position: absolute; left: 9px; width: 11px; height: 11px; border: 1px solid #8a7a52; background: #1c1a16; color: #ffd100; font: 10px/9px Arial, sans-serif; text-align: center; }
+.mtrack { position: absolute; right: 3px; width: 4px; background: #2c261c; border-radius: 2px; }
+.mthumb { position: absolute; right: 3px; width: 4px; background: #c9a35a; border-radius: 2px; }
+.cursor { position: absolute; z-index: 60; width: 0; height: 0; border-left: 9px solid #f5f5f5; border-top: 4px solid transparent; border-bottom: 9px solid transparent;
+  transform: rotate(18deg); filter: drop-shadow(0 0 1px #000) drop-shadow(0 0 1px #000); }
+#check { position: absolute; left: 0; top: 0; display: none; }
+</style>
+</head>
+<body>
+<div class="win">
+<div class="title">Cute Combat</div><div class="x">x</div>
+<div class="notice" style="left:10px;top:27px;width:700px;height:24px;"></div><div class="bang" style="left:16px;top:32px;">!</div><div class="a s" style="left:36px;top:33px;">The game's damage meter is off: spells stay unnamed and mobs that only melee are not told apart.</div><div class="btn" style="left:622px;top:28px;width:84px;">Turn it on</div><div class="search" style="left:14px;top:56px;width:116px;">Search</div><div class="btn val" style="left:134px;top:55px;width:62px;">All</div><div class="mob sel" style="left:12px;top:84px;width:184px"></div><div class="a s gold cut" style="left:16px;top:87px;width:176px;">Gravelhide Basilisk</div><div class="a s grey cut" style="left:16px;top:101px;width:176px;">1 fight</div><div class="btn" style="left:12px;top:446px;width:68px;">Options</div><div class="btn" style="left:84px;top:446px;width:112px;">Forget this one</div><div class="vline" style="left:211px;top:56px;height:414px"></div><div class="a L cut" style="left:226px;top:56px;width:460px;">Gravelhide Basilisk</div><div class="a s cut" style="left:226px;top:79px;width:460px;"><span class="white">Beast, level 24</span> <span class="dot">·</span> <span class="white">1 fight, 0:38 watched</span> <span class="dot">·</span> <span class="grey">Thornwood Vale, Mossy Hollow</span> <span class="dot">·</span> <span class="grey">Forest</span></div><div class="btn on" style="left:226px;top:96px;width:74px;">Timeline</div><div class="btn" style="left:304px;top:96px;width:76px;">Last pull</div><div class="under" style="left:228px;top:119px;width:70px;"></div><div class="btn" style="left:590px;top:96px;width:96px;">Add a phase</div><div class="list" style="left:223px;top:124px;width:466px;height:301px"><div class="inner" style="left:3px;top:0px"><div class="band" style="left:0px;top:4px;width:460px;height:28px;"></div><div class="a t" style="left:6px;top:11px;"><span class="gold">From the pull</span></div><div class="btn sm" style="left:298px;top:7px;width:136px;">Add a reminder</div><div class="ic" style="left:48px;top:41px;width:24px;height:24px;background-color:#4a4540;background-image:url(https://wow.zamimg.com/images/wow/icons/medium/inv_misc_questionmark.jpg)"></div><div class="a t white cut" style="left:78px;top:39px;width:214px;">Unnamed 2 s cast</div><div class="btn val ask on" style="left:298px;top:35px;width:136px;">Add a call</div><div class="gearb" style="left:438px;top:35px"><svg width="18" height="18" viewBox="0 0 18 18"><path fill="#a8966a" fill-rule="evenodd" d="M7.57,3.28 L7.72,0.90 L10.28,0.90 L10.43,3.28 L12.04,3.94 L13.82,2.37 L15.63,4.18 L14.06,5.96 L14.72,7.57 L17.10,7.72 L17.10,10.28 L14.72,10.43 L14.06,12.04 L15.63,13.82 L13.82,15.63 L12.04,14.06 L10.43,14.72 L10.28,17.10 L7.72,17.10 L7.57,14.72 L5.96,14.06 L4.18,15.63 L2.37,13.82 L3.94,12.04 L3.28,10.43 L0.90,10.28 L0.90,7.72 L3.28,7.57 L3.94,5.96 L2.37,4.18 L4.18,2.37 L5.96,3.94 Z M9 6.1a2.9 2.9 0 1 0 0 5.8 2.9 2.9 0 0 0 0-5.8z"/></svg></div><div class="a s grey" style="left:78px;top:58px;">41-56 Nature <span class="dot">·</span> single target <span class="dot">·</span> every 9 s</div><div class="sep" style="left:0;top:70px;width:460px"></div></div></div><div class="rule" style="left:226px;top:428px;width:460px"></div><div class="cb" style="left:226px;top:449px;"></div><div class="a s white" style="left:246px;top:451px;">Warn me</div><div class="btn val" style="left:300px;top:446px;width:92px;">5 s before</div><div class="menu-pop" style="left:524px;top:182px;width:176px;height:262px"><div class="mi" style="top:5px"></div><div class="a s gold" style="left:9px;top:9px;">What to do when it comes</div><div class="mi" style="top:23px"></div><div class="radio sel" style="top:26px"></div><div class="a t white" style="left:27px;top:25px;">No call</div><div class="mi" style="top:41px"></div><div class="radio" style="top:44px"></div><div class="a t white" style="left:27px;top:43px;">Move</div><div class="mi" style="top:59px"></div><div class="radio" style="top:62px"></div><div class="a t white" style="left:27px;top:61px;">Group up</div><div class="mi" style="top:77px"></div><div class="radio" style="top:80px"></div><div class="a t white" style="left:27px;top:79px;">Spread</div><div class="mi" style="top:95px"></div><div class="radio" style="top:98px"></div><div class="a t white" style="left:27px;top:97px;">Dispel</div><div class="mi" style="top:113px"></div><div class="radio" style="top:116px"></div><div class="a t white" style="left:27px;top:115px;">Stop casting</div><div class="mi" style="top:131px"></div><div class="radio" style="top:134px"></div><div class="a t white" style="left:27px;top:133px;">Turn away</div><div class="mi" style="top:149px"></div><div class="radio" style="top:152px"></div><div class="a t white" style="left:27px;top:151px;">Taunt</div><div class="mi" style="top:167px"></div><div class="radio" style="top:170px"></div><div class="a t white" style="left:27px;top:169px;">Damage reduction</div><div class="mi" style="top:185px"></div><div class="radio" style="top:188px"></div><div class="a t white" style="left:27px;top:187px;">Potion</div><div class="mi hot" style="top:203px"></div><div class="radio" style="top:206px"></div><div class="a t white" style="left:27px;top:205px;">Interrupt</div><div class="mi" style="top:221px"></div><div class="radio" style="top:224px"></div><div class="a t white" style="left:27px;top:223px;">Heal</div><div class="mi" style="top:239px"></div><div class="radio" style="top:242px"></div><div class="a t white" style="left:27px;top:241px;">Adds</div></div><div class="cursor" style="left:620px;top:391px"></div>
+<div class="frame"></div>
+</div>
+
+<script>
+/* file://...#check : measures what overlaps, what is cut and how wide the text is drawn; read by check.py */
+if (location.hash === '#check') addEventListener('load', function () {
+  var win = document.querySelector('.win'), out = { overlap: [], cut: [], tight: [], t: [], s: [] };
+  function textWidth(e) { var r = document.createRange(); r.selectNodeContents(e); return r.getBoundingClientRect().width; }
+  var els = [].slice.call(win.querySelectorAll('.a,.btn,.ed,.cb,.gearb,.ic,.pm,.search')), vis = [];
+  els.forEach(function (e) {
+    var r = e.getBoundingClientRect();
+    if (r.width < 1 || r.height < 1) return;
+    var list = e.closest('.list');
+    var c = null;
+    if (list) { c = list.getBoundingClientRect(); if (r.bottom <= c.top + 1 || r.top >= c.bottom - 1) return; }
+    var words = (e.textContent || '').trim();
+    var box = { l: r.left, r: r.right, t: c ? Math.max(r.top, c.top) : r.top, b: c ? Math.min(r.bottom, c.bottom) : r.bottom };
+    if (e.classList.contains('a') && words && !e.style.width) { box.r = r.left + textWidth(e); }
+    if (e.classList.contains('a') && e.style.width && e.style.textAlign === 'right') { box.l = r.right - textWidth(e); }
+    else if (e.classList.contains('a') && e.style.width) { box.r = Math.min(r.right, r.left + textWidth(e)); }
+    vis.push({ e: e, r: box, pop: !!e.closest('.menu-pop'), words: words.slice(0, 44), cls: e.className });
+  });
+  for (var i = 0; i < vis.length; i++) for (var j = i + 1; j < vis.length; j++) {
+    var a = vis[i], b = vis[j];
+    if (a.pop !== b.pop || a.e.contains(b.e) || b.e.contains(a.e)) continue;
+    var w = Math.min(a.r.r, b.r.r) - Math.max(a.r.l, b.r.l), h = Math.min(a.r.b, b.r.b) - Math.max(a.r.t, b.r.t);
+    if (w > 0.6 && h > 0.6) out.overlap.push([a.cls + ' "' + a.words + '"', b.cls + ' "' + b.words + '"', Math.round(w), Math.round(h)]);
+  }
+  vis.forEach(function (v) {
+    var e = v.e, cs = getComputedStyle(e);
+    if (e.classList.contains('btn') || e.classList.contains('ed') || e.classList.contains('cut')) {
+      var room = e.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight), need = textWidth(e);
+      if (v.words && need > room + 0.5) out.cut.push([v.cls, v.words, Math.round(need), Math.round(room)]);
+      else if (v.words && e.classList.contains('btn') && room - need < 4) out.tight.push([v.cls, v.words, Math.round(need), Math.round(room)]);
+    }
+    if (e.classList.contains('a') && v.words.length >= 14 && !e.querySelector('*')) {
+      var per = textWidth(e) / (e.textContent || '').length;
+      if (e.classList.contains('t')) out.t.push(per); else if (e.classList.contains('s')) out.s.push(per);
+    }
+  });
+  var pre = document.createElement('pre'); pre.id = 'check'; pre.textContent = JSON.stringify(out); document.body.appendChild(pre);
+});
+</script>
+</body>
+</html>

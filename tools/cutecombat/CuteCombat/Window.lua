@@ -8,7 +8,7 @@
 -- and Options: where the overlay shows, whose casts, how many rows, sounds, forgetting.
 -- The game's own window frame, scroll bars, buttons, tick boxes, edit boxes and menus.
 local _, K = ...
-local W = K.Part("Window", { mobRows = {}, abilRows = {}, timeRows = {}, lastRows = {}, view = "abil", filter = "all" })
+local W = K.Part("Window", { mobRows = {}, abilRows = {}, timeRows = {}, lastRows = {}, runRows = {}, view = "abil", filter = "all" })
 local P, L = K.Plan, K.Learn
 local WIDTH, HEIGHT, LIST = 720, 480, 200
 local RX = LIST + 26                 -- the right side's left edge
@@ -113,6 +113,17 @@ local function sortedMobs()
     if (a.last or 0) ~= (b.last or 0) then return (a.last or 0) > (b.last or 0) end
     return a.name < b.name
   end)
+  -- (the runs of pulls lead the list, the newest first: a dungeon or raid run, a zone's last fights)
+  if W.filter == "all" then
+    local at = 0
+    for _, r in ipairs(K.Runs.DB()) do
+      local name = K.Runs.Name(r)
+      if at < 4 and (not find or name:lower():find(find, 1, true)) then
+        at = at + 1
+        table.insert(list, at, { key = "run:" .. r.id, name = name, run = r })
+      end
+    end
+  end
   return list
 end
 local function mobLine(m)
@@ -132,6 +143,12 @@ local function mob()
   if m then return m end
   local e = K.Share.DB()[W.key]
   return type(e) == "table" and e.m or nil
+end
+-- or a run of pulls (Runs.lua), chosen in the same list: its key is "run:<id>"
+local function run()
+  local id = type(W.key) == "string" and tonumber(W.key:match("^run:(%d+)$"))
+  if not id then return nil end
+  return (K.Runs.Find(id))
 end
 local function eventName(ev) return ev.name or (ev.spell and C_Spell and K.Ask(C_Spell.GetSpellName, ev.spell)) or (ev.spell and ("Spell " .. ev.spell)) or "?" end
 
@@ -165,13 +182,16 @@ local function abilRow(i)
   r.icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
   r.name = label(r, "GameFontNormal")
   r.name:SetPoint("TOPLEFT", r.icon, "TOPRIGHT", 8, 0)
-  r.name:SetWidth(RW - 38 - 150)
+  r.name:SetWidth(RW - 38 - 160)
+  r.name.mayCut = true
   r.main = label(r, "GameFontHighlightSmall")
   r.main:SetPoint("TOPLEFT", r.name, "BOTTOMLEFT", 0, -2)
   r.main:SetWidth(RW - 38 - 50)
+  r.main.mayCut = true
   r.more = label(r, "GameFontDisableSmall")
   r.more:SetPoint("TOPLEFT", r.main, "BOTTOMLEFT", 0, -2)
   r.more:SetWidth(RW - 38 - 50)
+  r.more.mayCut = true
   r.on = CreateFrame("CheckButton", nil, r, "UICheckButtonTemplate")
   r.on:SetSize(22, 22)
   r.on:SetPoint("TOPRIGHT", 0, 2)
@@ -186,7 +206,7 @@ local function abilRow(i)
     GameTooltip:Show()
   end)
   r.on:SetScript("OnLeave", function() if GameTooltip then GameTooltip:Hide() end end)
-  r.act = button(r, "Action", 110, function(self)
+  r.act = button(r, "Action", 122, function(self)
     local m = mob()
     if not (m and r.a) then return end
     choose(self, actionOptions(), function() local s = P.Ability(m, r.a); return s and s.act or false end,
@@ -361,6 +381,7 @@ local function timeRow(i)
   r.name = label(r, "GameFontHighlight")
   r.name:SetPoint("TOPLEFT", 54, -5)
   r.name:SetWidth(RW - 54 - 216)
+  r.name.mayCut = true
   r.every = label(r, "GameFontDisableSmall", "RIGHT")
   r.every:SetPoint("TOPRIGHT", -122, -6)
   r.every:SetWidth(90)
@@ -634,8 +655,9 @@ local function lastRow(i)
   r.at:SetWidth(44)
   r.text = label(r, "GameFontHighlight")
   r.text:SetPoint("LEFT", 54, 0)
-  r.text:SetWidth(RW - 54 - 120)
-  r.go = button(r, "", 110, function(self)
+  r.text:SetWidth(RW - 54 - 132)
+  r.text.mayCut = true
+  r.go = button(r, "", 122, function(self)
     local m = mob()
     local line = r.line
     if not (m and line) then return end
@@ -705,6 +727,93 @@ local function paintLast(m)
   end
   for i = #lines + 1, #W.lastRows do W.lastRows[i]:Hide() end
   W.lastChild:SetHeight(math.max(10, #lines * 24))
+end
+
+----------------------------------------------------------------------------
+-- a run's pulls: Pull 1, 2, 3, ... each with who was in it and what was cast when; a pull can be removed
+----------------------------------------------------------------------------
+local function runRow(i)
+  local r = W.runRows[i]
+  if r then return r end
+  r = CreateFrame("Frame", nil, W.runChild)
+  r:SetSize(RW, 22)
+  r:SetPoint("TOPLEFT", 0, -(i - 1) * 24)
+  r.at = label(r, "GameFontHighlight", "RIGHT")
+  r.at:SetPoint("LEFT", 0, 0)
+  r.at:SetWidth(44)
+  r.text = label(r, "GameFontHighlight")
+  r.text:SetPoint("LEFT", 54, 0)
+  r.text:SetWidth(RW - 54 - 150)
+  r.text.mayCut = true
+  r.who = label(r, "GameFontDisableSmall", "RIGHT")
+  r.who:SetPoint("RIGHT", 0, 0)
+  r.who:SetWidth(140)
+  r.who.mayCut = true
+  r.head = label(r, "GameFontNormal")
+  r.head:SetPoint("LEFT", 0, 0)
+  r.head:SetWidth(RW - 150)
+  r.head.mayCut = true
+  r.len = label(r, "GameFontDisableSmall", "RIGHT")
+  r.len:SetPoint("RIGHT", -76, 0)
+  r.len:SetWidth(70)
+  r.remove = button(r, "Remove", 70, function()
+    local rn = run()
+    if rn and r.pull then K.Runs.Remove(rn.id, r.pull); W.Refresh() end
+  end, "pulls: remove a pull")
+  r.remove:SetPoint("RIGHT", 0, 0)
+  W.runRows[i] = r
+  return r
+end
+local function paintRun(rn)
+  local n = 0
+  local db = K.DB()
+  for pi, pull in ipairs(rn.pulls) do
+    n = n + 1
+    local r = runRow(n)
+    r.pull = pi
+    local names = {}
+    for i, mb in ipairs(pull.mobs) do if i <= 3 then names[#names + 1] = mb.name end end
+    if #pull.mobs > 3 then names[#names + 1] = "+" .. (#pull.mobs - 3) end
+    r.head:SetText(K.Runs.Title(rn, pi) .. (pull.boss and "" or (": " .. table.concat(names, ", "))))
+    r.head:SetTextColor(1, 0.82, 0)
+    r.len:SetText((pull.boss and (pull.kill and "kill " or "wipe ") or "") .. K.Clock(pull.dur))
+    r.head:Show(); r.len:Show(); r.remove:Show()
+    r.at:Hide(); r.text:Hide(); r.who:Hide()
+    r:Show()
+    for _, line in ipairs(pull.lines) do
+      n = n + 1
+      local x = runRow(n)
+      x.pull = nil
+      x.head:Hide(); x.len:Hide(); x.remove:Hide()
+      x.at:Show(); x.text:Show(); x.who:Show()
+      x.at:SetText(K.Clock(line.t))
+      x.who:SetText("")
+      if line.dead then
+        x.text:SetText(line.dead .. " died"); x.text:SetTextColor(0.88, 0.36, 0.33)
+      elseif line.mark then
+        x.text:SetText(line.mark == "Mark" and "Your mark" or ("Your mark: " .. line.mark)); x.text:SetTextColor(1, 0.6, 0.84)
+      elseif line.phase then
+        x.text:SetText("Phase: " .. line.phase); x.text:SetTextColor(1, 0.82, 0)
+      elseif line.adds or line.frames then
+        x.text:SetText(line.adds and ((line.adds == true and "Enemies" or (line.adds .. " enemies")) .. " appeared") or "The boss frames changed")
+        x.text:SetTextColor(0.31, 0.82, 0.77)
+      else
+        local mb = pull.mobs[line.m or 0]
+        local m = mb and db.mobs[mb.key] or nil
+        local a = m and abilityByK(m, line.k) or nil
+        local s = a and P.Ability(m, a) or nil
+        x.text:SetTextColor(1, 1, 1)
+        x.text:SetText((a and ((s and s.label) or W.AbilityName(a)) or "An ability no longer kept") .. ((line.n or 1) > 1 and ("  x" .. line.n) or ""))
+        -- (a cast the game's meter never named: as its cast bar called it, drawn; its count is then left out)
+        local look = a and not a.id and not a.cands and not (s and s.label) and K.LookOf(m, a) or nil
+        if look and K.Has(look.name) then pcall(x.text.SetText, x.text, look.name) end
+        x.who:SetText(#pull.mobs > 1 and mb and mb.name or "")
+      end
+      x:Show()
+    end
+  end
+  for i = n + 1, #W.runRows do W.runRows[i]:Hide() end
+  W.runChild:SetHeight(math.max(10, n * 24))
 end
 
 ----------------------------------------------------------------------------
@@ -818,9 +927,13 @@ local function build()
 
   -- left: filters, search, the mobs
   W.filterButtons = {}
+  -- (each as wide as its word)
+  local fx = 12
   for i, ft in ipairs(FILTERS) do
-    local b = button(f, ft[2], 47, function() W.filter = ft[1]; W.Refresh() end, "a filter")
-    b:SetPoint("TOPLEFT", 12 + (i - 1) * 49, -30)
+    local w = ({ 36, 56, 54, 44 })[i]
+    local b = button(f, ft[2], w, function() W.filter = ft[1]; W.Refresh() end, "a filter")
+    b:SetPoint("TOPLEFT", fx, -30)
+    fx = fx + w + 2
     b.key = ft[1]
     W.filterButtons[i] = b
   end
@@ -852,20 +965,23 @@ local function build()
   -- (asked once more: it takes the mob's card and your timeline for it)
   local function forgetNow(key)
     if not key then return end
-    if K.DB().mobs[key] then L.Forget(K.DB(), key) else K.Share.DB()[key] = nil end
+    local runId = type(key) == "string" and tonumber(key:match("^run:(%d+)$"))
+    if runId then K.Runs.RemoveRun(runId)
+    elseif K.DB().mobs[key] then L.Forget(K.DB(), key) else K.Share.DB()[key] = nil end
     if W.key == key then W.key = nil end
     W.Refresh()
   end
   W.ForgetNow = forgetNow
   if StaticPopupDialogs then
     StaticPopupDialogs.CUTECOMBAT_FORGET_ONE = {
-      text = "Forget %s? Its card and your timeline for it go.", button1 = YES or "Yes", button2 = NO or "No",
+      text = "Forget %s? What is kept of it goes.", button1 = YES or "Yes", button2 = NO or "No",
       OnAccept = K.Safe(function(_, key) forgetNow(key) end, "forget one"),
       timeout = 0, whileDead = true, hideOnEscape = true,
     }
   end
   W.forget = button(f, "Forget this one", 120, function()
-    local m = mob()
+    local rn = run()
+    local m = rn and { name = K.Runs.Name(rn) } or mob()
     if not m then return end
     if type(StaticPopup_Show) == "function" and StaticPopupDialogs then
       -- (the key rides along as the dialog's data: the answer is for the one asked about, whatever is chosen by then)
@@ -874,7 +990,7 @@ local function build()
       forgetNow(W.key)
     end
   end, "forget")
-  W.forget:SetSize(112, 22)
+  W.forget:SetSize(118, 22)
   W.forget:SetPoint("TOPLEFT", RX + 3 * 84 + 4, -84)
   W.empty = label(f, "GameFontDisable")
   W.empty:SetPoint("TOPLEFT", RX, -120)
@@ -956,7 +1072,7 @@ local function build()
   end, "editor: action")
   e.act:SetPoint("LEFT", e.phase, "RIGHT", 4, 0)
   -- for whom: everyone, a role or one member (one choice); or a rotation, members ticked in the order they take it
-  e.aim = button(e, "", 150, function(self)
+  e.aim = button(e, "", 182, function(self)
     local d = e.draft
     local options = aimOptions(d.aim)
     if not (type(MenuUtil) == "table" and type(MenuUtil.CreateContextMenu) == "function") then
@@ -1016,6 +1132,13 @@ local function build()
   e.save:SetPoint("RIGHT", e.cancel, "LEFT", -4, 0)
   e.name:SetScript("OnEnterPressed", K.Safe(saveEditor, "editor: save"))
 
+  local vr = CreateFrame("ScrollFrame", "CuteCombatPulls", f, "UIPanelScrollFrameTemplate")
+  vr:SetPoint("TOPLEFT", RX, -114)
+  vr:SetPoint("BOTTOMRIGHT", -32, 12)
+  W.runChild = CreateFrame("Frame", nil, vr)
+  W.runChild:SetSize(RW, 10)
+  vr:SetScrollChild(W.runChild)
+  W.vRun = vr
   local vl = CreateFrame("Frame", nil, f)
   vl:SetPoint("TOPLEFT", RX, -114)
   vl:SetPoint("BOTTOMRIGHT", -10, 12)
@@ -1055,9 +1178,11 @@ local function mobRow(i)
   hi:SetAllPoints()
   hi:SetColorTexture(1, 1, 1, 0.08)
   r.name = label(r, "GameFontNormalSmall")
+  r.name.mayCut = true
   r.name:SetPoint("TOPLEFT", 4, -3)
   r.name:SetWidth(LIST - 30)
   r.sub = label(r, "GameFontDisableSmall")
+  r.sub.mayCut = true
   r.sub:SetPoint("TOPLEFT", r.name, "BOTTOMLEFT", 0, -2)
   r.sub:SetWidth(LIST - 30)
   r:SetScript("OnClick", K.Safe(function(self)
@@ -1077,15 +1202,21 @@ function W.Refresh(key)
   if not f:IsShown() then return end
   local db = K.DB()
   local mobs = sortedMobs()
-  if not (W.key and mob()) then W.key = mobs[1] and mobs[1].key or nil end
+  if not (W.key and (mob() or run())) then
+    -- (opened on what was learned, the first mob; a run of pulls only when there is nothing else)
+    W.key = nil
+    for _, x in ipairs(mobs) do if not x.run then W.key = x.key break end end
+    W.key = W.key or (mobs[1] and mobs[1].key) or nil
+  end
   -- (the editor is for the mob it was opened on: another one chosen, by you or by a fight ending, shuts it)
   if W.editor and W.editor:IsShown() and W.editor.key ~= W.key then W.editor:Hide() end
   for i, m in ipairs(mobs) do
     local r = mobRow(i)
     r.key = m.key
-    r.name:SetText(m.name)
+    r.name:SetText(m.run and ("Pulls: " .. m.name) or m.name)
     local sub = mobLine(m)
-    if m.shared then r.sub:SetText("Timeline from " .. tostring(m.from or "your group"))
+    if m.run then r.sub:SetText(#m.run.pulls .. (#m.run.pulls == 1 and " pull" or " pulls") .. (m.run.kind == "world" and ", out in the world" or ""))
+    elseif m.shared then r.sub:SetText("Timeline from " .. tostring(m.from or "your group"))
     else r.sub:SetText((sub ~= "" and (sub .. ", ") or "") .. m.pulls .. (m.pulls == 1 and " pull" or " pulls") .. (P.Has(m) and ", your timeline" or "")) end
     r.sel:SetShown(m.key == W.key)
     r:Show()
@@ -1097,6 +1228,20 @@ function W.Refresh(key)
 
   local m = mob()
   local opt = W.view == "opt"
+  -- (a run of pulls is its own page: no views, the pulls in order)
+  local rn = (not opt) and run() or nil
+  W.vRun:SetShown(rn ~= nil)
+  if rn then
+    for _, b in ipairs(W.viewButtons) do if b.key ~= "opt" then b:Hide() end end
+    W.vOpt:Hide(); W.vAbil:Hide(); W.vTime:Hide(); W.vLast:Hide(); W.empty:Hide()
+    W.forget:Show()
+    W.name:SetText(K.Runs.Name(rn))
+    W.who:SetText(#rn.pulls .. (#rn.pulls == 1 and " pull" or " pulls") .. (rn.kind == "world" and ", the zone's last fights" or ", in order"))
+    W.where:SetText("")
+    paintRun(rn)
+    return
+  end
+  for _, b in ipairs(W.viewButtons) do b:Show() end
   -- (a timeline you were sent has no abilities of its own to show)
   if m and m.shared and (W.view == "abil" or W.view == "last") then W.view = "time" end
   for _, b in ipairs(W.viewButtons) do
@@ -1133,7 +1278,8 @@ function W.Refresh(key)
   if m.biomes and #m.biomes > 0 then where[#where + 1] = table.concat(m.biomes, ", ") end
   W.where:SetText(table.concat(where, "  ·  "))
   -- (the game's own damage meter switched off: said here, where the unnamed spells are looked at)
-  if K.Meter.State().on == false then
+  local st = K.Meter.State()
+  if st.on == false and not st.unavailable then
     W.where:SetText("|cffff8080The game's damage meter is off: spells stay unnamed. /ccombat meter turns it on.|r")
   end
   if W.view == "abil" then paintAbilities(m) elseif W.view == "last" then paintLast(m) else paintTimeline(m); paintEditor(m) end

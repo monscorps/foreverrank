@@ -27,10 +27,16 @@ local function token(unit)
 end
 
 -- who a token is: read while the client says (before the pull, or always where identity is plain), kept per token
+local same
 local function identify(unit)
   local name = K.Ask(UnitName, unit)
   if type(name) ~= "string" or name == "" then
     if UnitExists and K.Ask(UnitExists, unit) then W.stats.nameSecret = W.stats.nameSecret + 1 end
+    -- (your target's own name plate or boss frame, come up while names are hidden: the same creature, and your target
+    -- has its name. Asked here, so that it holds from the plate's first moment and for a cast's first event)
+    if not W.ident[unit] and unit ~= "target" and W.ident.target and same("target", unit) == true then
+      W.ident[unit] = W.ident.target
+    end
     return W.ident[unit]
   end
   W.stats.namePlain = W.stats.namePlain + 1
@@ -44,12 +50,6 @@ end
 W.Identify = identify
 -- (a token is handed to another unit as plates and targets come and go: each change is a new generation of it)
 W.gen = {}
-local function refresh(unit)
-  W.gen[unit] = (W.gen[unit] or 0) + 1
-  W.ident[unit] = nil
-  W.open[unit] = nil
-  if token(unit) then identify(unit) end
-end
 
 local function sameFrame(now)
   local f = W.frame
@@ -61,7 +61,7 @@ local function sort(u)
   return u:find("^boss") and "boss" or "plate"
 end
 -- are two tokens one unit: true, false, or nil when the client will not say
-local function same(a, b)
+function same(a, b)
   if a == b then return true end
   local sa, sb = sort(a), sort(b)
   if sa == sb and (sa == "boss" or sa == "plate") then return false end
@@ -71,6 +71,64 @@ local function same(a, b)
   return nil
 end
 W.Same = same
+local function casting(unit, kind)
+  local info = kind == "cast" and UnitCastingInfo or UnitChannelInfo
+  if type(info) ~= "function" then return false end
+  local ok, a = pcall(info, unit)
+  return ok and K.Has(a)
+end
+-- a token lets go of the cast it had open (the token is another unit now, or gone): when no other token still watches
+-- that cast its end will never be seen. It is over for the overlay and has no length
+local function letGo(unit)
+  local r = W.open[unit]
+  W.open[unit] = nil
+  if not r or r.atEnd then return end
+  for _, o in pairs(W.open) do if o == r then return end end
+  r.how = "lost"
+  K.Warn.CastOver(r)
+  if K.Strip then K.Strip.Close(r) end
+end
+-- a token that comes to a unit while that unit casts (you target it, its name plate comes into view, a boss frame
+-- shows) is sent no start for that cast, only its end. The cast another token of the same unit has open is this
+-- token's too; where there is none, a record that is shown but not learned (when it began was not seen) stands in for
+-- it, so its end is a cast ending and not an instant
+-- has a cast a token holds a row on the overlay: one whose start was seen, always. A stand-in only when it is this
+-- fight's: not where another token may be showing the same cast already, and not for a unit the game plainly says is
+-- out of combat (a bystander that has channelled its ritual since before you came would hold a row all fight long)
+function W.Shown(rec, unit)
+  if not rec.part then return true end
+  if rec.twin then return false end
+  return K.Ask(UnitAffectingCombat, unit) ~= false
+end
+local function adopt(unit)
+  local kind = (casting(unit, "cast") and "cast") or (casting(unit, "channel") and "channel") or nil
+  if not kind then return end
+  local maybe
+  for other, r in pairs(W.open) do
+    if other ~= unit and not r.atEnd and r.kind == kind then
+      local s = same(unit, other)
+      if s == true then W.open[unit] = r return end
+      if s == nil then maybe = true end
+    end
+  end
+  local info = W.ident[unit]
+  -- (twin: a token the client will not compare this one with may be showing the same cast already)
+  local rec = { at = K.Now(), kind = kind, unit = unit, src = info and info.name or nil, part = true, twin = maybe or nil }
+  W.open[unit] = rec
+  if K.Strip and W.Shown(rec, unit) then K.Strip.Cast(rec, unit, nil) end
+end
+-- stays: the boss frames were dealt anew; a frame that still shows a cast of the same kind is the same boss casting on
+local function refresh(unit, stays)
+  W.gen[unit] = (W.gen[unit] or 0) + 1
+  W.ident[unit] = nil
+  local r = W.open[unit]
+  local keep = stays and r and not r.atEnd and casting(unit, r.kind)
+  if not keep then letGo(unit) end
+  if token(unit) then
+    identify(unit)
+    if not keep then adopt(unit) end
+  end
+end
 -- is this event the cast an entry of this frame already holds: by the units when the client says, else by the cast
 -- bar's id when both have one, else yes (a boss frame and its own name plate is the usual pair)
 local function isTwin(e, unit, bar)
@@ -93,7 +151,22 @@ local function begin(unit, kind, spellID, bar, at)
   local list = sameFrame(now)
   local rec, other = twin(list, unit, kind, bar)
   if rec then
-    if other ~= unit and not rec.atEnd then W.open[unit] = rec end
+    -- (the token that told of it first did not know whose it is, a target taken in the fight: this one may)
+    if not rec.src then
+      local known = identify(unit)
+      if known then rec.src = known.name; K.Fight.Mob(known) end
+    end
+    if other ~= unit then
+      -- (it is this token's cast too: your target's or a boss's, though its name plate told of it first)
+      if not rec.atEnd then
+        W.open[unit] = rec
+        K.Warn.Cast(rec, unit, spellID)
+        if K.Strip then K.Strip.Cast(rec, unit, spellID) end
+      elseif kind == "instant" and not at and K.Strip then
+        -- (and its instant: a boss frame's is shown whatever was chosen for instants)
+        K.Strip.Cast(rec, unit, spellID)
+      end
+    end
     return nil
   end
   local info = identify(unit)
@@ -132,7 +205,12 @@ local function begin(unit, kind, spellID, bar, at)
   if kind ~= "instant" then K.Warn.Cast(rec, unit, spellID) end
   -- (one told late is over: the overlay has no use for it)
   if K.Strip and not at then K.Strip.Cast(rec, unit, spellID) end
-  if kind == "instant" then K.Fight.Seen(rec) end
+  -- (a channel's "succeeded" may come a moment before its start, in the same frame: the fight is told of an instant
+  -- once the frame is over and it is one still)
+  if kind == "instant" then
+    if at then K.Fight.Seen(rec)
+    else K.After(0, function() if rec.kind == "instant" then K.Fight.Seen(rec) end end, "an instant") end
+  end
   return rec
 end
 
@@ -159,7 +237,8 @@ local function close(unit, now)
   end
   if r.atEnd then return end
   r.atEnd = now
-  if r.kind == "channel" then
+  if r.part then r.how = "lost" -- (its start was never seen)
+  elseif r.kind == "channel" then
     r.how = r.broken and "cut" or "done"
     if not r.broken then r.len = now - r.at end
   else
@@ -168,7 +247,14 @@ local function close(unit, now)
   end
   K.Warn.CastOver(r)
   if K.Strip then K.Strip.Close(r) end
-  K.Fight.Seen(r)
+  if r.kind == "cast" and r.how == "cut" and not r.broken then
+    -- (stopped with neither "succeeded" nor "interrupted" said yet: where the stop comes first, the "succeeded" follows
+    -- in this very frame and its handler tells the fight of a finished cast. The fight is told of a cut one only once
+    -- the frame is over and it still is one, so no cast is told twice)
+    K.After(0, function() if r.how == "cut" then K.Fight.Seen(r) end end, "a cast's end")
+  else
+    K.Fight.Seen(r)
+  end
 end
 
 -- the cast events, a listener a token: the unit is the listener's, the payload's is not read
@@ -214,6 +300,25 @@ function W:Init()
       if s and s.atEnd == now then c = s end
     end
     if c and c.kind == "channel" and not c.atEnd then return end -- (a channel's own ticks)
+    -- (a channel that began in this very frame, told so far by another token that may be this unit: this "succeeded"
+    -- is that channel's own if this token tells of the channel too before the frame is over. If it does not, this was
+    -- another mob's instant, a boss's add on its name plate: recorded then, at its own time. Each token says it once)
+    if not c then
+      for _, e in ipairs(sameFrame(now)) do
+        local x = e.rec
+        local said = "s:" .. unit
+        if x.kind == "channel" and not x.atEnd and e.unit ~= unit and not e[said] and isTwin(e, unit, plain(bar)) then
+          e[said] = true
+          K.After(0, function()
+            if W.open[unit] == x or W.stopped[unit] == x then return end
+            local keep = W.open[unit]
+            begin(unit, "instant", spellID, bar, now)
+            W.open[unit] = keep
+          end, "a channel's start")
+          return
+        end
+      end
+    end
     if c and c.kind == "cast" and (not c.atEnd or c.atEnd == now) then
       local id = plain(spellID)
       local another = c.id and type(id) == "number" and id ~= c.id
@@ -302,10 +407,10 @@ function W:Init()
     unit = plain(unit)
     if type(unit) == "string" then
       W.gen[unit] = (W.gen[unit] or 0) + 1
-      W.ident[unit] = nil; W.open[unit] = nil; K.Fight.Plate(unit, false)
+      W.ident[unit] = nil; letGo(unit); K.Fight.Plate(unit, false)
     end
   end)
-  K.On("INSTANCE_ENCOUNTER_ENGAGE_UNIT", function() for i = 1, 5 do refresh("boss" .. i) end end)
+  K.On("INSTANCE_ENCOUNTER_ENGAGE_UNIT", function() for i = 1, 5 do refresh("boss" .. i, true) end end)
 end
 
 -- who is in this fight: every unit this client can see (target, focus, boss frames, name plates) that is in combat and
@@ -347,32 +452,68 @@ local function engaged(unit)
   if t == false then return nil end
   return true
 end
--- (fresh: a fight begins, the lists of the unnamed and of the maybes start over.) Returns how many name plates have
--- fought so far with no name known: each is remembered with its token's generation, to be asked again when the fight
--- is over
-W.unseen, W.maybe = {}, {}
+-- (fresh: a fight begins, the lists of the unnamed and of the maybes start over.) Two name plates are never one
+-- creature, so the most plates of one name fighting at one time is how many creatures of that name there are at least
+-- (W.packs, the second answer: this fight's own table). A plate that goes and comes in a fight with its name hidden is
+-- the creature it was when it is your target or focus, and otherwise may be: so the first answer, how many fought with
+-- no name known, is the most such plates at one time, not one a coming. Each is still remembered with its token's
+-- generation, to be asked again when the fight is over
+local MINE = { "target", "focus" }
+W.unseen, W.maybe, W.packs, W.peak = {}, {}, {}, 0
 function W.Sweep(fresh)
   if fresh then
     for k in pairs(W.unseen) do W.unseen[k] = nil end
     for k in pairs(W.maybe) do W.maybe[k] = nil end
+    W.packs, W.peak = {}, 0
   end
+  local plates, nameless, bosses, lost = nil, 0, 0, false
   for _, unit in ipairs(TOKENS) do
     if K.Ask(UnitExists, unit) == true and token(unit) and K.Ask(UnitIsTapDenied, unit) ~= true then
       local e = engaged(unit)
       if e ~= false then
         local info = W.ident[unit] or identify(unit)
+        local plate = unit:find("^nameplate") ~= nil
+        if not info and plate then
+          for _, other in ipairs(MINE) do
+            if W.ident[other] and same(unit, other) == true then info = W.ident[other]; W.ident[unit] = info break end
+          end
+        end
         if e == true then
-          if info then K.Fight.Mob(info)
-          elseif unit:find("^nameplate") then W.unseen[unit .. "#" .. (W.gen[unit] or 0)] = unit end
+          if unit:find("^boss") then bosses = bosses + 1 end
+          if info then
+            -- (seen standing in the fight, not casting: the fight keeps the two apart)
+            K.Fight.Mob(info, true)
+            if plate then plates = plates or {}; plates[info.name] = (plates[info.name] or 0) + 1 end
+          elseif plate then
+            nameless = nameless + 1
+            W.unseen[unit .. "#" .. (W.gen[unit] or 0)] = unit
+          elseif unit == "target" then
+            lost = true
+          end
         elseif info then
           W.maybe[info.name] = info
         end
       end
     end
   end
-  local n = 0
-  for _ in pairs(W.unseen) do n = n + 1 end
-  return n
+  if plates then
+    for name, k in pairs(plates) do if k > (W.packs[name] or 1) then W.packs[name] = k end end
+  end
+  -- (your target with no name known is a creature too. Where no name plate is the same unit it is counted for
+  -- itself: its token outlives the mob, so it can be asked again when the fight is over)
+  if lost then
+    local plate = false
+    for _, unit in ipairs(TOKENS) do
+      if unit:find("^nameplate") and K.Ask(UnitExists, unit) == true and same("target", unit) == true then plate = true break end
+    end
+    if not plate then
+      nameless = nameless + 1
+      W.unseen["target#" .. (W.gen.target or 0)] = "target"
+    end
+  end
+  if nameless > W.peak then W.peak = nameless end
+  -- (and how many boss frames were up: two of them are never one creature)
+  return W.peak, W.packs, bosses
 end
 -- names that could not be read as a cast began are read once the fight is over, for every token that is still the
 -- unit that cast. casts: the fight's records; mobs: the fight's creatures by name
@@ -397,7 +538,8 @@ function W.NameLate(casts, mobs)
       left = left + 1
     end
   end
-  return left
+  -- (one plate that came several times is still one creature)
+  return math.min(left, W.peak)
 end
 
 -- the fight is over: a cast whose end was never seen has no length
