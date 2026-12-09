@@ -719,3 +719,17 @@ One reviewer over 0.8.0's change, with reproductions: four defects, each fixed a
 - Known and left: a use that follows less than five seconds after a long cast ends is warned late ("in 2 s"),
   because a cast counts when it ends.
 
+### 0.8.4 (2026-12-10): what a long recording costs
+
+Measured in the mock on a ten-minute boss (244 recorded lines, ten abilities): opening its Timeline made 7,511
+widgets, 29 a row, and the Last pull 5,750 more; what a list has made, the game keeps for the session.
+
+- **Slim rows are their own kind of row** (`Window.slimRow`, the pool `W.slims`): a time, an icon and a name; the
+  words of the call it follows, its x and "Add a reminder" only once a row needs them. The Timeline's later uses and
+  the Last pull's repeats both use them, so the second view makes nothing new. The same boss: 2,868 widgets for
+  both views together. The x is a quiet letter that lights up under the mouse, no longer a box in every row.
+- A list is read from its top when the view or the mob changes (it kept the scroll of the one before).
+- Measured and left as they are: the clock of a fight with that recording (under a microsecond a tick in the mock,
+  0.3 MB made over ten minutes); what is saved of the boss (about 33 KB: the recording 11, the last pull 15).
+- A check keeps it: `cost: a ten-minute recording`. 904 checks.
+

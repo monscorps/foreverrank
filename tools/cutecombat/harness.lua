@@ -757,9 +757,10 @@ local function pick(c, text)
   for _, x in ipairs(c.menus[#c.menus]) do if x.text == text then x.fn() return true end end
   return false
 end
+-- (the timeline's rows are of two kinds, a line's and a slim one's: W.order has them as they stand)
 local function winRows(W)
   local out = {}
-  for _, r in ipairs(W.rows) do if r:IsShown() then out[#out + 1] = r end end
+  for _, r in ipairs(W.order or W.rows) do if r:IsShown() then out[#out + 1] = r end end
   return out
 end
 local function winRow(W, want)
@@ -776,9 +777,9 @@ local function winLines(W, small, slim)
       t[#t + 1] = "# " .. r.barName:GetText() .. (how ~= "" and (": " .. how) or "") .. ((r.stillFs and r.stillFs:IsShown()) and (" (" .. r.stillFs:GetText() .. ")") or "")
     elseif r.name:GetText() ~= "" or r.at:GetText() ~= "" then
       local at = r.at:GetText()
-      local b = (r.btn:IsShown() and r.btn:GetText()) or (r.offWords:IsShown() and r.offWords:GetText()) or (r.add:IsShown() and r.add:GetText()) or ""
+      local b = (r.btn and r.btn:IsShown() and r.btn:GetText()) or (r.offWords and r.offWords:IsShown() and r.offWords:GetText()) or (r.add and r.add:IsShown() and r.add:GetText()) or ""
       t[#t + 1] = (at ~= "" and (at .. " ") or "") .. r.name:GetText() .. " [" .. b:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "") .. "]"
-        .. ((small and r.small:GetText() ~= "") and (" {" .. r.small:GetText():gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "") .. "}") or "")
+        .. ((small and r.small and r.small:GetText() ~= "") and (" {" .. r.small:GetText():gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "") .. "}") or "")
     end
   end
   return table.concat(t, " / ")
@@ -4426,7 +4427,7 @@ scenario("what the reviewers found in learning and cost: a renamed phase begun b
   check(type(lp.thin) == "table" and next(lp.thin) ~= nil, "the thinned debuffs are named on the pull")
   c.K.Window.Open("e:9960", "last")
   local said
-  for _, r in ipairs(winRows(c.K.Window)) do if r.small:GetText():find("every second line is left out here", 1, true) then said = true end end
+  for _, r in ipairs(winRows(c.K.Window)) do if r.small and r.small:GetText():find("every second line is left out here", 1, true) then said = true end end
   check(said, "and the Last pull says that lines were left out")
   local thinK = next(lp.thin)
   local ta
@@ -5786,7 +5787,7 @@ scenario("the timeline is the recording: every use at its time, the first with i
   local t = all():gsub("|T.-|t", "^")
   check(t == "# From the pull: recorded, 1:30 / 0:20 Flame Wave [Move] / 0:40 Flame Wave [Move ^] / 1:00 Flame Wave [Move ^] / 1:20 Flame Wave [Move ^]", t)
   local slim = winRow(W, function(r) return r.line.slim and r.at:GetText() == "1:00" end)
-  check(slim and slim.drop:IsShown() and not slim.btn:IsShown() and not slim.cog:IsShown() and slim:GetHeight() == 22, "a later use is a slim row: its x, no button, no cog")
+  check(slim and slim.drop:IsShown() and slim.btn == nil and slim.cog == nil and slim:GetHeight() == 22, "a later use is a slim row: its x, no button, no cog")
   check(#layoutProblems(a, W.frame) == 0, "nothing cut or overlapping: " .. table.concat(layoutProblems(a, W.frame), "; "))
   -- a shorter pull, the waves at other times: the recording stands as it was
   a.pull(50, ENC)
@@ -5866,7 +5867,7 @@ scenario("the recording's other rows: enemies appearing becomes a reminder where
   check(W.open and W.open.kind == "new" and W.ed.time:GetText() == "0:30" and W.ed.name:GetText() == "Adds", "a reminder opens at its time, with its word: " .. W.ed.time:GetText() .. " " .. W.ed.name:GetText())
   click(W.ed.addBtn)
   adds = winRow(W, function(r) return r.line.note ~= nil end)
-  check(#P.Get(m).events == 1 and adds and not adds.add:IsShown() and adds.offWords:GetText():find("on your timeline", 1, true), "made: the row says it is on your timeline")
+  check(#P.Get(m).events == 1 and adds and not (adds.add and adds.add:IsShown()) and adds.offWords:GetText():find("on your timeline", 1, true), "made: the row says it is on your timeline")
   -- sent to a follower: the author's list, a line an ability, no slim rows (the recording is not sent)
   local b = raidOf({ name = "Brann", leader = false, world = world })
   b.K.Settings().takeShared = true
@@ -6196,6 +6197,84 @@ scenario("following the recording, reviewed: a long cast that is on time is no m
   local gsaid = gpull({ 10, 23, 58.5, 64.5, 93.5 })
   local _, gnow = gsaid:gsub("Gear Work now", "")
   check(gnow == 3, "a cast that begins late is said as it begins, and the two after it: " .. gsaid)
+end)
+
+
+----------------------------------------------------------------------------
+-- 0.8.4: what a long recording costs
+----------------------------------------------------------------------------
+scenario("cost: a ten-minute recording: its later uses are slim rows of few widgets, shared by the timeline and the last pull; the clock of a fight with it stays cheap; what is saved of it is small", function()
+  local c = raidOf({ name = "Helga" })
+  local boss = c.mob("Longfight", { "boss1" }, { class = "worldboss" })
+  local enc = { id = 9995, name = "Longfight" }
+  local sp = {}
+  for i = 1, 10 do sp[i] = c.spell(8900 + i, "Ability " .. i, (i % 3 == 0) and 0 or 2, { school = 4 }) end
+  c.pull(600, enc)
+  local k = 0
+  for t = 5, 590, 2.4 do
+    k = k + 1
+    local s = sp[k % 10 + 1]
+    if s.cast == 0 then c.instant(t, boss, s, { { "raid3", 500 } }) else c.cast(t, boss, s, { hits = { { "raid3", 500 } } }) end
+  end
+  c.finish()
+  noErrors(c)
+  local m = c.mobEntry("e:9995")
+  local W, P = c.K.Window, c.K.Plan
+  for _, a in ipairs(m.abil) do if P.CanTime(a) then P.SetAbility(m, a, "act", "move") end end
+  check(#m.rec.lines >= 240, "a recording of some 240 lines: " .. #m.rec.lines)
+  local f0 = #c.frames
+  local t0 = os.clock()
+  W.Open("e:9995", "time")
+  local openMs = (os.clock() - t0) * 1000
+  local made = #c.frames - f0
+  local rows = #winRows(W)
+  -- (0.8.3 made 7,500 widgets for this list, 29 a row, and 5,750 more for the last pull)
+  check(rows >= 250 and made < 3500, "the timeline's " .. rows .. " rows make under 3,500 widgets: " .. made)
+  local f1 = #c.frames
+  -- (scrolled far down the timeline, then the other view: it is read from its top)
+  W.scroll.bar:SetValue(900)
+  W.Open("e:9995", "last")
+  check(W.scroll.bar:GetValue() == 0, "another view is read from its top: " .. tostring(W.scroll.bar:GetValue()))
+  check(#c.frames - f1 < 300, "the last pull uses the rows the timeline made: " .. (#c.frames - f1) .. " more")
+  check(#layoutProblems(c, W.frame) == 0, "the last pull lies clear: " .. table.concat(layoutProblems(c, W.frame), "; "))
+  W.Open("e:9995", "time")
+  check(#layoutProblems(c, W.frame) == 0, "the timeline lies clear: " .. table.concat(layoutProblems(c, W.frame), "; "))
+  -- a mob with a short list after it: the long list's rows are put away, none left showing under it
+  c.spell(8950, "Bite", 0, { school = 1 })
+  local wolf = c.mob("Wolf", { "target" }, { class = "elite" })
+  c.fire("PLAYER_TARGET_CHANGED")
+  c.pull(20)
+  c.instant(5, wolf, c.spells[8950], { { "raid3", 100 } })
+  c.finish()
+  W.Open("n:Wolf", "time")
+  local shown = 0
+  for _, r in ipairs(W.slims) do if r:IsShown() then shown = shown + 1 end end
+  check(shown == 0 and #winRows(W) < 10, "another mob's short list: no slim row of the long one left showing: " .. shown)
+  -- the clock: six thousand ticks, ten minutes of a fight with this timeline
+  c.combat = true
+  c.fire("ENCOUNTER_START", enc.id, enc.name, 1, 5); c.fire("PLAYER_REGEN_DISABLED")
+  local st = c.K.Fight.cur.state
+  collectgarbage(); collectgarbage(); collectgarbage("stop")
+  local kb0 = collectgarbage("count")
+  t0 = os.clock()
+  for i = 1, 6000 do P.Due(m, st, i * 0.1) end
+  local us, kb = (os.clock() - t0) * 1e6 / 6000, collectgarbage("count") - kb0
+  collectgarbage("restart")
+  check(us < 60 and kb < 600, ("a tick stays cheap: %.1f us, %.0f KB over ten minutes"):format(us, kb))
+  local function size(o)
+    if type(o) == "string" then return #o + 3 end
+    if type(o) == "number" or type(o) == "boolean" then return 8 end
+    if type(o) ~= "table" then return 0 end
+    local s = 2
+    for key, v in pairs(o) do s = s + size(key) + size(v) + 4 end
+    return s
+  end
+  check(size(m.rec) < 16 * 1024, ("the recording is small in the saved data: about %.1f KB"):format(size(m.rec) / 1024))
+  print(("    a ten-minute recording: %d rows from %d widgets, opened in %.0f ms in the mock; a tick %.1f us; saved about %.1f KB"):format(rows, made, openMs, us, size(m.rec) / 1024))
+  c.combat = false; c.leftAt = c.clock
+  c.fire("ENCOUNTER_END", enc.id, enc.name, 1, 5, 0); c.fire("PLAYER_REGEN_ENABLED")
+  c.to(c.clock + 8); c.update()
+  noErrors(c)
 end)
 
 print(("%d checks, %d failed"):format(checks, failures))

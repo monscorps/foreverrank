@@ -2,7 +2,7 @@
 ## Title: |cffff9ad5Cute Combat|r
 ## Notes: Learns what a mob or boss does from watching it, and runs your own timeline for it. /ccombat
 ## Author: Mikal
-## Version: 0.8.3
+## Version: 0.8.4
 ## X-License: GPL-3.0-or-later
 ## IconTexture: Interface\AddOns\CuteCombat\art\logo.png
 ## AddonCompartmentFunc: CuteCombat_OnCompartment

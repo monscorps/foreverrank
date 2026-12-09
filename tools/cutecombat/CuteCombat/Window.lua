@@ -679,17 +679,6 @@ local function row(i)
   r.cog.hi:SetColorTexture(1, 1, 1, 0.1)
   r.cog:SetScript("OnClick", K.Safe(function() W.Toggle1(r.line) end, "a line's cog"))
   r.add = button(r, "Add a reminder", BTN, function() W.AddPressed(r.line) end, "add a reminder")
-  -- (a later use of an ability, a slim row: taken off the timeline with its x)
-  r.drop = button(r, "x", 20, function() W.DropUse(r.line) end, "take a use off")
-  r.drop:SetScript("OnEnter", K.Safe(function(self)
-    if GameTooltip and GameTooltip.SetOwner then
-      GameTooltip:SetOwner(self, "ANCHOR_LEFT")
-      GameTooltip:AddLine("Take this one off the timeline", 1, 1, 1)
-      GameTooltip:Show()
-    end
-  end, "a use's x: hover"))
-  r.drop:SetScript("OnLeave", function() if GameTooltip then GameTooltip:Hide() end end)
-  r.drop:Hide()
   r:EnableMouse(true)
   r:SetScript("OnEnter", K.Safe(function(self)
     if self.spell and GameTooltip and GameTooltip.SetSpellByID then
@@ -701,6 +690,70 @@ local function row(i)
   r:SetScript("OnLeave", function() if GameTooltip then GameTooltip:Hide() end end)
   W.rows[i] = r
   return r
+end
+-- A slim row: a later use of an ability, or a moment with no ability. It has a third of a line's widgets (its time,
+-- icon and name; the words of the call it follows, its x, "Add a reminder" only once it needs them): a recording of
+-- ten minutes is some two hundred and fifty of them, and what a list has made the game never lets go of
+W.slims = W.slims or {}
+local function slimRow(i)
+  local r = W.slims[i]
+  if r then return r end
+  r = CreateFrame("Frame", nil, W.child)
+  r.rule = Look.Fill(r, "BACKGROUND", C.LINE, 0.6)
+  r.rule:SetHeight(1)
+  r.rule:SetPoint("BOTTOMLEFT", 0, 0)
+  r.rule:SetPoint("BOTTOMRIGHT", 0, 0)
+  r.at = label(r, "ink", "RIGHT")
+  r.at:SetPoint("TOPLEFT", 0, -5)
+  r.at:SetWidth(44)
+  r.icon = Look.Icon(r)
+  r.icon:SetSize(14, 14)
+  r.icon:SetPoint("TOPLEFT", 53, -4)
+  r.name = label(r, "text", "LEFT", true)
+  r.name:SetPoint("TOPLEFT", 78, -5)
+  r.name:SetHeight(14)
+  r.name.mayCut = true
+  r.kindNow = "line"
+  r:EnableMouse(true)
+  r:SetScript("OnEnter", K.Safe(function(self)
+    if self.spell and GameTooltip and GameTooltip.SetSpellByID then
+      GameTooltip:SetOwner(self, "ANCHOR_LEFT")
+      GameTooltip:SetSpellByID(self.spell)
+      GameTooltip:Show()
+    end
+  end, "a use's tooltip"))
+  r:SetScript("OnLeave", function() if GameTooltip then GameTooltip:Hide() end end)
+  W.slims[i] = r
+  return r
+end
+local function slimWords(r)
+  if not r.offWords then r.offWords = label(r, "dim") end
+  return r.offWords
+end
+-- (its x: a quiet letter that lights up under the mouse, not a box in every row)
+local function slimDrop(r)
+  if r.drop then return r.drop end
+  local b = CreateFrame("Button", nil, r)
+  b:SetSize(20, 20)
+  b.label = label(b, "dim", "CENTER")
+  b.label:SetPoint("CENTER", 0, 0)
+  b.label:SetText("x")
+  b:SetScript("OnClick", K.Safe(function() W.DropUse(r.line) end, "take a use off"))
+  b:SetScript("OnEnter", K.Safe(function(self)
+    Look.Color(self.label, C.WHITE)
+    if GameTooltip and GameTooltip.SetOwner then
+      GameTooltip:SetOwner(self, "ANCHOR_LEFT")
+      GameTooltip:AddLine("Take this one off the timeline", 1, 1, 1)
+      GameTooltip:Show()
+    end
+  end, "a use's x: hover"))
+  b:SetScript("OnLeave", function(self) Look.Color(self.label, C.DIM); if GameTooltip then GameTooltip:Hide() end end)
+  r.drop = b
+  return b
+end
+local function slimAdd(r)
+  if not r.add then r.add = button(r, "Add a reminder", BTN, function() W.AddPressed(r.line) end, "add a reminder") end
+  return r.add
 end
 local function isOpen(line)
   local o = W.open
@@ -716,6 +769,8 @@ end
 -- (the lists the right side can show share one scroll: all but the one being painted are put away)
 function W.HideLists(keep)
   if keep ~= "rows" then for _, r in ipairs(W.rows) do r:Hide() end if W.ed then W.ed:Hide() end end
+  -- (the timeline's slim rows: shown again by its own paint)
+  for _, r in ipairs(W.slims or {}) do r:Hide() end
   -- (the timeline's "Bring back": shown again by its own paint, never left on another list's rows)
   if W.backBtn then W.backBtn:Hide() end
   if keep ~= "run" then for _, r in ipairs(W.runRows) do r:Hide() end end
@@ -1334,7 +1389,7 @@ local function dress(r, kind)
   r.band:SetShown(bar)
   r.barName:SetShown(bar); r.barHow:SetShown(bar); r.stillFs:Hide(); r.add:Hide()
   r.at:SetShown(not bar); r.name:SetShown(not bar); r.small:SetShown(not bar); showIcon(r.icon, not bar)
-  r.btn:Hide(); r.cog:Hide(); r.offWords:Hide(); r.tint:Hide(); r.edge:Hide(); r.drop:Hide()
+  r.btn:Hide(); r.cog:Hide(); r.offWords:Hide(); r.tint:Hide(); r.edge:Hide()
   r.spell = nil
 end
 local function paintTimeline(m)
@@ -1343,14 +1398,20 @@ local function paintTimeline(m)
   W.model = rows
   local own = not m.shared
   local bx, cx = width - BTN - 26, width - 22
-  local y, n = 0, 0
+  local y, n, ns = 0, 0, 0
   -- (a line that opens with this paint is brought into view, wherever the list was scrolled to)
   local fresh, openY, openH = W.fill, nil, nil
   W.HideLists("rows")
   W.ed:Hide()
+  -- (the rows in the order they stand in, whichever kind each is)
+  local order = {}
+  W.order = order
+  local lastBar
   for _, line in ipairs(rows) do
-    n = n + 1
-    local r = row(n)
+    local r
+    if line.slim then ns = ns + 1; r = slimRow(ns) else n = n + 1; r = row(n) end
+    order[#order + 1] = r
+    if line.kind == "bar" then lastBar = line end
     r.line = line
     r:ClearAllPoints()
     r:SetPoint("TOPLEFT", 0, -y)
@@ -1395,11 +1456,12 @@ local function paintTimeline(m)
       h = bh + 7
     elseif line.slim then
       -- a later use of an ability, or a moment with no ability: one slim row at its time
-      dress(r, "line")
-      r.small:SetText("")
+      r.spell = nil
+      if r.offWords then r.offWords:Hide() end
+      if r.drop then r.drop:Hide() end
+      if r.add then r.add:Hide() end
       r.at:SetText((line.inPhase and "+" or "") .. K.Clock(line.at or 0)); Look.Color(r.at, C.DIM)
-      r.name:SetWidth(bx - 84); r.name:SetHeight(14)
-      r.icon:ClearAllPoints(); r.icon:SetSize(14, 14); r.icon:SetPoint("TOPLEFT", 53, -4)
+      r.name:SetWidth(bx - 84)
       local a = line.a
       if a then
         local s = P.Ability(m, a)
@@ -1416,10 +1478,14 @@ local function paintTimeline(m)
         -- (it follows its line's call: said here as words)
         local act, mark = s and s.act or nil, s and P.Mark(s.mark) or nil
         if act or mark then
-          r.offWords:ClearAllPoints(); r.offWords:SetPoint("TOPLEFT", bx + 8, -5)
-          r.offWords:SetText(callWords(act, mark)); r.offWords:Show()
+          local w = slimWords(r)
+          w:ClearAllPoints(); w:SetPoint("TOPLEFT", bx + 8, -5)
+          w:SetText(callWords(act, mark)); w:Show()
         end
-        if own then r.drop:ClearAllPoints(); r.drop:SetPoint("TOPLEFT", cx + 1, -1); r.drop:Show() end
+        if own then
+          local x = slimDrop(r)
+          x:ClearAllPoints(); x:SetPoint("TOPLEFT", cx + 1, -1); x:Show()
+        end
         h = 22
       else
         local l = line.note
@@ -1430,20 +1496,18 @@ local function paintTimeline(m)
         h = 22
         if own then
           -- (which bar it stands under: its reminder is counted from there)
-          line.phaseId = nil
-          for i = n - 1, 1, -1 do
-            local up = W.rows[i].line
-            if up and up.kind == "bar" then line.phaseId = up.phase and up.phase.id or nil break end
-          end
+          line.phaseId = lastBar and lastBar.phase and lastBar.phase.id or nil
           local near = false
           for _, ev in ipairs(P.Get(m).events) do
             if (ev.phase or false) == (line.phaseId or false) and math.abs(ev.at - (line.at or 0)) <= 1 then near = true end
           end
           if near then
-            r.offWords:ClearAllPoints(); r.offWords:SetPoint("TOPLEFT", bx + 8, -5)
-            r.offWords:SetText(PINK .. "on your timeline|r"); r.offWords:Show()
+            local w = slimWords(r)
+            w:ClearAllPoints(); w:SetPoint("TOPLEFT", bx + 8, -5)
+            w:SetText(PINK .. "on your timeline|r"); w:Show()
           else
-            r.add:ClearAllPoints(); r.add:SetPoint("TOPLEFT", bx, -1); r.add:Show()
+            local add = slimAdd(r)
+            add:ClearAllPoints(); add:SetPoint("TOPLEFT", bx, -1); add:Show()
             h = 26
           end
         end
@@ -1539,6 +1603,7 @@ local function paintTimeline(m)
     r:ClearAllPoints(); r:SetPoint("TOPLEFT", 0, -y); r:SetWidth(width)
     r.at:SetText(""); showIcon(r.icon, false)
     r.name:SetWidth(bx - 84); r.name:SetHeight(14)
+    order[#order + 1] = r
     r.name:SetText(rows.gone .. (rows.gone == 1 and " use taken off" or " uses taken off")); Look.Color(r.name, C.DIM)
     r.small:SetText("")
     if not W.backBtn then W.backBtn = button(W.child, "Bring back", 96, function() W.BringBack() end, "bring back what was taken off") end
@@ -1556,6 +1621,7 @@ local function paintTimeline(m)
     r:ClearAllPoints(); r:SetPoint("TOPLEFT", 0, -y); r:SetWidth(width)
     r.at:SetText(""); showIcon(r.icon, false); r.name:SetText("")
     r.small:ClearAllPoints(); r.small:SetPoint("TOPLEFT", 78, -8)
+    order[#order + 1] = r
     local hh = Look.Tall(r.small, "A call is said " .. tostring(P.Get(m).lead or 5) .. " s before its line when its time is known; else a debuff or an instant as it lands, "
       .. "a cast as it begins when it can only be that cast. Something the addon missed? Add a spell by its id.", width - 78, 4)
     r:SetHeight(hh + 14)
@@ -1563,6 +1629,7 @@ local function paintTimeline(m)
     y = y + hh + 14
   end
   for i = n + 1, #W.rows do W.rows[i]:Hide() end
+  for i = ns + 1, #W.slims do W.slims[i]:Hide() end
   W.scroll:Fit(math.max(10, y), W.viewH)
   if fresh and openY then W.scroll:Reveal(openY, openH or 0, W.viewH) end
 end
@@ -1654,21 +1721,53 @@ local function paintLast(m)
   if W.open and W.open.kind == "new" and W.open.last and W.open.pull ~= lp then W.open, W.err = nil, nil end
   W.model = rows
   local bx = width - BTN - 26
-  local y, n = 0, 0
+  local y, n, ns = 0, 0, 0
   local fresh, openY, openH = W.fill, nil, nil
   W.HideLists("rows")
   W.ed:Hide()
   local own = not m.shared
+  local order = {}
+  W.order = order
   for _, row1 in ipairs(rows) do
-    n = n + 1
-    local r = row(n)
     local line = row1.line
+    local making = W.open and W.open.kind == "new" and W.open.last == row1.index
+    local words, small, color = lastWords(m, row1)
+    -- (a later use of an ability whose first line stands above: a slim row, as on the timeline)
+    local slim = row1.a ~= nil and not row1.first and not making and not small
+    local r
+    if slim then ns = ns + 1; r = slimRow(ns) else n = n + 1; r = row(n) end
+    order[#order + 1] = r
     r:ClearAllPoints()
     r:SetPoint("TOPLEFT", 0, -y)
     r:SetWidth(width)
+    local h
+    if slim then
+      local a = row1.a
+      local s = P.Ability(m, a)
+      r.spell = a.kind ~= "melee" and a.id or nil
+      if r.offWords then r.offWords:Hide() end
+      if r.drop then r.drop:Hide() end
+      if r.add then r.add:Hide() end
+      r.at:SetText(K.Clock(line.t)); Look.Color(r.at, C.DIM)
+      r.name:SetWidth(bx - 84)
+      r.name:SetText(words); Look.Color(r.name, color)
+      showIcon(r.icon, true)
+      r.icon:SetTexture(abilityIcon(a, s))
+      local look = not a.id and not a.cands and not (s and (s.label or s.icon)) and K.LookOf(m, a) or nil
+      if look then
+        if K.Has(look.name) then pcall(r.name.SetText, r.name, look.name) end
+        if K.Has(look.tex) then pcall(r.icon.SetTexture, r.icon, look.tex) end
+      end
+      r.line = { a = a, last = row1 }
+      local act, mark = s and s.act or nil, s and P.Mark(s.mark) or nil
+      if own and P.CanTime(a) and (act or mark) then
+        local w = slimWords(r)
+        w:ClearAllPoints(); w:SetPoint("TOPLEFT", bx + 8, -5)
+        w:SetText(callWords(act, mark)); w:Show()
+      end
+      h = 22
+    else
     dress(r, "line")
-    local making = W.open and W.open.kind == "new" and W.open.last == row1.index
-    local words, small, color = lastWords(m, row1)
     r.at:SetText(K.Clock(line.t)); Look.Color(r.at, C.INK)
     r.name:SetWidth(bx - 84); r.name:SetHeight(14)
     r.name:SetText(words); Look.Color(r.name, color)
@@ -1687,7 +1786,7 @@ local function paintLast(m)
     end
     r.small:ClearAllPoints(); r.small:SetPoint("TOPLEFT", 78, -21); r.small:SetWidth(width - 78); r.small:SetHeight(13)
     r.small:SetText(small or "")
-    local h = small and 38 or 24
+    h = small and 38 or 24
     r.line = { a = a, last = row1 }
     if making then
       -- (this very line, as a reminder being made: its time and its words filled in)
@@ -1718,6 +1817,7 @@ local function paintLast(m)
         r.line = { lastLine = line, index = row1.index }
       end
     end
+    end
     r:SetHeight(h)
     r:Show()
     y = y + h
@@ -1725,6 +1825,7 @@ local function paintLast(m)
   -- (the last line: how a mark is made)
   n = n + 1
   local r = row(n)
+  order[#order + 1] = r
   dress(r, "line")
   r.line = nil
   r:ClearAllPoints(); r:SetPoint("TOPLEFT", 0, -y); r:SetWidth(width)
@@ -1737,6 +1838,7 @@ local function paintLast(m)
   r:SetHeight(hh + 12)
   r:Show()
   for i = n + 1, #W.rows do W.rows[i]:Hide() end
+  for i = ns + 1, #W.slims do W.slims[i]:Hide() end
   W.scroll:Fit(math.max(10, y + hh + 12), W.viewH)
   if fresh and openY then W.scroll:Reveal(openY, openH or 0, W.viewH) end
   -- (the pull's summary stands where "Add a phase" does on the timeline)
@@ -2133,6 +2235,12 @@ function W.Refresh(key)
   W.empty:SetShown(not opt and not m and not rn)
   -- (a timeline you were sent has no last pull of its own; it is read, so its tactic is its list)
   if m and m.shared and W.view ~= "time" then W.view = "time" end
+  -- (another list, another mob's or another view's: it is read from its top, not from where the last one was left)
+  local showing = tostring(W.key) .. "|" .. tostring(W.view)
+  if W.showing ~= showing then
+    W.showing = showing
+    W.scroll.bar:SetValue(0)
+  end
   local v = W.view
   W.tabTime:SetShown(m ~= nil); W.tabLast:SetShown(m ~= nil and not m.shared); W.tabTac:SetShown(m ~= nil and not m.shared)
   W.tabTime:On(v == "time"); W.tabLast:On(v == "last"); W.tabTac:On(v == "tac")
