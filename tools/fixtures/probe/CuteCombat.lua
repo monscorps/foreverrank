@@ -47,7 +47,7 @@ CuteCombatDB = {
 		},
 	},
 	["diag"] = {
-		["v"] = "0.5.0",
+		["v"] = "0.5.1",
 		["when"] = 1791100000,
 		["secs"] = 187,
 		["boss"] = "Blutfürst Mandokir",
@@ -57,6 +57,11 @@ CuteCombatDB = {
 		["unitSecret"] = 0,
 		["namePlain"] = 31,
 		["nameSecret"] = 0,
+		["mobs"] = 3,
+		["noName"] = 1,
+		["combatHidden"] = 0,
+		["threatHidden"] = 2,
+		["threatOff"] = 1,
 		["hits"] = 412,
 		["hitsPlain"] = 0,
 		["hitsSecret"] = 412,
@@ -86,18 +91,18 @@ CuteCombatDB = {
 	["errors"] = {
 		{
 			["msg"] = "after the fight: pooling: Interface/AddOns/CuteCombat/Pool.lua:120: attempt to index local 'lp' (a nil value)",
-			["v"] = "0.5.0",
+			["v"] = "0.5.1",
 			["at"] = 1791100031,
 		}, -- [1]
 		{
 			["msg"] = "CHAT_MSG_ADDON: Interface/AddOns/CuteCombat/Share.lua:365: bad sender \"Bjørn-ForeverNormal\" (Player-5139-00A1B2C3)\nHelga said so, UnitName too",
 			["stack"] = "in function <Interface/AddOns/CuteCombat/Share.lua:358>, called by Helga",
-			["v"] = "0.5.0",
+			["v"] = "0.5.1",
 			["at"] = 1791100092,
 			["who"] = "Tove",
 		}, -- [2]
 		{
-			["v"] = "0.5.0",
+			["v"] = "0.5.1",
 			["at"] = 1791100093,
 		}, -- [3]
 	},

@@ -313,7 +313,8 @@ def strip_combat(data):
 COMBAT_LINES = (
     ("Last fight: %s, %d s.", ("boss", "secs")),
     ("Casts: %d timed. Spell readable in the fight: %d, hidden: %d. Unit hidden: %d.", ("casts", "idPlain", "idSecret", "unitSecret")),
-    ("Mob names: readable %d, hidden %d.", ("namePlain", "nameSecret")),
+    ("Mob names: readable %d, hidden %d. In the fight: %d creatures named, %d with no name; 'in combat' not answered %d times, the threat list %d times%s.",
+     ("namePlain", "nameSecret", "mobs", "noName", "combatHidden", "threatHidden", "threatOff")),
     ("Hits: %d events, readable %d, hidden %d, kept %d.", ("hits", "hitsPlain", "hitsSecret", "kept")),
     ("Damage meter after the fight: %s, %d spells, %d never secret. The game's setting for it: %s.", ("meter", "spells", "never", "meterOn")),
     ("Join: %d named, %d 'A or B', %d unnamed, %d spells with no cast, %d groups unplaced, %d mobs learned.",
@@ -353,6 +354,8 @@ def combat_lines(data):
                     args.append(d.get("boss") or "no encounter")
                 elif k == "meter":
                     args.append(d.get("meter") or "?")
+                elif k == "threatOff":
+                    args.append(", and it is of no use here" if num(k) > 0 else "")
                 elif k == "meterOn":
                     args.append("on" if d.get(k) is True else "OFF (Options, Advanced, Enable Damage Meter)" if d.get(k) is False else "not readable")
                 else:
@@ -2206,16 +2209,17 @@ def selftest_combat():
     assert strip_combat(data) == data, "cut again it is the same"
     assert decode(full.replace("\n", "\r\n")) == (COMBAT, data), "with the line ends Windows writes (CRLF) it is the same"
     kept = json.dumps(data, ensure_ascii=False)
-    for word in ("Helga", "Tove", "Brann", "Orren", "Bj", "mobs", "shared", "settings", "lastPull", "stack", "lastTarget", "byPlayer", "Player-"):
+    for word in ("Helga", "Tove", "Brann", "Orren", "Bj", "e:663", "plan", "shared", "settings", "lastPull", "stack", "lastTarget", "byPlayer", "Player-"):
         assert word not in kept, "%r in what is kept" % word
     d = data["diag"]
-    assert d["v"] == "0.5.0" and d["when"] == 1791100000 // 60 and d["meterOn"] is False and d["ratio"] == 0.75 \
+    assert d["v"] == "0.5.1" and d["when"] == 1791100000 // 60 and d["meterOn"] is False and d["ratio"] == 0.75 \
         and d["meter"] == "damage meter off" and d["boss"] == "Blutf\u00fcrst Mandokir" and d["idSecret"] == 27, d
+    assert d["mobs"] == 3 and isinstance(whole["mobs"], dict), "diag's count of creatures goes (a counter 0.5.1 added); the learned mobs never"
     assert data["errors"] == [
         {"msg": "after the fight: pooling: Interface/AddOns/CuteCombat/Pool.lua:120: attempt to index local 'lp' (a nil value)",
-         "v": "0.5.0", "at": 1791100031 // 60},
+         "v": "0.5.1", "at": 1791100031 // 60},
         {"msg": 'CHAT_MSG_ADDON: Interface/AddOns/CuteCombat/Share.lua:365: bad sender "(?)-ForeverNormal" ((?))\n(?) said so, UnitName too',
-         "v": "0.5.0", "at": 1791100092 // 60}], data["errors"]
+         "v": "0.5.1", "at": 1791100092 // 60}], data["errors"]
     assert scrub_message('Share: start: bad sender "Helga-ForeverNormal" (Player-5139-00A1B2C3)\nTove, UNIT_DIED, UnitName, K') == \
         '(?): start: bad sender "(?)-ForeverNormal" ((?))\n(?), UNIT_DIED, UnitName, K'
     assert scrub_message("from Bj\u00f8rn at Interface\\AddOns\\CuteCombat\\Share.lua:12") == "from (?) at Interface\\AddOns\\CuteCombat\\Share.lua:12"
@@ -2258,30 +2262,33 @@ def selftest_combat():
         read = [k for i, k in enumerate(re.findall(r"\bd\.(\w+)", call)) if k not in re.findall(r"\bd\.(\w+)", call)[:i]]
         assert read == list(fields), "Diag.lua reads %r for %r, COMBAT_LINES says %r" % (read, fmt, fields)
     want = [
-        "Cute Combat 0.5.0, the fight began 2026-10-04 07:46 UTC",
+        "Cute Combat 0.5.1, the fight began 2026-10-04 07:46 UTC",
         "Last fight: Blutf\u00fcrst Mandokir, 187 s.",
         "Casts: 31 timed. Spell readable in the fight: 4, hidden: 27. Unit hidden: 0.",
-        "Mob names: readable 31, hidden 0.",
+        "Mob names: readable 31, hidden 0. In the fight: 3 creatures named, 1 with no name; 'in combat' not answered 0 times, the threat list 2 times, and it is of no use here.",
         "Hits: 412 events, readable 0, hidden 412, kept 0.",
         "Damage meter after the fight: damage meter off, 0 spells, 0 never secret. The game's setting for it: OFF (Options, Advanced, Enable Damage Meter).",
         "Join: 0 named, 1 'A or B', 5 unnamed, 0 spells with no cast, 0 groups unplaced, 1 mobs learned.",
         "Timeline: 3 warnings shown, 1 lines to chat, 0 the client would not send, 0 left out for the gap; 2 casts asked 'on you'.",
         "Also in diag: ratio 0.75.",
         "Errors kept: 2.",
-        "  0.5.0, 2026-10-04 07:47 UTC: after the fight: pooling: Interface/AddOns/CuteCombat/Pool.lua:120: attempt to index local 'lp' (a nil value)",
-        '  0.5.0, 2026-10-04 07:48 UTC: CHAT_MSG_ADDON: Interface/AddOns/CuteCombat/Share.lua:365: bad sender "(?)-ForeverNormal" ((?)) / (?) said so, UnitName too',
+        "  0.5.1, 2026-10-04 07:47 UTC: after the fight: pooling: Interface/AddOns/CuteCombat/Pool.lua:120: attempt to index local 'lp' (a nil value)",
+        '  0.5.1, 2026-10-04 07:48 UTC: CHAT_MSG_ADDON: Interface/AddOns/CuteCombat/Share.lua:365: bad sender "(?)-ForeverNormal" ((?)) / (?) said so, UnitName too',
     ]
     assert combat_lines(data) == want, "\n".join(combat_lines(data))
-    assert combat_lines({"errors": [{"msg": "x", "v": "0.5.1"}]}) == ["Cute Combat 0.5.1", "No fight seen yet.", "Errors kept: 1.", "  0.5.1, no time: x"]
+    assert combat_lines({"errors": [{"msg": "x", "v": "0.5.2"}]}) == ["Cute Combat 0.5.2", "No fight seen yet.", "Errors kept: 1.", "  0.5.2, no time: x"]
     assert combat_lines({"diag": {"v": "0.6.0"}})[1:3] == ["Last fight: no encounter, 0 s.", "Casts: 0 timed. Spell readable in the fight: 0, hidden: 0. Unit hidden: 0."]
+    assert combat_lines({"diag": {"v": "0.5.0", "namePlain": 2}})[3] == \
+        "Mob names: readable 2, hidden 0. In the fight: 0 creatures named, 0 with no name; 'in combat' not answered 0 times, the threat list 0 times.", \
+        "an upload from a Cute Combat before a counter existed reads as none of it"
 
     # the pull keeps the body under raw_dir like every other upload, merges nothing of it, and --cutecombat prints it
     # (a stand-in for the Worker; nothing leaves this machine)
     gz = lambda text: base64.b64encode(gzip.compress(text.encode())).decode()  # noqa: E731
     later = sent.replace('["secs"] = 187,', '["secs"] = 211,')
-    pages = [{"rows": [{"id": 4, "kind": COMBAT, "source": "uploader", "ip_hash": "0123456789abcdef", "summary": {"addon": "0.5.0", "errors": 2},
+    pages = [{"rows": [{"id": 4, "kind": COMBAT, "source": "uploader", "ip_hash": "0123456789abcdef", "summary": {"addon": "0.5.1", "errors": 2},
                         "body_gzip_base64": gz(sent.strip())},
-                       {"id": 5, "kind": COMBAT, "source": "uploader", "ip_hash": None, "summary": {"addon": "0.5.0", "errors": 2},
+                       {"id": 5, "kind": COMBAT, "source": "uploader", "ip_hash": None, "summary": {"addon": "0.5.1", "errors": 2},
                         "body_gzip_base64": gz(later.strip())}]}, {"rows": []}]
     real = urllib.request.urlopen
     urllib.request.urlopen = lambda req, timeout=None: io.BytesIO(json.dumps(pages.pop(0)).encode())
@@ -2295,7 +2302,7 @@ def selftest_combat():
             said = io.StringIO()
             with contextlib.redirect_stdout(said):
                 assert pull(pacc, "https://worker.invalid", "k", raw, limit=2) == 2
-            assert "#4 cutecombat-diag from uploader: Cute Combat 0.5.0, 2 error(s)" in said.getvalue(), said.getvalue()
+            assert "#4 cutecombat-diag from uploader: Cute Combat 0.5.1, 2 error(s)" in said.getvalue(), said.getvalue()
             assert sorted(f for f in os.listdir(raw) if f != WHERE_FILE) == ["00004-cutecombat-diag.lua", "00005-cutecombat-diag.lua"]
             assert open(os.path.join(raw, "00004-cutecombat-diag.lua"), encoding="utf-8").read() == sent.strip()
             assert dict(pacc["meta"], last_id=0) == empty()["meta"] and pacc["meta"]["last_id"] == 5 and pacc["q"] == {}, pacc["meta"]
@@ -2307,7 +2314,7 @@ def selftest_combat():
             said = io.StringIO()
             with contextlib.redirect_stdout(said):
                 assert show_combat(raw, 5) == 2
-            assert said.getvalue().startswith("upload #4, from " + source_of("0123456789abcdef") + "\n  Cute Combat 0.5.0"), said.getvalue()[:80]
+            assert said.getvalue().startswith("upload #4, from " + source_of("0123456789abcdef") + "\n  Cute Combat 0.5.1"), said.getvalue()[:80]
             # a rebuild reads the folder again: these files are passed over
             racc = empty()
             for f in sorted(x for x in os.listdir(raw) if re.match(r"^\d+-", x)):
