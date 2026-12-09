@@ -692,3 +692,30 @@ One reviewer over 0.8.0's change, with reproductions: four defects, each fixed a
   to the pull's (it ends where its last line stands), and one taken from a thinned pull did not say so (its bar
   does). 881 checks.
 
+### 0.8.3 (2026-12-09, night): step 3, the next pull follows the recording
+
+- **Where each use is expected** (`Plan.RecSeq`: per ability and stretch, its recorded times and which uses were
+  taken off). The first use in a stretch: where the recording has it (0.8.2), unless what was learned over two or
+  more pulls says its first use moves by more than six seconds. A later use: by its steady rhythm where it has one,
+  as before; else where the recording has it, counted from the use before it, so a late cast moves what follows.
+- **Only once it has kept to it.** Every later use is compared with the recording's gap (`a.script = { hit, miss }`,
+  within three seconds or not), said or not. A warning is given by it only when the ability has kept to the
+  recording twice at least and three times in four. So a boss with a script and no steady rhythm is watched for two
+  uses of its second pull and called beforehand from there on, and one that comes when it likes is said as it is
+  seen, as before, and never warned wrongly. A warned use that does not come is taken back (said when it does
+  come), and that ability is said as seen for the rest of the pull. The newest pulls weigh most (both counts halve
+  past 24).
+- **A use you took off** (its x) has no warning and says nothing when it comes.
+- **A line whose cast has begun** is no longer listed as "to come" (the Timeline overlay showed "now" beside the
+  cast's own bar).
+- A timeline you were sent has no recording: it goes by what its author sent (first use, steady rhythm), and what
+  cannot be timed is said as it is seen. Sending the script itself is not built.
+- **The review of step 3** (one reviewer, four findings, each a check that fails on the code before): a cast of
+  three seconds or more that was on time was counted as a miss (a cast is told at its end; a cast under way has not
+  failed to come, and an unidentified one waits its length out); a cast begun just before a phase was counted in the
+  phase it ended in (a use belongs to the stretch it BEGAN in, as the recording files it); a volley a second apart
+  was grouped otherwise than the recording groups it (a second and a half from the first of them); a warned use
+  that came just over three seconds late was never said. 895 checks.
+- Known and left: a use that follows less than five seconds after a long cast ends is warned late ("in 2 s"),
+  because a cast counts when it ends.
+

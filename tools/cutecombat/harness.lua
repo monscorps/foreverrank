@@ -6030,5 +6030,173 @@ scenario("the recording, reviewed: what is called and what is sent go by the tim
   check(#layoutProblems(e, e.K.Window.frame) == 0, "that bar lies clear: " .. table.concat(layoutProblems(e, e.K.Window.frame), "; "))
 end)
 
+
+----------------------------------------------------------------------------
+-- 0.8.3: the next pull follows the recording (step 3 of "the fight writes its own timeline")
+----------------------------------------------------------------------------
+scenario("a boss that keeps to a script with no steady rhythm: its second pull is watched, and from the third each use is called beforehand; one that comes when it likes is never warned wrongly; a use taken off is silent; a line leaves \"next\" once its cast begins", function()
+  local SCRIPT = { 10, 23, 55, 61, 90 }
+  local function boss(times3)
+    local c = raidOf({ name = "Helga" })
+    local spit = c.spell(8801, "Molten Spit", 1.5, { school = 4 })
+    local b = c.mob("Clockwork", { "boss1" }, { class = "worldboss" })
+    local enc = { id = 9993, name = "Clockwork" }
+    local function pull(times, watch)
+      c.said = {}
+      c.pull(100, enc)
+      for _, t in ipairs(times) do c.cast(t, b, spit, { hits = { { "raid3", 800 } } }) end
+      if watch then watch() end
+      c.finish()
+      noErrors(c)
+      return table.concat(c.said, " // ")
+    end
+    return c, spit, b, enc, pull
+  end
+  local c, spit, b, enc, pull = boss()
+  pull(SCRIPT)
+  local m = c.mobEntry("e:9993")
+  local a = c.ability("e:9993", 8801)
+  local tm = c.K.Learn.Timer(a)
+  check(not (tm and tm.regular), "the spit has no steady rhythm")
+  c.K.Plan.SetAbility(m, a, "act", "kick")
+  c.K.Plan.Get(m).chat = true
+  c.K.Settings().chatGap, c.K.Settings().chatWhat = 0, "act"
+  -- the second pull, the same script: watched. Its first use is called beforehand (the recording's time), the next
+  -- two as they begin; by then it has kept to the recording twice, and the last two are called beforehand
+  local chat = pull(SCRIPT)
+  local _, early = chat:gsub("Molten Spit in %d s", "")
+  local _, now = chat:gsub("Molten Spit now", "")
+  check(early == 3 and now == 2, "the second pull: watched until it has kept to the recording twice: " .. chat)
+  check(type(a.script) == "table" and a.script.hit == 4 and a.script.miss == 0, "and it kept to the recording four times: " .. tostring(a.script and a.script.hit) .. "/" .. tostring(a.script and a.script.miss))
+  -- the third pull: every use is called five seconds before it comes, none as it begins
+  local shown = {}
+  chat = pull(SCRIPT, function()
+    for _, t in ipairs({ 19.5, 51.5, 57.5, 86.5 }) do
+      c.at(t, function() local f = c.env.CuteCombatWarn; shown[#shown + 1] = (f and f:IsShown() and f.text:GetText():find("Molten Spit in", 1, true)) and "y" or "n" end)
+    end
+  end)
+  _, early = chat:gsub("Molten Spit in %d s", "")
+  _, now = chat:gsub("Molten Spit now", "")
+  check(early == 5 and now == 0 and table.concat(shown) == "yyyy", "from the third pull each use is called beforehand: " .. chat .. " | on screen " .. table.concat(shown))
+  -- while its cast is under way it is no longer "to come"
+  local during, after
+  pull(SCRIPT, function()
+    c.at(23.5, function() during = c.K.Plan.Next(m, c.K.Fight.cur.state, 23.5, 60)[1] end)
+    c.at(26, function() local it = c.K.Plan.Next(m, c.K.Fight.cur.state, 26, 60)[1]; after = it and it.eta end)
+  end)
+  check(during == nil and after and math.abs(after - 55) < 0.6, "being cast: not listed as to come; after it, the next one is (at 0:55): " .. tostring(during) .. " / " .. tostring(after))
+  -- a use taken off the timeline (the third, at 0:55): no warning for it and nothing as it begins; the rest as before
+  local W = c.K.Window
+  W.Open("e:9993", "time")
+  click(winRow(W, function(r) return r.line.slim and r.at:GetText() == "0:55" end).drop)
+  chat = pull(SCRIPT)
+  _, early = chat:gsub("Molten Spit in %d s", "")
+  _, now = chat:gsub("Molten Spit now", "")
+  check(early == 4 and now == 0, "the use taken off is silent, the other four are called: " .. chat)
+  click(W.backBtn)
+  -- it stops keeping to it: the third use comes twelve seconds late. One warning was for nothing; the use is said as
+  -- it begins all the same, and the rest of that pull as they begin
+  chat = pull({ 10, 23, 67, 73, 95 })
+  _, early = chat:gsub("Molten Spit in %d s", "")
+  _, now = chat:gsub("Molten Spit now", "")
+  check(early == 3 and now == 3, "a use that comes late: warned once for nothing, then said as it begins, and the rest as they begin: " .. chat)
+
+  -- a boss that comes when it likes: two pulls of other times, then a third: never a warning beforehand but its first
+  local d, _, _, _, dpull = boss()
+  dpull(SCRIPT)
+  local dm = d.mobEntry("e:9993")
+  local da = d.ability("e:9993", 8801)
+  d.K.Plan.SetAbility(dm, da, "act", "kick")
+  d.K.Plan.Get(dm).chat = true
+  d.K.Settings().chatGap, d.K.Settings().chatWhat = 0, "act"
+  dpull({ 10, 31, 40, 77, 85 })
+  chat = dpull({ 10, 19, 48, 70, 93 })
+  _, early = chat:gsub("Molten Spit in %d s", "")
+  _, now = chat:gsub("Molten Spit now", "")
+  check(early == 1 and now == 4 and da.script.miss >= 4 and da.script.hit <= 1, "one that comes when it likes is said as it begins, never warned wrongly: " .. chat .. " (" .. da.script.hit .. "/" .. da.script.miss .. ")")
+end)
+
+
+scenario("following the recording, reviewed: a long cast that is on time is no miss; a cast begun before a phase is counted where it began; a volley a second apart is counted as the recording counts it; a use just over three seconds late is still said", function()
+  local function clock(id, cast, instant)
+    local c = raidOf({ name = "Helga" })
+    local sp = c.spell(id, "Gear Work", cast, { school = 4 })
+    local b = c.mob("Clockwork", { "boss1" }, { class = "worldboss" })
+    local enc = { id = 9994, name = "Clockwork" }
+    local function pull(times, watch)
+      c.said = {}
+      c.pull(100, enc)
+      for _, t in ipairs(times) do
+        if instant then c.instant(t, b, sp, { { "raid3", 800 } }) else c.cast(t, b, sp, { hits = { { "raid3", 800 } } }) end
+      end
+      if watch then watch() end
+      c.finish()
+      noErrors(c)
+      return table.concat(c.said, " // ")
+    end
+    local function arm()
+      local m = c.mobEntry("e:9994")
+      local a = c.ability("e:9994", id)
+      c.K.Plan.SetAbility(m, a, "act", instant and "spread" or "kick")
+      c.K.Plan.Get(m).chat = true
+      c.K.Settings().chatGap, c.K.Settings().chatWhat = 0, "act"
+      return m, a
+    end
+    return c, pull, arm
+  end
+  local SCRIPT = { 10, 23, 55, 61, 90 }
+  -- a cast of four seconds, exactly on its script: told when it ends, with when it began
+  local c, pull, arm = clock(8811, 4)
+  pull(SCRIPT)
+  local m, a = arm()
+  pull(SCRIPT); pull(SCRIPT)
+  local chat = pull(SCRIPT)
+  local _, early = chat:gsub("Gear Work in %d s", "")
+  local _, now = chat:gsub("Gear Work now", "")
+  check(a.script.miss == 0 and a.script.hit == 12 and early == 5 and now == 0, "a long cast on time keeps to the recording: " .. a.script.hit .. "/" .. a.script.miss .. " | " .. chat)
+
+  -- a two-second cast at 0:49, a phase by time at 0:50: it is the third use from the pull, not the phase's first
+  local d, dpull, darm = clock(8812, 2)
+  local S2 = { 10, 23, 49, 61, 90 }
+  dpull(S2)
+  local dm, da = darm()
+  d.K.Plan.AddPhase(dm, { name = "Phase 2", how = "time", at = 50 })
+  local nexts = {}
+  for _ = 2, 4 do
+    dpull(S2, function()
+      d.at(55, function() local it = d.K.Plan.Next(dm, d.K.Fight.cur.state, 55, 30)[1]; nexts[#nexts + 1] = it and tostring(it.eta) or "-" end)
+    end)
+  end
+  check(table.concat(nexts, " ") == "61 61 61", "at 0:55 the next one is the phase's first, at 1:01, in every pull: " .. table.concat(nexts, " "))
+
+  -- three a second apart, then a script: the recording has them as two lines, and so does the count in a fight
+  local e, epull, earm = clock(8813, 0, true)
+  local S3 = { 10, 11, 12, 40, 70, 75 }
+  epull(S3)
+  local _, ea = earm()
+  epull(S3); epull(S3)
+  check(ea.script.miss == 0 and ea.script.hit == 8, "a volley is counted as the recording counts it: " .. ea.script.hit .. "/" .. ea.script.miss)
+
+  -- trusted, and its third use comes 3.1 s late: the warning was for nothing, and the use is said as it comes
+  for _, late in ipairs({ 58.1, 58.3 }) do
+    local f, fpull, farm = clock(8814, 0, true)
+    fpull(SCRIPT)
+    farm()
+    fpull(SCRIPT); fpull(SCRIPT)
+    local said = fpull({ 10, 23, late, late + 6, late + 35 })
+    local _, lines = said:gsub("Gear Work", "")
+    local _, nowN = said:gsub("Gear Work now", "")
+    check(lines == 6 and nowN == 3, ("the third use at %.1f, expected at 55: warned once for nothing, then said as it comes, and the two after it: %s"):format(late, said))
+  end
+  -- and a cast that begins late the same way
+  local g, gpull, garm = clock(8815, 2)
+  gpull(SCRIPT)
+  garm()
+  gpull(SCRIPT); gpull(SCRIPT)
+  local gsaid = gpull({ 10, 23, 58.5, 64.5, 93.5 })
+  local _, gnow = gsaid:gsub("Gear Work now", "")
+  check(gnow == 3, "a cast that begins late is said as it begins, and the two after it: " .. gsaid)
+end)
+
 print(("%d checks, %d failed"):format(checks, failures))
 if failures == 0 then print("OK") else os.exit(1) end

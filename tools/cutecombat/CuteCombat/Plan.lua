@@ -209,7 +209,10 @@ end
 ----------------------------------------------------------------------------
 -- running: state is one pull's { last = { [ability] = t }, count = { [ability] = n }, phaseAt = { [id] = t }, fired = {} }
 ----------------------------------------------------------------------------
-function P.NewState() return { last = {}, count = {}, phaseAt = {}, fired = {}, began = {} } end
+--   seg[ability] = { id = the stretch it was last used in (0: from the pull), n = its uses in that stretch, at }
+--   exp[ability] = a use expected by the recording's own gap { eta, n, id }; off[ability]: it did not keep to the
+--     recording this pull and is said as it is seen from there on; casting[ability] = when its cast began
+function P.NewState() return { last = {}, count = {}, phaseAt = {}, fired = {}, began = {}, seg = {}, exp = {}, off = {}, casting = {} } end
 -- an ability of the mob was cast at t
 -- the phase the fight is in: the one that began last (nil: from the pull)
 local function phaseNow(p, state)
@@ -217,6 +220,36 @@ local function phaseNow(p, state)
   for _, ph in ipairs(p and p.phases or {}) do
     local x = state.phaseAt[ph.id]
     if x and (not at or x >= at) then id, at = ph.id, x end
+  end
+  return id
+end
+-- Does this ability keep to the recording? Each later use is compared with where the recording has it, counted from
+-- the use before (a.script = { hit, miss }, within three seconds or not), whether or not anything is said by it.
+-- Only one that has kept to it, twice at least and three times in four, is WARNED by it: so a boss's script is
+-- watched first (two uses of its second pull) and called beforehand from there on; one that comes when it likes is
+-- said as it is seen, as before, and never warned wrongly. Once it misses in a pull it is said as seen for the rest
+-- of that pull
+local function trusted(a, state)
+  if state.off[a] then return false end
+  local sc = a.script
+  return type(sc) == "table" and (sc.hit or 0) >= 2 and (sc.hit or 0) >= 3 * (sc.miss or 0)
+end
+local function tally(a, what)
+  local sc = a.script
+  if type(sc) ~= "table" then sc = { hit = 0, miss = 0 }; a.script = sc end
+  sc[what] = (sc[what] or 0) + 1
+  -- (the newest pulls weigh most: an old habit is forgotten)
+  if sc.hit + sc.miss > 24 then sc.hit, sc.miss = math.floor(sc.hit / 2), math.floor(sc.miss / 2) end
+end
+-- (a first use whose time moved by more than six seconds between pulls is no time to warn by, recorded or not)
+local function steadyFirst(f) return not (f and f.n >= 2 and f.max - f.min > 6) end
+-- the phase the fight was in at t: the last one begun by then (a cast is told when it ends, with when it began; the
+-- recording files it by when it began)
+local function phaseAt(p, state, t)
+  local id, at
+  for _, ph in ipairs(p and p.phases or {}) do
+    local x = state.phaseAt[ph.id]
+    if x and x <= t and (not at or x >= at) then id, at = ph.id, x end
   end
   return id
 end
@@ -241,8 +274,7 @@ function P.Seen(m, state, a, t, now)
   local n0, phase0 = state.count[a] or 0, phaseNow(p, state)
   state.last[a] = t
   state.count[a] = n0 + 1
-  if not p then return nil end
-  for _, ph in ipairs(p.phases or {}) do
+  for _, ph in ipairs(p and p.phases or {}) do
     if ph.how == "ability" and ph.k == a.k and not state.phaseAt[ph.id] then
       state.phaseAt[ph.id] = t
       state.known = state.known or {}
@@ -250,13 +282,61 @@ function P.Seen(m, state, a, t, now)
       state.began[#state.began + 1] = ph
     end
   end
+  -- its place in the stretch it began in (a phase it has just begun is that stretch): uses within a second and a
+  -- half of the first of them are one, as they are one line of a pull
+  local sid = phaseAt(p, state, t) or 0
+  local sg = state.seg[a]
+  if sg and sg.id == sid then
+    if t - sg.at > 1.5 then sg.n = sg.n + 1; sg.at = t end
+  else
+    sg = { id = sid, n = 1, at = t }
+    state.seg[a] = sg
+  end
+  state.casting[a] = nil
+  -- (expected by the recording's gap: did it keep to it)
+  local e = state.exp[a]
+  if e then
+    state.exp[a] = nil
+    if not e.done and e.id == sid and e.n == sg.n then
+      if math.abs(t - e.eta) <= 3 then tally(a, "hit")
+      else
+        tally(a, "miss")
+        if e.said then
+          state.off[a] = true
+          -- (warned for nothing, and here it is: said now)
+          if t > e.eta + 3 then state.fired["a" .. a.k .. ":" .. (phase0 or 0) .. ":" .. n0] = nil end
+        end
+      end
+    end
+  end
+  -- (a use you took off the timeline says nothing)
+  local seqs = P.RecSeq(m)
+  local sq = seqs and seqs[a.k] and seqs[a.k].s[sid] or nil
+  if sq and sq.gone[sg.n] then return nil end
   if a.kind == "instant" or a.kind == "aura" then return P.Unsaid(m, state, a, n0, phase0, t) end
   return nil
 end
 -- a cast or a channel that can only be this ability begins: what to say now, if nothing was said for this use of it
 function P.Began(m, state, a, t)
   local p = type(m.plan) == "table" and m.plan or nil
-  return P.Unsaid(m, state, a, state.count[a] or 0, phaseNow(p, state), t)
+  local sid = phaseNow(p, state)
+  state.casting[a] = t
+  -- (a use you took off the timeline says nothing as it begins either)
+  local seqs = P.RecSeq(m)
+  local sq = seqs and seqs[a.k] and seqs[a.k].s[sid or 0] or nil
+  local sg = state.seg[a]
+  local nIn = (sg and sg.id == (sid or 0)) and sg.n or 0
+  if sq and sq.gone[nIn + 1] then return nil end
+  -- (warned by the recording, and its cast begins more than three seconds late: the warning was for nothing, it is
+  -- said now, and it does not keep to the recording this pull)
+  local e = state.exp[a]
+  if e and e.said and not e.done and e.id == (sid or 0) and e.n == nIn + 1 and t > e.eta + 3 then
+    tally(a, "miss")
+    e.done = true
+    state.off[a] = true
+    state.fired["a" .. a.k .. ":" .. (sid or 0) .. ":" .. (state.count[a] or 0)] = nil
+  end
+  return P.Unsaid(m, state, a, state.count[a] or 0, sid, t)
 end
 -- time went on: phases that begin at a time. Returns the phases that began since the last call (and empties the list)
 function P.Tick(m, state, t)
@@ -334,35 +414,49 @@ local function timerOf(state, gaps)
   if tm == nil then tm = K.Learn.TimerOf(gaps) or false; memo[gaps] = tm end
   return tm or nil
 end
--- When each ability first comes in the mob's recording: P.RecFirst(m)[k] = { id = the phase it stands under (0: from
--- the pull), t = seconds into that stretch }. The timeline shows the recording, so this is when a line's first use is
--- expected, ahead of what was learned over all pulls: what is called is what is shown. Worked out once for a
--- recording and a state of your phases (rec.rev, plan.rev), never kept in the saved data. nil: no recording (or a
--- timeline you were sent, whose times are its author's)
-local recFirst = setmetatable({}, { __mode = "k" })
-function P.RecFirst(m)
+-- The mob's recording as the timeline follows it: P.RecSeq(m)[k] = { first = { id, t }, s = { [stretch] = { t = {
+-- its uses in that stretch, seconds into it }, gone = { [n] = true for a use taken off } } } }, where a stretch is 0
+-- (from the pull) or the phase whose bar a use stands under (Plan.Cuts over the recording). The timeline shows the
+-- recording, so this is when a line is expected, ahead of what was learned over all pulls: what is called is what is
+-- shown. Worked out once for a recording and a state of your phases (rec.rev, plan.rev), never kept in the saved
+-- data. nil: no recording (or a timeline you were sent, whose times are its author's)
+local recSeq = setmetatable({}, { __mode = "k" })
+function P.RecSeq(m)
   local rec = type(m.rec) == "table" and type(m.rec.lines) == "table" and m.rec or nil
   if not rec or m.shared then return nil end
   local p = type(m.plan) == "table" and m.plan or nil
-  local c = recFirst[rec]
+  local c = recSeq[rec]
   if c and c.rev == (rec.rev or 0) and c.prev == (p and p.rev or 0) and c.plan == p then return c.by end
   local by = {}
   local cuts = p and P.Cuts(m, rec.lines) or {}
   for _, l in ipairs(rec.lines) do
-    if l.k and not by[l.k] then
+    if l.k then
       local id, t0 = 0, 0
       for _, cut in ipairs(cuts) do if cut.t <= l.t then id, t0 = cut.id, cut.t else break end end
-      by[l.k] = { id = id, t = l.t - t0 }
+      local e = by[l.k]
+      if not e then e = { first = { id = id, t = l.t - t0 }, s = {} }; by[l.k] = e end
+      local q = e.s[id]
+      if not q then q = { t = {}, gone = {} }; e.s[id] = q end
+      q.t[#q.t + 1] = l.t - t0
+      if l.gone then q.gone[#q.t] = true end
     end
   end
-  recFirst[rec] = { rev = rec.rev or 0, prev = p and p.rev or 0, plan = p, by = by }
+  recSeq[rec] = { rev = rec.rev or 0, prev = p and p.rev or 0, plan = p, by = by }
   return by
+end
+-- (when each ability first comes in it: { id, t }, for what is sent)
+function P.RecFirst(m)
+  local by = P.RecSeq(m)
+  if not by then return nil end
+  local out = {}
+  for k, e in pairs(by) do out[k] = e.first end
+  return out
 end
 function P.Next(m, state, t, horizon)
   for i = #out, 1, -1 do out[i] = nil end
   horizon = horizon or 30
   local p = type(m.plan) == "table" and m.plan or nil
-  local recd = P.RecFirst(m)
+  local seqs = P.RecSeq(m)
   -- the phase the fight is in: the one that began last
   local curId, curAt
   for _, ph in ipairs(p and p.phases or {}) do
@@ -374,26 +468,58 @@ function P.Next(m, state, t, horizon)
       local s = p and p.abil and p.abil[a.k] or nil
       if not (s and s.off) then
         local last, eta = state.last[a], nil
-        local seg = curId and a.ph and a.ph[curId] or nil
-        -- (its first use in this stretch, where the recording has it there: the time the timeline shows)
-        local rf = recd and recd[a.k]
-        -- (seen already in this stretch: from the pull, any use at all, one from the moments before the clock too)
-        local seen = last ~= nil and (not curId or last >= curAt)
-        if rf and rf.id == (curId or 0) and not seen then
-          eta = (curAt or 0) + rf.t
-        elseif seg then
-          -- (in a phase it was seen in before: its rhythm there, counted from the phase's start until it is used)
-          if last and last >= curAt then
-            local tm = timerOf(state, seg.gaps)
-            if tm and tm.regular then eta = last + tm.mid end
-          elseif seg.first and seg.first.max - seg.first.min <= 6 then
-            eta = curAt + (seg.first.min + seg.first.max) / 2
+        local sid = curId or 0
+        local seg = curId and a.ph and a.ph[curId] or nil            -- (what was learned of it in this phase)
+        local sq = seqs and seqs[a.k] and seqs[a.k].s[sid] or nil    -- (where the recording has it in this stretch)
+        local sg = state.seg[a]
+        local nIn = (sg and sg.id == sid) and sg.n or 0              -- (its uses in this stretch so far)
+        -- (a use expected by the recording's gap that did not come: it does not keep to it, this pull)
+        local e = state.exp[a]
+        if e and not e.done and e.id == sid and e.n == nIn + 1 and not state.casting[a]
+           and t > e.eta + 3 + ((a.kind == "cast" or a.kind == "channel") and ((a.len or 0) + 0.5) or 0) then
+          tally(a, "miss")
+          e.done = true
+          -- (it was warned of, and did not come: what was said for this use is taken back, so that it is said when
+          -- it does come; and nothing more is warned by the recording this pull)
+          if e.said then
+            state.fired["a" .. a.k .. ":" .. sid .. ":" .. (state.count[a] or 0)] = nil
+            state.off[a] = true
           end
-        elseif last then
-          local tm = timerOf(state, a.gaps)
-          if tm and tm.regular then eta = last + tm.mid end
-        elseif not curId and a.first and (a.first.n >= 2 or m.boss) and a.first.max - a.first.min <= 6 then
-          eta = (a.first.min + a.first.max) / 2
+        end
+        if nIn == 0 then
+          -- its first use in this stretch: where the recording has it (the time the timeline shows); else by what
+          -- was learned, counted from the phase's start or the pull
+          local f = (curId and seg and seg.first) or (not curId and a.first) or nil
+          if sq and sq.t[1] and steadyFirst(f) and (curId or last == nil) then
+            eta = (curAt or 0) + sq.t[1]
+          elseif curId then
+            if seg and seg.first and seg.first.max - seg.first.min <= 6 then eta = curAt + (seg.first.min + seg.first.max) / 2
+            elseif not seg and last then
+              local tm = timerOf(state, a.gaps)
+              if tm and tm.regular then eta = last + tm.mid end
+            end
+          elseif last then
+            local tm = timerOf(state, a.gaps)
+            if tm and tm.regular then eta = last + tm.mid end
+          elseif a.first and (a.first.n >= 2 or m.boss) and a.first.max - a.first.min <= 6 then
+            eta = (a.first.min + a.first.max) / 2
+          end
+        else
+          -- a later use: by its steady rhythm where it has one; else where the recording has it, counted from the use
+          -- before (a boss that keeps to a script with no steady rhythm), while it keeps to it
+          local tm = timerOf(state, seg and seg.gaps or a.gaps)
+          if tm and tm.regular then eta = last + tm.mid
+          elseif sq and sq.t[nIn] and sq.t[nIn + 1] and not state.off[a] then
+            local at = last + (sq.t[nIn + 1] - sq.t[nIn])
+            if not (e and e.n == nIn + 1 and e.id == sid) then e = { eta = at, n = nIn + 1, id = sid }; state.exp[a] = e end
+            if not e.done and trusted(a, state) then eta, e.said = at, true end
+          end
+        end
+        -- (a use you took off the timeline has no warning; one whose cast has begun is no longer "to come")
+        if eta and sq and sq.gone[nIn + 1] then eta = nil end
+        local began = state.casting[a]
+        if began then
+          if t - began > 15 then state.casting[a] = nil else eta = nil end
         end
         if eta and eta - t <= horizon and eta - t >= -2 then
           out[#out + 1] = { key = "a" .. a.k .. ":" .. (curId or 0) .. ":" .. (state.count[a] or 0), eta = eta, a = a,
