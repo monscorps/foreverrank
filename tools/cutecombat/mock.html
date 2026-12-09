@@ -1,0 +1,117 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Cute Combat mock</title>
+<!-- The picture on Cute's page (addons/cute/img/combat.webp), 0.3.0, drawn at the game's sizes from Strip.lua, Warn.lua
+     and Window.lua: render it with python3 -I tools/cutecombat/render.py. Icons from Wowhead's image CDN, as the
+     site's. The window's frame is the game's own (BasicFrameTemplateWithInset), drawn here by hand. Every name is made up. -->
+<style>
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: #000; }
+  .scene { position: relative; width: 980px; height: 470px; overflow: hidden; font-family: "Friz Quadrata TT", "Friz Quadrata", Georgia, serif;
+    background: radial-gradient(ellipse at 28% 30%, #3a2f4a 0%, #221b30 40%, #110d1a 72%, #07060b 100%); }
+  .scene::before { content: ""; position: absolute; inset: 0; background:
+    radial-gradient(circle at 16% 82%, rgba(255,120,50,.20), transparent 24%),
+    linear-gradient(180deg, rgba(140,140,200,.10), transparent 40%); }
+  .o { text-shadow: 1px -1px 0 #000, -1px 1px 0 #000, 1px 1px 0 #000, -1px -1px 0 #000; }
+  /* the warning: one line near the top */
+  .warn { position: absolute; left: 0; width: 300px; top: 52px; text-align: center; font-size: 22px; color: #ff99d6; }
+  /* the overlay: 220 wide, a 16 px head, 20 px rows: two "next" lines in pink, then the casts */
+  .strip { position: absolute; left: 40px; top: 118px; width: 220px; background: rgba(0,0,0,.35); padding-bottom: 1px; }
+  .head { height: 16px; display: flex; justify-content: space-between; padding: 3px 3px 0; font-size: 10px; color: #ff99d6; }
+  .head .clock { color: #f5f5f5; }
+  .r { position: relative; height: 20px; display: flex; align-items: center; font-size: 11px; color: #f5f5f5; }
+  .r img { width: 16px; height: 16px; margin-left: 2px; margin-right: 4px; }
+  .r .nm { flex: 1; white-space: nowrap; overflow: hidden; }
+  .r .ct { width: 24px; text-align: right; font-size: 10px; color: #b3b3b3; }
+  .r .tm { width: 36px; text-align: right; font-size: 10px; padding-right: 3px; }
+  .r .bar { position: absolute; left: 22px; bottom: 0; height: 2px; background: #ffd100; }
+  .r.next { color: #ff99d6; } .r.next .bar { background: #ff99d6; }
+  .r.chan .bar { background: #4fd1c4; }
+  .r.cut { color: #e05c54; opacity: .7; } .r.cut .bar { background: #e05c54; }
+  .cap { position: absolute; left: 40px; top: 284px; width: 230px; font: 11px/1.35 -apple-system, "Segoe UI", sans-serif; color: #9a94ad; }
+  /* the window: 720 x 480 in the game, drawn at 640 x 427 here */
+  .win { position: absolute; left: 318px; top: 22px; width: 640px; height: 427px; background: #14110f; border: 2px solid #6b5a3a; border-radius: 4px;
+    box-shadow: 0 6px 30px rgba(0,0,0,.6); font-size: 11px; color: #f5f5f5; }
+  .title { height: 20px; background: linear-gradient(#3a2d1c, #241b10); border-bottom: 1px solid #6b5a3a; text-align: center; line-height: 19px; color: #ffd100; font-size: 12px; }
+  .x { position: absolute; right: 4px; top: 2px; width: 16px; height: 16px; background: #7a1d14; border: 1px solid #c9a35a; border-radius: 2px; }
+  .btn { display: inline-block; height: 20px; line-height: 18px; padding: 0 8px; background: linear-gradient(#7a1410, #4e0c09); border: 1px solid #c9a35a; border-radius: 3px; color: #ffd100; font-size: 10.5px; white-space: nowrap; }
+  .btn.on { background: linear-gradient(#a8201a, #6e120e); color: #fff; }
+  .left { position: absolute; left: 10px; top: 28px; width: 178px; }
+  .filters { display: flex; gap: 2px; }
+  .filters .btn { padding: 0 5px; }
+  .search { margin-top: 5px; height: 18px; border: 1px solid #5a5a5a; border-radius: 9px; background: #0b0b0b; color: #777; padding: 0 10px; line-height: 16px; font-size: 10px; }
+  .mob { margin-top: 3px; padding: 3px 4px; height: 29px; }
+  .mob.sel { background: rgba(255,153,214,.18); }
+  .mob b { display: block; color: #ffd100; font-weight: normal; font-size: 10.5px; }
+  .mob i { display: block; font-style: normal; color: #808080; font-size: 9.5px; margin-top: 1px; }
+  .right { position: absolute; left: 202px; top: 28px; right: 14px; }
+  .right h3 { margin: 0; font-size: 15px; font-weight: normal; color: #ffd100; }
+  .who { margin-top: 3px; font-size: 10px; } .where { margin-top: 2px; font-size: 9.5px; color: #808080; }
+  .views { margin-top: 8px; display: flex; gap: 4px; } .views .sp { flex: 1; }
+  .opts { margin-top: 8px; display: flex; align-items: center; gap: 6px; font-size: 10px; }
+  .cb { width: 13px; height: 13px; border: 1px solid #8a7a52; background: #1c1a16; display: inline-block; text-align: center; line-height: 11px; color: #ffd100; font-size: 11px; }
+  .opts .sp { flex: 1; }
+  .note { margin-top: 6px; font-size: 9.5px; color: #808080; display: flex; align-items: center; gap: 8px; }
+  .tl { margin-top: 6px; }
+  .tl .h { height: 21px; line-height: 21px; color: #ffd100; font-size: 11px; display: flex; }
+  .tl .h span { flex: 1; }
+  .tl .e { height: 21px; display: flex; align-items: center; font-size: 11px; }
+  .tl .at { width: 40px; text-align: right; margin-right: 10px; }
+  .tl .nm { flex: 1; white-space: nowrap; overflow: hidden; } .tl .mine { color: #ff99d6; }
+  .tl .ev { width: 82px; text-align: right; color: #808080; font-size: 9.5px; margin-right: 6px; }
+  .tl .btn { height: 18px; line-height: 16px; padding: 0 6px; font-size: 9.5px; margin-left: 2px; }
+  .tl .gap { width: 84px; }
+</style>
+</head>
+<body>
+<div class="scene">
+  <div class="warn o">Move: Flame Wave in 5 s</div>
+
+  <div class="strip">
+    <div class="head o"><span>Phase 2</span><span class="clock">2:14</span></div>
+    <div class="r next o"><img src="https://wow.zamimg.com/images/wow/icons/medium/spell_fire_selfdestruct.jpg" alt=""><span class="nm">Move: Flame Wave</span><span class="ct"></span><span class="tm">5</span><div class="bar" style="width:146px"></div></div>
+    <div class="r next o"><img src="https://wow.zamimg.com/images/wow/icons/medium/inv_misc_questionmark.jpg" alt=""><span class="nm">Adds: Adds spawn</span><span class="ct"></span><span class="tm">16</span><div class="bar" style="width:39px"></div></div>
+    <div class="r o"><img src="https://wow.zamimg.com/images/wow/icons/medium/spell_shadow_shadowbolt.jpg" alt=""><span class="nm">Shadow Bolt Volley</span><span class="ct"></span><span class="tm">1.2</span><div class="bar" style="width:101px"></div></div>
+    <div class="r o"><img src="https://wow.zamimg.com/images/wow/icons/medium/spell_fire_flamebolt.jpg" alt=""><span class="nm">Fireball</span><span class="ct">x12</span><span class="tm">0.6</span><div class="bar" style="width:136px"></div></div>
+    <div class="r chan o"><img src="https://wow.zamimg.com/images/wow/icons/medium/spell_shadow_lifedrain02.jpg" alt=""><span class="nm">Drain Life</span><span class="ct"></span><span class="tm">3.4</span><div class="bar" style="width:62px"></div></div>
+    <div class="r cut o"><img src="https://wow.zamimg.com/images/wow/icons/medium/spell_holy_heal.jpg" alt=""><span class="nm">Dark Mending</span><span class="ct"></span><span class="tm">cut</span><div class="bar" style="width:195px"></div></div>
+  </div>
+  <div class="cap">In a fight: what comes next, then what is being cast now. Twelve of the pack casting Fireball are one row.</div>
+
+  <div class="win">
+    <div class="title">Cute Combat</div><div class="x"></div>
+    <div class="left">
+      <div class="filters"><span class="btn">All</span><span class="btn on">Bosses</span><span class="btn">Elites</span><span class="btn">Mine</span></div>
+      <div class="search">Search</div>
+      <div class="mob sel"><b>Pyrelord Vexa</b><i>Boss, 6 pulls, your timeline</i></div>
+      <div class="mob"><b>Warden Halrik</b><i>Boss, 3 pulls</i></div>
+      <div class="mob"><b>The Drowned Choir</b><i>Timeline from Orren</i></div>
+      <div class="mob"><b>Gravemaw</b><i>Boss, 1 pull</i></div>
+    </div>
+    <div class="right">
+      <h3>Pyrelord Vexa</h3>
+      <div class="who">Boss, Elemental &nbsp;<span style="color:#808080">·</span>&nbsp; 6 pulls, 24:10 watched</div>
+      <div class="where">Emberdeep, The Cinder Hall &nbsp;·&nbsp; Volcanic</div>
+      <div class="views"><span class="btn">Abilities</span><span class="btn on">Timeline</span><span class="btn">Last pull</span><span class="btn">Forget this one</span><span class="sp"></span><span class="btn">Options</span></div>
+      <div class="opts"><span class="cb">✓</span>Warn me <span class="cb" style="margin-left:10px">✓</span>Tell my group's chat <span class="btn">5 s before</span><span class="sp"></span><span class="btn">Add event</span><span class="btn">Add phase</span></div>
+      <div class="note"><span class="btn">Send to group</span><span class="cb">✓</span><span style="color:#f5f5f5;font-size:10px">By itself</span></div>
+      <div class="note" style="margin-top:4px">Version 4 went out 0:12 ago.</div>
+      <div class="tl">
+        <div class="h"><span>From the pull</span></div>
+        <div class="e"><span class="at">0:10</span><span class="nm mine">Potion: Pre-pot</span><span class="ev">once</span><span class="btn">Edit</span><span class="btn">Remove</span></div>
+        <div class="e"><span class="at">0:45</span><span class="nm mine">Adds: Adds spawn</span><span class="ev">every 60 s</span><span class="btn">Edit</span><span class="btn">Remove</span></div>
+        <div class="e"><span class="at">1:02</span><span class="nm">Move: Flame Wave</span><span class="ev">every 19 s</span><span class="gap"></span><span class="btn">Remove</span></div>
+        <div class="e"><span class="at">1:30</span><span class="nm">Interrupt: Dark Mending</span><span class="ev">every 32 s</span><span class="gap"></span><span class="btn">Remove</span></div>
+        <div class="e"><span class="at">?</span><span class="nm">Molten Spit</span><span class="ev">no steady timer</span><span class="gap"></span><span class="btn">Remove</span></div>
+        <div class="h"><span>Phase 2: begins when Cinder Shell is cast</span><span class="btn" style="height:18px;line-height:16px;font-size:9.5px;flex:none">Remove</span></div>
+        <div class="e"><span class="at">+0:00</span><span class="nm mine">Stop casting: Shell is up</span><span class="ev">once</span><span class="btn">Edit</span><span class="btn">Remove</span></div>
+        <div class="e"><span class="at">+0:12</span><span class="nm mine">Spread: Embers</span><span class="ev">every 20 s</span><span class="btn">Edit</span><span class="btn">Remove</span></div>
+        <div class="h"><span>Burn: begins by hand: /ccombat phase</span><span class="btn" style="height:18px;line-height:16px;font-size:9.5px;flex:none">Remove</span></div>
+      </div>
+    </div>
+  </div>
+</div>
+</body>
+</html>

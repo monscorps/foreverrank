@@ -26,6 +26,10 @@ local function text(parent, size, justify)
   return t
 end
 local function maxRows() return math.max(1, math.min(8, K.Settings().rows or 5)) end
+-- (ten paints a second: a text is written only when it is another one)
+local function put(fs, v)
+  if fs.ccText ~= v then fs.ccText = v; fs:SetText(v) end
+end
 
 local function build()
   local f = CreateFrame("Frame", "CuteCombatStrip", UIParent)
@@ -172,7 +176,7 @@ function S.Cast(rec, unit, spellID)
     if ok then tex = a end
   end
   e.name, e.tex, e.dirty = name, tex, true
-  if rec.kind == "instant" then e.goAt = K.Now() + STAY end
+  if rec.kind == "instant" then e.goAt = K.Now() + STAY else e.goAt = nil end
 end
 function S.Close(rec)
   local e = entryOf(rec)
@@ -220,7 +224,7 @@ end
 function S.Refresh()
   local f, s = S.frame, K.Settings()
   if not f then return end
-  local fighting = K.Fight.cur ~= nil and S.on
+  local fighting = (K.Fight.cur ~= nil and S.on) or S.demo ~= nil
   local lingering = S.hideAt ~= nil and K.Now() < S.hideAt
   local show = fighting or lingering or not s.locked
   f:SetShown(show and true or false)
@@ -243,29 +247,45 @@ function S.Paint()
     S.Refresh()
     if not f:IsShown() then return end
   end
-  local fighting = cur ~= nil and S.on
-  if fighting then
-    local m = K.Fight.Known()
-    f.title:SetText(S.phase or (cur.encounter and cur.encounter.name) or (m and m.name) or "")
-    f.clock:SetText(K.Clock(now - cur.start))
+  -- (the sample: sixteen seconds of a made-up fight, to see the overlay and a warning and to place it; a real fight ends it)
+  local demo = S.demo
+  if demo and (cur or now - demo.start > 16) then
+    S.demo, demo = nil, nil
+    for i = #S.list, 1, -1 do S.list[i] = nil end
+    for i = #S.next, 1, -1 do S.next[i] = nil end
+    if not cur then S.Refresh() end
+    if not f:IsShown() then return end
+  end
+  local fighting = (cur ~= nil and S.on) or demo ~= nil
+  if demo then
+    cur = demo
+    put(f.title, "Sample fight")
+    put(f.clock, K.Clock(now - demo.start))
+    S.DemoStep(now)
+  elseif fighting then
+    local m, state = K.Fight.Running()
+    put(f.title, S.phase or (cur.encounter and cur.encounter.name) or (m and m.name) or "")
+    put(f.clock, K.Clock(now - cur.start))
     -- (what comes next: looked up twice a second, not every paint)
     if now >= nextAt or m ~= nextM then
       nextAt, nextM = now + 0.5, m
       for i = #S.next, 1, -1 do S.next[i] = nil end
       if m and s.predict then
-        for i, it in ipairs(K.Plan.Next(m, cur.state, now - cur.start, 20)) do
+        for i, it in ipairs(K.Plan.Next(m, state, now - cur.start, 20)) do
           if i > NEXTS then break end
-          S.next[i] = { eta = it.eta, act = K.Plan.ActionWord(it.act), label = it.label or (it.a and K.Learn.Name(it.a)) or "?",
-                        tex = it.a and it.a.id and C_Spell and K.Ask(C_Spell.GetSpellTexture, it.a.id) or nil }
+          local spell = (it.a and it.a.id) or it.spell
+          S.next[i] = { eta = it.eta, act = K.Plan.ActionWord(it.act), mine = K.Plan.ForMe(it.aim, K.Me()),
+                        label = it.label or (it.a and K.Learn.Name(it.a)) or (spell and C_Spell and K.Ask(C_Spell.GetSpellName, spell)) or "?",
+                        tex = (it.icon and K.Window and K.Window.IconOf(it.icon)) or (spell and C_Spell and K.Ask(C_Spell.GetSpellTexture, spell)) or nil }
         end
       end
     end
   elseif S.over then
-    f.title:SetText(S.overText or "")
-    f.clock:SetText("")
+    put(f.title, S.overText or "")
+    put(f.clock, "")
   else
-    f.title:SetText(s.locked and "" or "Cute Combat: drag, then /ccombat lock")
-    f.clock:SetText("")
+    put(f.title, s.locked and "" or "Cute Combat: drag, then /ccombat lock")
+    put(f.clock, "")
   end
   local y, used = HEAD, 0
   if fighting then
@@ -279,10 +299,11 @@ function S.Paint()
       local c = COLOR.next
       r.name:SetTextColor(c[1], c[2], c[3])
       local left = n.eta - t
-      r.count:SetText("")
-      r.when:SetText(left <= 0.5 and "now" or K.Secs(left))
+      put(r.count, "")
+      put(r.when, left <= 0.5 and "now" or K.Secs(left))
       r.bar:SetColorTexture(c[1], c[2], c[3], 0.9)
       r.bar:SetWidth(math.max(1, (WIDTH - ROW - 5) * math.max(0, math.min(1, 1 - left / 20))))
+      r:SetAlpha(n.mine and 1 or 0.45)
       place(r, y)
       y = y + ROW
     end
@@ -306,20 +327,20 @@ function S.Paint()
         local c = cut and COLOR.cut or COLOR[rec.kind] or COLOR.cast
         if cut then r.name:SetTextColor(c[1], c[2], c[3]) else r.name:SetTextColor(0.96, 0.96, 0.96) end
         r.bar:SetColorTexture(c[1], c[2], c[3], 0.9)
-        r.count:SetText(e.n > 1 and ("x" .. e.n) or "")
+        put(r.count, e.n > 1 and ("x" .. e.n) or "")
       end
       local full = WIDTH - ROW - 5
       if e.goAt then
-        r.when:SetText(rec.how == "cut" and "cut" or rec.kind == "instant" and "" or (rec.len and K.Secs(rec.len) or ""))
+        put(r.when, rec.how == "cut" and "cut" or rec.kind == "instant" and "" or (rec.len and K.Secs(rec.len) or ""))
         r.bar:SetWidth(full)
         r:SetAlpha(math.max(0.25, math.min(1, (e.goAt - now) / 1.0)))
       else
         local el = now - rec.at
         if e.len and e.len > 0 then
-          r.when:SetText(K.Secs(math.max(0, e.len - el)))
+          put(r.when, K.Secs(math.max(0, e.len - el)))
           r.bar:SetWidth(math.max(1, full * math.min(1, el / e.len)))
         else
-          r.when:SetText(K.Secs(el))
+          put(r.when, K.Secs(el))
           r.bar:SetWidth(full)
         end
         r:SetAlpha(1)
@@ -333,6 +354,51 @@ function S.Paint()
     if r.entry or r:IsShown() then r:Hide(); r.entry = nil end
   end
   f:SetHeight(y + 1)
+end
+
+-- /ccombat test (Options: Show a sample): made-up casts and one warning, so the overlay can be looked at and placed
+-- without a fight. Nothing of it is learned or kept
+local SCRIPT = {
+  { 0.5, "cast", "Shadow Bolt Volley", 2.5 },
+  { 1.5, "cast", "Fireball", 2.0, 12 },
+  { 3.0, "warn", "Move: Flame Wave in 5 s" },
+  { 4.5, "channel", "Drain Life", 4.0 },
+  { 6.0, "cast", "Dark Mending", 3.0, nil, 1.2 },
+  { 9.0, "cast", "Shadow Bolt Volley", 2.5 },
+  { 11.0, "warn", "Adds: Adds spawn in 5 s" },
+}
+function S.Demo()
+  if not S.frame or K.Fight.cur then return false end
+  for i = #S.list, 1, -1 do S.list[i] = nil end
+  local now = K.Now()
+  S.demo = { start = now, step = 0 }
+  S.over, S.hideAt = nil, nil
+  S.next[1] = { eta = 8, act = "Move", label = "Flame Wave", mine = true }
+  S.next[2] = { eta = 16, act = "Adds", label = "Adds spawn", mine = true }
+  S.next[3] = nil
+  S.Refresh()
+  return true
+end
+function S.DemoStep(now)
+  local d = S.demo
+  local t = now - d.start
+  while SCRIPT[d.step + 1] and t >= SCRIPT[d.step + 1][1] do
+    d.step = d.step + 1
+    local x = SCRIPT[d.step]
+    if x[2] == "warn" then K.Warn.Show(x[3])
+    else
+      local rec = { kind = x[2], at = now }
+      local e = { rec = rec, n = x[5] or 1, name = x[3], len = x[4], dirty = true, demoEnd = now + (x[6] or x[4]), demoCut = x[6] ~= nil }
+      table.insert(S.list, 1, e)
+      while #S.list > maxRows() do table.remove(S.list) end
+    end
+  end
+  for _, e in ipairs(S.list) do
+    if e.demoEnd and now >= e.demoEnd and not e.goAt then
+      e.rec.atEnd, e.rec.how, e.rec.len = now, e.demoCut and "cut" or "done", (not e.demoCut) and e.len or nil
+      e.goAt, e.dirty = now + (e.demoCut and STAY_CUT or STAY), true
+    end
+  end
 end
 
 function S:Init()

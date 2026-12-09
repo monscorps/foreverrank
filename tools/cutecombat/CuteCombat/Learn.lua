@@ -14,11 +14,14 @@ local function newAbility(m, kind)
   return { k = m.nextK, fps = {}, lives = {}, kind = kind, casts = 0, cut = 0, pulls = 0, gaps = {}, hitN = 0, hitSum = 0, targets = 0,
            total = 0, estN = 0, seenIn = 0 }
 end
+L.NewAbility = newAbility
 -- every spell the meter lists for a mob is one of its abilities, seen cast or not: its total, who it hit, the game's
 -- marks. So a mob that only meleed, and a spell no cast could be tied to, are still on the card
 local function addSpell(m, s)
   local a
-  for _, x in ipairs(m.abil) do if x.id == s.id then a = x end end
+  for _, x in ipairs(m.abil) do
+    if x.id == s.id and (not x.src or not s.mob or x.src == s.mob) then a = x end
+  end
   local isNew = not a
   if not a then
     a = newAbility(m, (s.melee and "melee") or ((s.cast or 0) > 0 and "cast") or "nocast")
@@ -79,11 +82,56 @@ local function settle(a)
   end
 end
 
-local function addGroup(m, g)
+-- an ability's rhythm from the times it was used in one pull. With cuts (the moments this pull's phases began,
+-- { t, id }, in order) each stretch of the fight is learned on its own: before the first phase into the ability
+-- itself (first use since the pull, the gaps between uses), inside a phase into a.ph[id] (first use since the phase
+-- began, the gaps inside it). So a spell every 20 s that comes every 8 s in phase 2 has two steady timers, not one
+-- that fits neither. A gap never spans a phase's start.
+local function push(list, v)
+  if #list >= L.MAX_GAPS then table.remove(list, 1) end
+  list[#list + 1] = v
+end
+function L.Times(a, times, cuts, noFirst)
+  local prevT, prevSeg
+  local seen = {}
+  for _, t in ipairs(times) do
+    local id, base = 0, 0
+    for _, c in ipairs(cuts or {}) do
+      if t >= c.t then id, base = c.id, c.t else break end
+    end
+    local store = a
+    if id ~= 0 then
+      a.ph = a.ph or {}
+      store = a.ph[id]
+      if not store then store = { gaps = {} }; a.ph[id] = store end
+    end
+    if not seen[id] and not noFirst then
+      seen[id] = true
+      local f, rel = store.first, t - base
+      if not f then store.first = { min = rel, max = rel, n = 1 }
+      else f.min, f.max, f.n = math.min(f.min, rel), math.max(f.max, rel), f.n + 1 end
+    end
+    if prevT and prevSeg == id then push(store.gaps, t - prevT) end
+    prevT, prevSeg = t, id
+  end
+end
+local function addGroup(m, g, cuts)
   local byId, byFp
+  local from = g.mob or g.src
+  local sameId = 0
   for _, a in ipairs(m.abil) do
-    if g.id and a.id == g.id then byId = a end
+    if g.id and a.id == g.id then
+      sameId = sameId + 1
+      if not a.src or not from or a.src == from then byId = a end
+    end
     if a.fps[g.key] then byFp = a end
+  end
+  -- (a spell several creatures have, cast by one that could not be told: its timing goes on a row with no creature,
+  -- never onto one of theirs)
+  if not from and sameId > 1 then
+    byId = nil
+    for _, a in ipairs(m.abil) do if a.id == g.id and not a.src then byId = a end end
+    g.noSrc = true
   end
   if byId and byFp and byId ~= byFp then
     mergeAbility(byId, byFp)
@@ -102,24 +150,18 @@ local function addGroup(m, g)
   a.fps[g.key] = true
   if g.live then a.lives[g.live] = true end
   a.name = g.name or a.name
-  a.src = g.src or g.mob or a.src
+  if not g.noSrc then a.src = g.src or g.mob or a.src end
   if a.len and g.len and a.len ~= g.len then a.len2 = g.len end
   a.len = a.len or g.len
   if g.nointr ~= nil then a.nointr = g.nointr end
   a.school = g.school or a.school
   if g.avoidable ~= nil then a.avoidable = g.avoidable end
   if g.deadly then a.deadly = true end
-  a.casts, a.cut = a.casts + g.n, a.cut + g.cut
+  -- (damage with no cast seen is hits, not casts: its rhythm is learned, the cast count is not touched)
+  if g.kind == "nocast" then a.ticks = (a.ticks or 0) + g.n else a.casts = a.casts + g.n end
+  a.cut = a.cut + g.cut
   if a.pullStamp ~= m.pulls then a.pullStamp = m.pulls; a.pulls = a.pulls + 1 end
-  if g.kind ~= "melee" and g.times[1] then
-    local f, t = a.first, g.times[1]
-    if not f then a.first = { min = t, max = t, n = 1 }
-    else f.min, f.max, f.n = math.min(f.min, t), math.max(f.max, t), f.n + 1 end
-  end
-  for i = 2, #g.times do
-    if #a.gaps >= L.MAX_GAPS then table.remove(a.gaps, 1) end
-    a.gaps[#a.gaps + 1] = g.times[i] - g.times[i - 1]
-  end
+  L.Times(a, g.times, g.kind ~= "melee" and cuts or nil, g.kind == "melee")
   a.hitN, a.hitSum = a.hitN + g.hitN, a.hitSum + g.hitSum
   if g.hitMin and (not a.hitMin or g.hitMin < a.hitMin) then a.hitMin = g.hitMin end
   if g.hitMax and (not a.hitMax or g.hitMax > a.hitMax) then a.hitMax = g.hitMax end
@@ -134,10 +176,16 @@ local function addGroup(m, g)
     if a.id then
       -- (settled: if the mob already had this spell as its own entry, the two become one)
       for i, o in ipairs(m.abil) do
-        if o ~= a and o.id == a.id then mergeAbility(o, a); for j, x in ipairs(m.abil) do if x == a then table.remove(m.abil, j) break end end break end
+        if o ~= a and o.id == a.id then
+          mergeAbility(o, a)
+          for j, x in ipairs(m.abil) do if x == a then table.remove(m.abil, j) break end end
+          a = o
+          break
+        end
       end
     end
   end
+  g.abilK = a.k
   return isNew
 end
 
@@ -187,12 +235,38 @@ function L.Fight(db, fight, groups, left, spells)
   -- then what was timed: its casts, rhythm and hits, onto the spell it was named as (or kept unnamed)
   for _, g in ipairs(groups) do
     local who = enc and enc.name or g.mob or g.src or only
-    -- (swings of several mobs at once are nobody's: each mob's melee stays the meter's)
-    if g.shared then who = nil end
+    -- (swings are split by who was hit, below: the pooled group is nobody's)
+    if g.shared or g.kind == "melee" then who = nil end
     if who then
-      if addGroup(mob(who), g) then result.new = result.new + 1 end
-    elseif not g.shared then
+      local m = mob(who)
+      if addGroup(m, g, m.key == fight.cutsKey and fight.cuts or nil) then result.new = result.new + 1 end
+    elseif not g.shared and g.kind ~= "melee" then
       result.unplaced = result.unplaced + 1
+    end
+  end
+  -- each creature's own swings, where they could be told (fight.melee = Melee.Split's): the hit sizes, the swing time,
+  -- crits, crushes, how often a swing is avoided
+  for creature, d in pairs(fight.melee or {}) do
+    local who = enc and enc.name or creature
+    local m = touched[enc and ("e:" .. enc.id) or ("n:" .. who)]
+    if m then
+      for _, a in ipairs(m.abil) do
+        if a.kind == "melee" and (not a.src or a.src == creature) then
+          local mel = a.mel
+          if not mel then mel = { n = 0, sum = 0, crit = 0, crush = 0, gaps = {}, miss = 0, dodge = 0, parry = 0, block = 0, pulls = 0 }; a.mel = mel end
+          mel.n, mel.sum = mel.n + d.n, mel.sum + d.sum
+          if d.min and (not mel.min or d.min < mel.min) then mel.min = d.min end
+          if d.max and (not mel.max or d.max > mel.max) then mel.max = d.max end
+          mel.crit, mel.crush = mel.crit + d.crit, mel.crush + d.crush
+          mel.miss, mel.dodge, mel.parry, mel.block = mel.miss + d.miss, mel.dodge + d.dodge, mel.parry + d.parry, mel.block + d.block
+          for _, g in ipairs(d.gaps) do
+            if #mel.gaps >= 60 then table.remove(mel.gaps, 1) end
+            mel.gaps[#mel.gaps + 1] = g
+          end
+          mel.pulls = mel.pulls + 1
+          break
+        end
+      end
     end
   end
   result.keys = order
@@ -211,11 +285,12 @@ end
 
 -- how often: { lo, hi, mid, n, regular } from the gaps between casts, nil with fewer than two. A gap near twice the
 -- usual is a cast that was not seen and is left out
-function L.Timer(a)
-  local n = #a.gaps
+function L.Timer(a) return L.TimerOf(a.gaps) end
+function L.TimerOf(gaps)
+  local n = gaps and #gaps or 0
   if n < 2 then return nil end
   local s = {}
-  for i = 1, n do s[i] = a.gaps[i] end
+  for i = 1, n do s[i] = gaps[i] end
   table.sort(s)
   local mid = s[math.floor((n + 1) / 2)]
   if n >= 4 then
@@ -263,7 +338,43 @@ function L.Match(m, live)
 end
 
 -- a card's words for an ability, most important first: damage, how often, AoE, damage type; then how it is cast
+-- a creature's swing time: the middle gap between its swings on one member
+function L.Swing(mel)
+  local n = mel and #mel.gaps or 0
+  if n < 3 then return nil end
+  local s = {}
+  for i = 1, n do s[i] = mel.gaps[i] end
+  table.sort(s)
+  return s[math.floor((n + 1) / 2)]
+end
+local function pct(n, of) return math.floor(100 * n / of + 0.5) end
+-- melee's own words: the average hit and its range, the swing time, damage a second, crits, crushes, avoidance; or,
+-- where the swings could not be told from another creature's, the total a fight and why
+local function describeMelee(a, m)
+  local parts = {}
+  local mel = a.mel
+  if not (mel and mel.n > 0) then
+    if a.total > 0 then parts[#parts + 1] = "~" .. K.Amount(a.total / math.max(1, a.seenIn or a.pulls or 1)) .. " a fight" end
+    parts[#parts + 1] = "no hit-by-hit detail yet: its swings shared a target with another's"
+    return parts
+  end
+  local avg = mel.sum / mel.n
+  parts[#parts + 1] = "hits " .. K.Amount(avg) .. ((mel.max - mel.min >= 1) and (" (" .. K.Amount(mel.min) .. "-" .. K.Amount(mel.max) .. ")") or "")
+  local swing = L.Swing(mel)
+  if swing then
+    parts[#parts + 1] = "a swing every " .. K.Secs(swing) .. " s"
+    parts[#parts + 1] = "~" .. K.Amount(avg / swing) .. " a second"
+  end
+  parts[#parts + 1] = K.School(a.school or 1)
+  if mel.crit > 0 then parts[#parts + 1] = pct(mel.crit, mel.n) .. "% crits" end
+  if mel.crush > 0 then parts[#parts + 1] = pct(mel.crush, mel.n) .. "% crushing" end
+  local off = mel.miss + mel.dodge + mel.parry + mel.block
+  if off > 0 then parts[#parts + 1] = pct(off, mel.n + off) .. "% missed or avoided" end
+  parts[#parts + 1] = "from " .. mel.n .. " swings"
+  return parts
+end
 function L.Describe(a, m)
+  if a.kind == "melee" then return describeMelee(a, m) end
   local parts = {}
   local d = L.Damage(a)
   if d then
@@ -278,7 +389,7 @@ function L.Describe(a, m)
     else parts[#parts + 1] = "every " .. K.Secs(tm.lo) .. "-" .. K.Secs(tm.hi) .. " s" end
   elseif a.casts == 1 then parts[#parts + 1] = "seen once"
   elseif a.casts > 1 then parts[#parts + 1] = "seen " .. a.casts .. " times"
-  elseif a.kind ~= "melee" then parts[#parts + 1] = "no cast seen yet" end
+  elseif a.kind ~= "melee" and a.kind ~= "nocast" then parts[#parts + 1] = "no cast seen yet" end
   if a.first and a.kind ~= "nocast" and (a.first.n >= 2 or (m and m.boss)) then
     if a.first.max - a.first.min < 1 then parts[#parts + 1] = "first at " .. K.Clock(a.first.min)
     else parts[#parts + 1] = "first at " .. K.Clock(a.first.min) .. "-" .. K.Clock(a.first.max) end
@@ -291,7 +402,7 @@ function L.Describe(a, m)
   if a.kind == "cast" then how = a.len and (K.Secs(a.len) .. " s cast") or "cast"
   elseif a.kind == "channel" then how = a.len and (K.Secs(a.len) .. " s channel") or "channel"
   elseif a.kind == "instant" then how = "instant"
-  elseif a.kind == "nocast" and a.casts > 0 then how = "no cast seen" end
+  elseif a.kind == "nocast" then how = "no cast seen" end
   if how and a.len2 then how = how .. " (also " .. K.Secs(a.len2) .. " s)" end
   parts[#parts + 1] = how
   if a.kind == "cast" or a.kind == "channel" then
@@ -330,6 +441,47 @@ function L.Sorted(m)
     return x.casts > y.casts
   end)
   return list
+end
+-- you say an ability that was timed but never named is this spell: it takes the spell, and if the mob already has
+-- that spell from the meter (its damage, with no cast seen) the two become one. Returns the ability that remains
+function L.Tie(m, a, id)
+  for i, o in ipairs(m.abil) do
+    if o ~= a and o.id == id and (not o.src or not a.src or o.src == a.src) then
+      local kind, len = a.kind, a.len
+      mergeAbility(o, a)
+      if o.kind == "nocast" or o.casts == a.casts then o.kind = kind end
+      o.len = o.len or len
+      -- (what you had set for the one that goes moves to the one that stays)
+      local p = type(m.plan) == "table" and m.plan or nil
+      if p and p.abil and p.abil[a.k] then p.abil[o.k] = p.abil[o.k] or p.abil[a.k]; p.abil[a.k] = nil end
+      for j, x in ipairs(m.abil) do if x == a then table.remove(m.abil, j) break end end
+      if type(m.lastPull) == "table" then
+        for _, line in ipairs(m.lastPull.lines) do if line.k == a.k then line.k = o.k end end
+      end
+      return o
+    end
+  end
+  a.id, a.cands, a.amb, a.tied = id, nil, nil, true
+  return a
+end
+-- the last pull learned again with phases you have just defined: the rhythm of each ability in it is taken from that
+-- pull alone, stretch by stretch (what was kept from earlier pulls mixed the phases and is let go)
+-- cuts: { { t, id } } in order; lines: m.lastPull.lines
+function L.Replay(m, cuts)
+  local lp = type(m.lastPull) == "table" and m.lastPull or nil
+  if not lp then return false end
+  local by = {}
+  for _, line in ipairs(lp.lines) do
+    if line.k then by[line.k] = by[line.k] or {}; table.insert(by[line.k], line.t) end
+  end
+  for _, a in ipairs(m.abil) do
+    local times = by[a.k]
+    if times and a.kind ~= "melee" then
+      a.first, a.gaps, a.ph = nil, {}, nil
+      L.Times(a, times, cuts)
+    end
+  end
+  return true
 end
 function L.Forget(db, key) db.mobs[key] = nil end
 function L.ForgetAll(db) for k in pairs(db.mobs) do db.mobs[k] = nil end end

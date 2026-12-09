@@ -1,0 +1,8 @@
+<Bindings>
+  <Binding name="CUTECOMBAT_MARK" header="CUTECOMBAT" category="ADDONS">
+    CuteCombat_Mark()
+  </Binding>
+  <Binding name="CUTECOMBAT_PHASE" category="ADDONS">
+    CuteCombat_Phase()
+  </Binding>
+</Bindings>

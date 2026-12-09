@@ -22,7 +22,7 @@ function D.Save(last)
     meter = meter and (meter.ok and "read" or (meter.why or "?")) or "not asked", spells = mt.spells or 0, never = mt.never or 0,
     named = named, maybe = maybe, unnamed = unnamed, left = #last.left,
     unplaced = last.res and last.res.unplaced or 0, learned = last.res and #last.res.keys or 0,
-    warned = K.Warn.stats.shown, said = K.Warn.stats.said, blocked = K.Warn.stats.blocked,
+    warned = K.Warn.stats.shown, said = K.Warn.stats.said, blocked = K.Warn.stats.blocked, thinned = K.Warn.stats.thinned,
   }
   for k in pairs(K.Warn.stats) do K.Warn.stats[k] = 0 end
   for k in pairs(w) do w[k] = 0 end
@@ -43,7 +43,15 @@ function D.Lines()
   lines[#lines + 1] = ("Damage meter after the fight: %s, %d spells, %d never secret."):format(d.meter, d.spells, d.never)
   lines[#lines + 1] = ("Join: %d named, %d 'A or B', %d unnamed, %d spells with no cast, %d groups unplaced, %d mobs learned."):format(
     d.named, d.maybe, d.unnamed, d.left, d.unplaced, d.learned)
-  lines[#lines + 1] = ("Timeline: %d warnings shown, %d lines to chat, %d the client would not send."):format(d.warned or 0, d.said or 0, d.blocked or 0)
+  lines[#lines + 1] = ("Timeline: %d warnings shown, %d lines to chat, %d the client would not send, %d left out for the gap."):format(d.warned or 0, d.said or 0, d.blocked or 0, d.thinned or 0)
+  local sh = K.Share.stats
+  lines[#lines + 1] = ("Sharing since login: take them %s; sent %d messages, received %d, unreadable %d, kept %d."):format(
+    K.Settings().takeShared and "on" or "off", sh.sent, sh.got, sh.refused, K.Share.Count())
+  lines[#lines + 1] = ("Addon messages: %d throttled and sent again, %d times the game was not taking them, %d texts given up, %d waiting now."):format(
+    sh.throttled or 0, sh.lockedOut or 0, sh.failed or 0, #K.Share.queue)
+  local po = K.Pool.stats
+  lines[#lines + 1] = ("Pooling since login: send mine %s; sent %d pulls; merged %d members' pulls, %d lines added, %d too late."):format(
+    K.Settings().pool and "on" or "off", po.sent, po.merged, po.lines, po.late)
   return lines
 end
 function D.Print() for _, l in ipairs(D.Lines()) do K.Say(l) end end

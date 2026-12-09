@@ -203,3 +203,134 @@ cast, turn, taunt, damage reduction, potion), every ability on the timeline by d
 Not built yet: sending a timeline to your group so their own clients warn them (the client closes addon messages in a
 fight, so the plan must travel before the pull and run locally from the encounter's start); the page's picture;
 renaming an ability or editing an event in place (remove and add again).
+
+## 0.2.1 (2026-12-09)
+
+- **Share.lua.** "Send to group" on a timeline, out of a fight: the plan flattened to timed lines (your events; each
+  ability on the timeline as first-at and every, with its spell id; phases) in addon messages of 220 bytes, prefix
+  CuteCombat. A member keeps it only with "Take timelines my group sends me" ticked (off by default), and it runs on
+  their client from the encounter's start with no message in the fight. Their own timeline for the same mob wins. A
+  phase that begins with a spell begins for a reader only if their client can read that cast (they learned the
+  ability, or the spell is never secret). A received timeline never talks in the reader's chat.
+- **Edit** on an event's row changes it in place (Plan.UpdateEvent).
+- Watch: with both spell ids readable and different, a SUCCEEDED during a cast is an instant, not that cast's end.
+- The page has its picture (mock.html, render.py).
+
+## 0.3.0 (2026-12-09): one author, a raid that follows
+
+The owner: "our raid will be going in blind. Quicker we can build a functioning synergized timeline ... the smoother";
+"only one person creating the tactic and timeline"; "latency lag accuracy and all that is key"; "Raid lead and assist
+is only ones who can announce need settings for it so it doesnt spam or clutter"; send "on auto if in raid lead or
+assist"; Forget this one asks first.
+
+- **Who speaks and sends.** In a raid only its leader and assistants announce to chat and send a timeline, and a
+  member takes one only from them (a party: its leader announces, any member sends). Chat settings: what is said
+  (lines with an action and phases / your own events and phases / everything), raid chat or raid warning, a gap
+  between two lines (3 s; a line inside it is left out and counted), lines due together are one line.
+- **Follow.** With "Take timelines" on, the newer of your own and the one you were sent runs (Options: follow, on).
+  A timeline you were sent never talks in your chat, so the voice is whoever wrote the one that runs.
+- **By itself** (autoSend, leader and assistants): a send 5 s after the last change, at a ready check, 10 s after
+  someone joins, and after a fight (the timers it taught). Never in a fight. Each send is a new version.
+- **Accuracy.** Nothing is sent in a fight; every client counts from its own ENCOUNTER_START, ten times a second.
+  Abilities travel with how they are cast (kind, length, spell id when known), so a follower's client recognises the
+  cast when the boss does it (Share.Match) and counts the next from there.
+- **Marks.** /ccombat mark [name] or its key drops a mark at the fight's clock.
+- **Last pull** (m.lastPull, bosses, elites, rares and mobs with a timeline): each cast at its time (a crowd within
+  1.5 s as one line with a count), your marks, phases that began, who of the group died (UnitIsDeadOrGhost twice a
+  second), kill or wipe. A cast's button gives it an action; a mark's makes an event at its time.
+- Forget this one asks first.
+
+Not built: pooling what every member's client learned after a pull; events aimed at a role or a player; melee detail
+by who was hit and a council's card grouped by boss; renaming an ability, an icon by id, notes.
+
+## 0.3.1 (2026-12-09): timers per phase, notes the game gives by itself
+
+From playing a blind raid night out on paper (Black Temple as the script): the largest gaps were timers that differ by
+phase, and phases or adds with no cast bar.
+
+- **Per phase.** Learn.Times cuts a pull at the moments your own timeline's phases began: before the first phase into
+  the ability itself, inside a phase into a.ph[phaseId] (first use since the phase began, the gaps inside it; a gap
+  never spans a phase's start). Plan.Next uses the running phase's rhythm. Share sends them (T lines).
+- **Replay.** Adding or removing a phase learns the last pull again in its stretches (Learn.Replay, Plan.Cuts), so a
+  phase defined after the wipe splits the timers at once. What earlier pulls mixed is let go for those abilities.
+- **Notes by itself.** Enemy name plates are counted (Watch tells Fight of each that comes and goes); a count three or
+  more over the most seen between eight and two seconds ago is "N enemies appeared". INSTANCE_ENCOUNTER_ENGAGE_UNIT
+  after the first three seconds is "The boss frames changed". Both are lines on the Last pull view with Make event,
+  and both are ways a phase can begin (how = adds, frames). Unverified on the live client: whether name plates of
+  units off screen are removed (a long look away would then read as a wave), and when the boss-frames event fires.
+
+Not built: pooling every member's learning after a pull; events aimed at a role or a player; a council's card grouped
+by boss with melee by victim; renaming an ability, an icon by id, notes; boss yells and emotes as triggers (their
+readability in a fight is unknown).
+
+## 0.3.2 (2026-12-09): pooled after a pull
+
+- **Pool.lua.** After a boss pull a member who ticked "Send what my game saw of a boss pull to my raid's leaders"
+  (off by default) sends that pull's casts (spell id when known, kind, length, times) and its notes (enemies appeared,
+  boss frames changed), 1.5 to 9.25 s after the fight at an offset made from their name, never in a fight. Only the
+  leader and assistants merge, and only into a pull that ended within two minutes: a cast with no line within 1.2 s
+  becomes a line; an ability that gained any is learned again from the pull's full list (cuts respected); an ability
+  known only from the meter gets its kind and length. The Last pull view says "with what N others saw".
+- Messages are led by a kind letter (T a timeline, P a pull).
+- Hits with no cast seen no longer count as casts (a.ticks).
+- Watch: each token says "succeeded" once for a cast; a second from the same token, or one with another readable
+  spell, is an instant used in the same moment. A hit as near to an instant as to a cast's end is the instant's.
+- The raw cast and hit records are let go once a fight is processed.
+
+## 0.3.3 (2026-12-09): for whom
+
+- **Aim.** An event, and an ability's own setting, may be for a role (tank, healer, dps) or one player ("p:Name").
+  The loud warning shows only for whom it is for (Plan.ForMe); everyone sees the line on the overlay, dimmed when it
+  is not theirs. Chat leads with whom ("Tanks: Taunt: ..."). Your role is what the game gives you in the group
+  (UnitGroupRolesAssigned) or what you set in Options; with neither you get every role's lines. Aims travel with a
+  sent timeline.
+- **An ability's row on the Timeline has Edit**: your own name for it (shown with the game's on the card, used in
+  warnings and sent), its action, whom it is for. Its timing stays learned.
+- The Options view scrolls (it had grown past the window).
+
+Not built: a council's card grouped by boss with melee by victim; an icon by id and notes for an ability.
+
+## 0.4.0 (2026-12-09): whose swing; a council; your own icon and note
+
+- **Melee.lua** (pure). The physical hits no cast explains are split by who was hit, against the meter's per-member
+  melee (Meter keeps e.by[member] for melee): a member one creature swung at gives it all their hits when the sum
+  agrees within 15%; two creatures on one member are told apart only when the hits fall in two clear sizes and each
+  size's sum agrees. Else nothing is claimed and the row says why. Stored on the melee ability (a.mel): hit count,
+  sum, min, max, crits, crushing blows, swing gaps (hits and misses in order on one member), misses, dodges, parries,
+  blocks. Hits.lua keeps a hit's flag and the swings that did not land. The row reads "hits 84 (80-88); a swing
+  every 2.2 s; ~38 a second; Physical; 12% crits; from 27 swings".
+- **A council.** One spell from two differently named creatures of an encounter is two abilities; the Abilities view
+  groups them under a heading a creature, the one that did the most first. Where the client hides who cast, the
+  timing is kept on a row under "Not placed on one of them", never on one boss's.
+- **Edit on a card's row**: your own name, an icon by spell id or "item <id>", a note (leads the row's small line).
+  For an ability that was timed but never named, the id ties it to that spell (Learn.Tie): it takes the name, icon
+  and tooltip, and merges with the entry the meter made for that spell's damage. The icon travels with a timeline.
+- Unverified live: the flag text for crushing blows and blocks in UNIT_COMBAT, and that the meter's per-member
+  breakdown names the creature for melee.
+- **A sample**: /ccombat test (Options: Show a sample) plays sixteen seconds of made-up casts and two warnings on the
+  overlay, out of a fight, so it can be looked at and placed. Nothing of it is learned; a real pull ends it.
+
+### After an independent review against the client's API (2026-12-09)
+
+A reviewer with no part in the build read the addon against research/wow-ui-source and confirmed three real-client
+bugs the mock could not show, all fixed:
+
+- **A refused addon message was counted as sent.** SendAddonMessage answers a result (0 taken, 3 and 8 throttled, 11
+  locked); it does not raise. Share now queues messages, reads each answer, sends a throttled one again, waits out a
+  lock, gives a refused text up and says so on the Timeline. A send made in a fight waits and goes as it ends.
+- **Two mobs casting in one frame were merged.** UnitIsUnit answers nothing for a pair like nameplate3 and boss1.
+  Watch now decides twins by token sort (two plates or two boss frames are two units), by UnitIsUnit where it
+  answers, else by the cast bar's id; and each token has its own listener (RegisterUnitEvent), so the unit is never
+  read from an event's payload.
+- **A swing wholly absorbed or blocked** arrives as a wound of nothing and was dropped; it now counts as a swing.
+
+Could not be verified and were made safe anyway: a value is asked "are you secret" before any comparison, nil
+included; chat lines due together are joined with " / " (a lone | is the client's escape character). Open: whether
+an NPC's name is hidden out of a fight too (then trash is named from the meter alone).
+
+Also added: the last pull says what killed each member (their last hit) and notes damage on much of the group that
+no cast explains ("Fire hit 8 of you for ~305, 5 times over 8 s, no cast seen").
+- **Rotations.** A line's aim may be a rotation, "r:Brann,Orren,Tove": it goes round those players, one each time
+  the line comes (an event's n-th time, an ability's n-th cast of the pull): Plan.AimAt. In the editor's For menu,
+  under the single choices, the group's members can be ticked in the order they take it. Chat names whose turn it
+  is; the timeline's row reads "Orren > Brann". It travels as any aim.

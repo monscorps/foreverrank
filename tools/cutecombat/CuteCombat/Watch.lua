@@ -2,15 +2,18 @@
 -- Watch: enemy cast events into cast records. The events and their times are plain; the spell behind them is a
 -- secret for every unit but the player (unless the game flags the spell as never secret), so a record keeps the time,
 -- the kind, the length and how it ended, and the spell only when it is plain. The secret goes to the strip to draw.
--- One mob is often seen under several tokens (target, boss1, nameplate3): events of the same kind in the same frame
--- are one cast unless the client says the tokens are different units.
+-- Each token (target, focus, boss1-5, nameplate1-40) has its own listener, so the unit is known from the listener
+-- and never read from an event's payload (which the client may hide for an enemy's cast).
+-- One mob is often seen under several tokens (target, boss1, nameplate3). Two events of one kind in one frame are one
+-- cast when the tokens are the same unit: two name plates, or two boss frames, never are; your target can be asked
+-- (UnitIsUnit answers for it); a boss frame against a name plate cannot be asked (the client answers nothing), so
+-- there the cast bar's own id decides: the same id is the same cast, another id another mob's.
 local _, K = ...
 local W = K.Part("Watch", { open = {}, stopped = {}, ident = {}, frame = { t = -1, list = {} },
                             stats = { casts = 0, idPlain = 0, idSecret = 0, unitSecret = 0, nameSecret = 0, namePlain = 0 } })
 local plain = K.Plain
 
 local function token(unit)
-  unit = plain(unit)
   if type(unit) ~= "string" then
     W.stats.unitSecret = W.stats.unitSecret + 1
     return nil
@@ -50,17 +53,41 @@ local function sameFrame(now)
   if f.t ~= now then f.t = now; f.list = {} end
   return f.list
 end
--- a record this frame, of this kind, from a token that is (or may be) the same unit
-local function twin(list, unit, kind)
+local function sort(u)
+  if u == "target" or u == "focus" then return u end
+  return u:find("^boss") and "boss" or "plate"
+end
+-- are two tokens one unit: true, false, or nil when the client will not say
+local function same(a, b)
+  if a == b then return true end
+  local sa, sb = sort(a), sort(b)
+  if sa == sb and (sa == "boss" or sa == "plate") then return false end
+  if C_Secrets and C_Secrets.CanCompareUnitTokens and K.Ask(C_Secrets.CanCompareUnitTokens, a, b) == false then return nil end
+  local v = K.Ask(UnitIsUnit, a, b)
+  if v == true or v == false then return v end
+  return nil
+end
+W.Same = same
+-- is this event the cast an entry of this frame already holds: by the units when the client says, else by the cast
+-- bar's id when both have one, else yes (a boss frame and its own name plate is the usual pair)
+local function isTwin(e, unit, bar)
+  local s = same(unit, e.unit)
+  if s ~= nil then return s end
+  if bar ~= nil and e.bar ~= nil then return bar == e.bar end
+  return true
+end
+-- a record this frame, of this kind, from a token that is the same unit
+local function twin(list, unit, kind, bar)
   for _, e in ipairs(list) do
-    if e.rec.kind == kind and (e.unit == unit or K.Ask(UnitIsUnit, unit, e.unit) ~= false) then return e.rec, e.unit end
+    if e.rec.kind == kind and isTwin(e, unit, bar) then return e.rec, e.unit end
   end
 end
 
-local function begin(unit, kind, spellID)
+local function begin(unit, kind, spellID, bar)
+  bar = plain(bar)
   local now = K.Now()
   local list = sameFrame(now)
-  local rec, other = twin(list, unit, kind)
+  local rec, other = twin(list, unit, kind, bar)
   if rec then
     if other ~= unit and not rec.atEnd then W.open[unit] = rec end
     return nil
@@ -85,7 +112,7 @@ local function begin(unit, kind, spellID)
   else
     rec.atEnd, rec.how = now, "done"
   end
-  list[#list + 1] = { unit = unit, rec = rec }
+  list[#list + 1] = { unit = unit, rec = rec, bar = bar }
   if info then K.Fight.Mob(info) end
   K.Fight.Cast(rec)
   if K.Strip then K.Strip.Cast(rec, unit, spellID) end
@@ -111,80 +138,120 @@ local function close(unit, now)
   K.Fight.Seen(r)
 end
 
+-- the cast events, a listener a token: the unit is the listener's, the payload's is not read
+local TOKENS = { "target", "focus" }
+for i = 1, 5 do TOKENS[#TOKENS + 1] = "boss" .. i end
+for i = 1, 40 do TOKENS[#TOKENS + 1] = "nameplate" .. i end
+local casts = {}
+local function on(event, fn) casts[event] = K.Safe(fn, event) end
+
 function W:Init()
-  K.On("UNIT_SPELLCAST_START", function(_, unit, _, spellID)
+  on("UNIT_SPELLCAST_START", function(unit, _, spellID, bar)
     unit = token(unit)
-    if unit then begin(unit, "cast", spellID) end
+    if unit then begin(unit, "cast", spellID, bar) end
   end)
-  K.On("UNIT_SPELLCAST_CHANNEL_START", function(_, unit, _, spellID)
+  on("UNIT_SPELLCAST_CHANNEL_START", function(unit, _, spellID, bar)
     unit = token(unit)
     if not unit then return end
     -- (a channel's SUCCEEDED may come first in the same frame: that instant is this channel)
     local now = K.Now()
     for _, e in ipairs(sameFrame(now)) do
       local r = e.rec
-      if r.kind == "instant" and (e.unit == unit or K.Ask(UnitIsUnit, unit, e.unit) ~= false) then
+      if r.kind == "instant" and isTwin(e, unit, plain(bar)) then
         r.kind, r.atEnd, r.how = "channel", nil, nil
         W.open[unit] = r
         if K.Strip then K.Strip.Cast(r, unit, spellID) end
         return
       end
     end
-    begin(unit, "channel", spellID)
+    begin(unit, "channel", spellID, bar)
   end)
-  K.On("UNIT_SPELLCAST_SUCCEEDED", function(_, unit, _, spellID)
+  on("UNIT_SPELLCAST_SUCCEEDED", function(unit, _, spellID, bar)
     unit = token(unit)
     if not unit then return end
     local now = K.Now()
     local r = W.open[unit]
-    if r then
-      -- (an open cast finished; one another token already closed needs nothing more from this token)
-      if not r.atEnd and r.kind == "cast" then r.done = true end
-      if not r.atEnd or r.atEnd == now then return end
+    -- the cast this token has open, or closed in this very frame (the stop may come first): its one "succeeded" from
+    -- this token is that cast finishing. Each token says it once, so a second one from the same token, or one whose
+    -- readable spell is another, is an instant used in the same moment
+    local c = r
+    if not c then
+      local s = W.stopped[unit]
+      if s and s.atEnd == now then c = s end
     end
-    -- (the stop came first in this frame: the cast did finish)
-    local s = W.stopped[unit]
-    if s and s.atEnd == now and s.kind == "cast" then
-      if s.how == "cut" and not s.broken then
-        s.how, s.len, s.done = "done", s.atEnd - s.at, true
-        if K.Strip then K.Strip.Close(s) end
-        K.Fight.Seen(s)
+    if c and c.kind == "channel" and not c.atEnd then return end -- (a channel's own ticks)
+    if c and c.kind == "cast" and (not c.atEnd or c.atEnd == now) then
+      local id = plain(spellID)
+      local another = c.id and type(id) == "number" and id ~= c.id
+      -- (kept on the record itself, a field a token: no table a cast)
+      local said = "by:" .. unit
+      if not another and not c[said] then
+        c[said] = true
+        c.done = true
+        if c.atEnd and c.how == "cut" and not c.broken then
+          c.how, c.len = "done", c.atEnd - c.at
+          if K.Strip then K.Strip.Close(c) end
+          K.Fight.Seen(c)
+        end
+        return
       end
-      return
     end
-    begin(unit, "instant", spellID)
+    local keep = W.open[unit]
+    begin(unit, "instant", spellID, bar)
+    W.open[unit] = keep
   end)
-  local function broke(_, unit)
+  local function broke(unit)
     unit = token(unit)
     local r = unit and W.open[unit]
     if r then r.broken = true end
   end
-  K.On("UNIT_SPELLCAST_INTERRUPTED", broke)
-  K.On("UNIT_SPELLCAST_FAILED", broke)
-  K.On("UNIT_SPELLCAST_STOP", function(_, unit)
+  on("UNIT_SPELLCAST_INTERRUPTED", broke)
+  on("UNIT_SPELLCAST_FAILED", broke)
+  on("UNIT_SPELLCAST_STOP", function(unit)
     unit = token(unit)
     if unit then close(unit, K.Now()) end
   end)
-  K.On("UNIT_SPELLCAST_CHANNEL_STOP", function(_, unit)
+  on("UNIT_SPELLCAST_CHANNEL_STOP", function(unit)
     unit = token(unit)
     if unit then close(unit, K.Now()) end
   end)
-  K.On("UNIT_SPELLCAST_NOT_INTERRUPTIBLE", function(_, unit)
+  on("UNIT_SPELLCAST_NOT_INTERRUPTIBLE", function(unit)
     unit = token(unit)
     local r = unit and W.open[unit]
     if r then r.nointr = true end
   end)
-  K.On("UNIT_SPELLCAST_INTERRUPTIBLE", function(_, unit)
+  on("UNIT_SPELLCAST_INTERRUPTIBLE", function(unit)
     unit = token(unit)
     local r = unit and W.open[unit]
     if r then r.nointr = false end
   end)
+  local perToken = true
+  for _, tok in ipairs(TOKENS) do
+    local f = CreateFrame("Frame")
+    f.unit = tok
+    f:SetScript("OnEvent", function(self, event, _, ...)
+      local h = casts[event]
+      if h then h(self.unit, ...) end
+    end)
+    for event in pairs(casts) do
+      if type(f.RegisterUnitEvent) ~= "function" or not pcall(f.RegisterUnitEvent, f, event, tok) then perToken = false end
+    end
+  end
+  -- (a client without a listener a unit: the events for every unit, the unit read from the payload)
+  if not perToken then
+    for event, h in pairs(casts) do K.On(event, function(_, unit, ...) h(plain(unit), ...) end, event) end
+  end
   K.On("PLAYER_TARGET_CHANGED", function() refresh("target") end)
   K.On("PLAYER_FOCUS_CHANGED", function() refresh("focus") end)
-  K.On("NAME_PLATE_UNIT_ADDED", function(_, unit) unit = plain(unit); if type(unit) == "string" then refresh(unit) end end)
+  K.On("NAME_PLATE_UNIT_ADDED", function(_, unit)
+    unit = plain(unit)
+    if type(unit) ~= "string" then return end
+    refresh(unit)
+    if token(unit) then K.Fight.Plate(unit, true) end
+  end)
   K.On("NAME_PLATE_UNIT_REMOVED", function(_, unit)
     unit = plain(unit)
-    if type(unit) == "string" then W.ident[unit] = nil; W.open[unit] = nil end
+    if type(unit) == "string" then W.ident[unit] = nil; W.open[unit] = nil; K.Fight.Plate(unit, false) end
   end)
   K.On("INSTANCE_ENCOUNTER_ENGAGE_UNIT", function() for i = 1, 5 do refresh("boss" .. i) end end)
 end

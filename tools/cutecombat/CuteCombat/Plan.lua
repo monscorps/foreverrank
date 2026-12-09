@@ -21,6 +21,41 @@ local WORD = {}
 for _, a in ipairs(P.ACTIONS) do WORD[a[1]] = a[2] end
 function P.ActionWord(key) return key and WORD[key] or nil end
 
+-- who a line of the timeline is for: nobody named (everyone), a role, or one player ("p:Name"). The loud warning is
+-- shown only to those it is for; the others see it dimmed on the overlay. A player whose role the game does not say
+-- (and who has not said it in Options) gets every role's
+P.AIMS = { { "tank", "Tanks" }, { "healer", "Healers" }, { "dps", "Damage dealers" } }
+local AIM_WORD = {}
+for _, a in ipairs(P.AIMS) do AIM_WORD[a[1]] = a[2] end
+-- A rotation is an aim too: "r:Brann,Orren,Tove" goes round those players, one a time the line comes (an event's
+-- first, second, third time; an ability's first, second, third cast of the pull): interrupts and taunts in turn.
+function P.Rotation(aim)
+  local list = type(aim) == "string" and aim:match("^r:(.+)$")
+  if not list then return nil end
+  local out = {}
+  for name in list:gmatch("[^,]+") do out[#out + 1] = name end
+  return #out > 0 and out or nil
+end
+-- whom a line is for the n-th time it comes (n from 0): a rotation's turn, else the aim itself
+function P.AimAt(aim, n)
+  local rot = P.Rotation(aim)
+  if not rot then return aim end
+  return "p:" .. rot[(n or 0) % #rot + 1]
+end
+function P.AimWord(aim)
+  if not aim then return nil end
+  if AIM_WORD[aim] then return AIM_WORD[aim] end
+  local rot = P.Rotation(aim)
+  if rot then return table.concat(rot, " > ") end
+  return aim:match("^p:(.+)$")
+end
+function P.ForMe(aim, me)
+  if not aim then return true end
+  local name = aim:match("^p:(.+)$")
+  if name then return me ~= nil and me.name == name end
+  if not (me and me.role) then return true end
+  return me.role == aim
+end
 function P.Get(m)
   if type(m.plan) ~= "table" then m.plan = {} end
   local p = m.plan
@@ -51,8 +86,13 @@ function P.ParseTime(text)
 end
 
 ----------------------------------------------------------------------------
--- editing
+-- editing: every change stamps the plan (edited), so a timeline you were sent after it is the newer one, and one
+-- you changed after it came is; and tells Share, which sends it on for a leader who asked for that
 ----------------------------------------------------------------------------
+function P.Touch(m)
+  P.Get(m).edited = K.Time and K.Time() or 0
+  if K.Share and K.Share.Changed then K.Share.Changed(m) end
+end
 local function nextId(p)
   p.nextId = (p.nextId or 0) + 1
   return p.nextId
@@ -74,6 +114,7 @@ function P.SetAbility(m, a, field, value)
   local s = P.Ability(m, a, true)
   s[field] = value
   if next(s) == nil then P.Get(m).abil[a.k] = nil end
+  P.Touch(m)
 end
 -- an event of your own: { name, at, every, phase, act }. Returns it, or nil and why
 function P.AddEvent(m, e)
@@ -82,13 +123,29 @@ function P.AddEvent(m, e)
   if type(e.at) ~= "number" or e.at < 0 or e.at > 7200 then return nil, "A time like 1:20 or 80." end
   if e.every ~= nil and (type(e.every) ~= "number" or e.every < 2) then return nil, "Every how many seconds? 2 or more, or leave it empty." end
   if #p.events >= 60 then return nil, "60 events at most." end
-  local ev = { id = nextId(p), name = e.name:sub(1, 60), at = e.at, every = e.every, phase = e.phase, act = e.act }
+  local ev = { id = nextId(p), name = e.name:sub(1, 60), at = e.at, every = e.every, phase = e.phase, act = e.act, aim = e.aim }
   p.events[#p.events + 1] = ev
+  P.Touch(m)
   return ev
+end
+-- change an event of your own in place: the same checks as a new one. true, or false and why
+function P.UpdateEvent(m, id, e)
+  local p = P.Get(m)
+  if type(e.name) ~= "string" or e.name:gsub("%s", "") == "" then return false, "Give it a name." end
+  if type(e.at) ~= "number" or e.at < 0 or e.at > 7200 then return false, "A time like 1:20 or 80." end
+  if e.every ~= nil and (type(e.every) ~= "number" or e.every < 2) then return false, "Every how many seconds? 2 or more, or leave it empty." end
+  for _, ev in ipairs(p.events) do
+    if ev.id == id then
+      ev.name, ev.at, ev.every, ev.phase, ev.act, ev.aim = e.name:sub(1, 60), e.at, e.every, e.phase, e.act, e.aim
+      P.Touch(m)
+      return true
+    end
+  end
+  return false, "That event is gone."
 end
 function P.RemoveEvent(m, id)
   local p = P.Get(m)
-  for i, e in ipairs(p.events) do if e.id == id then table.remove(p.events, i) return true end end
+  for i, e in ipairs(p.events) do if e.id == id then table.remove(p.events, i); P.Touch(m) return true end end
   return false
 end
 -- a phase: { name, how = "time" | "ability" | "manual", at, k }
@@ -97,10 +154,11 @@ function P.AddPhase(m, ph)
   if type(ph.name) ~= "string" or ph.name:gsub("%s", "") == "" then return nil, "Give it a name." end
   if ph.how == "time" and (type(ph.at) ~= "number" or ph.at <= 0) then return nil, "A time like 2:00." end
   if ph.how == "ability" and type(ph.k) ~= "number" then return nil, "Pick the ability that starts it." end
-  if ph.how ~= "time" and ph.how ~= "ability" and ph.how ~= "manual" then return nil, "How does it begin?" end
+  if ph.how ~= "time" and ph.how ~= "ability" and ph.how ~= "manual" and ph.how ~= "adds" and ph.how ~= "frames" then return nil, "How does it begin?" end
   if #p.phases >= 8 then return nil, "8 phases at most." end
   local out = { id = nextId(p), name = ph.name:sub(1, 40), how = ph.how, at = ph.at, k = ph.k }
   p.phases[#p.phases + 1] = out
+  P.Touch(m)
   return out
 end
 -- (its events go with it)
@@ -108,6 +166,7 @@ function P.RemovePhase(m, id)
   local p = P.Get(m)
   for i, ph in ipairs(p.phases) do if ph.id == id then table.remove(p.phases, i) end end
   for i = #p.events, 1, -1 do if p.events[i].phase == id then table.remove(p.events, i) end end
+  P.Touch(m)
 end
 function P.Phase(m, id)
   for _, ph in ipairs(P.Get(m).phases) do if ph.id == id then return ph end end
@@ -146,6 +205,37 @@ function P.Tick(m, state, t)
   state.began = {}
   return out
 end
+-- something the game shows happened: "adds" (enemies appeared) or "frames" (the boss frames changed). The next phase
+-- that begins that way begins now
+function P.Signal(m, state, kind, t)
+  local p = type(m.plan) == "table" and m.plan or nil
+  for _, ph in ipairs(p and p.phases or {}) do
+    if ph.how == kind and not state.phaseAt[ph.id] then
+      state.phaseAt[ph.id] = t
+      state.began[#state.began + 1] = ph
+      return ph
+    end
+  end
+end
+-- where this pull's phases began, for learning: from what was kept of the last pull. A phase by time: its time; by an
+-- ability: that ability's first use; by adds or boss frames: the first such moment; by hand: where it was begun
+function P.Cuts(m, lines)
+  local cuts = {}
+  for _, ph in ipairs(P.Get(m).phases) do
+    local t
+    if ph.how == "time" then t = ph.at
+    else
+      for _, line in ipairs(lines or {}) do
+        local hit = (ph.how == "ability" and line.k == ph.k) or (ph.how == "adds" and line.adds) or (ph.how == "frames" and line.frames)
+          or (ph.how == "manual" and line.phase == ph.name)
+        if hit then t = line.t break end
+      end
+    end
+    if t then cuts[#cuts + 1] = { t = t, id = ph.id } end
+  end
+  table.sort(cuts, function(a, b) return a.t < b.t end)
+  return cuts
+end
 -- the next phase that begins by hand, begun now; nil when none is left
 function P.NextManual(m, state, t)
   for _, ph in ipairs(P.Get(m).phases) do
@@ -165,19 +255,36 @@ function P.Next(m, state, t, horizon)
   for i = #out, 1, -1 do out[i] = nil end
   horizon = horizon or 30
   local p = type(m.plan) == "table" and m.plan or nil
+  -- the phase the fight is in: the one that began last
+  local curId, curAt
+  for _, ph in ipairs(p and p.phases or {}) do
+    local at = state.phaseAt[ph.id]
+    if at and (not curAt or at >= curAt) then curId, curAt = ph.id, at end
+  end
   for _, a in ipairs(m.abil) do
     if P.CanTime(a) then
       local s = p and p.abil and p.abil[a.k] or nil
       if not (s and s.off) then
         local last, eta = state.last[a], nil
-        if last then
+        local seg = curId and a.ph and a.ph[curId] or nil
+        if seg then
+          -- (in a phase it was seen in before: its rhythm there, counted from the phase's start until it is used)
+          if last and last >= curAt then
+            local tm = K.Learn.TimerOf(seg.gaps)
+            if tm and tm.regular then eta = last + tm.mid end
+          elseif seg.first and seg.first.max - seg.first.min <= 6 then
+            eta = curAt + (seg.first.min + seg.first.max) / 2
+          end
+        elseif last then
           local tm = K.Learn.Timer(a)
           if tm and tm.regular then eta = last + tm.mid end
-        elseif a.first and (a.first.n >= 2 or m.boss) and a.first.max - a.first.min <= 6 then
+        elseif not curId and a.first and (a.first.n >= 2 or m.boss) and a.first.max - a.first.min <= 6 then
           eta = (a.first.min + a.first.max) / 2
         end
         if eta and eta - t <= horizon and eta - t >= -2 then
-          out[#out + 1] = { key = "a" .. a.k .. ":" .. (state.count[a] or 0), eta = eta, a = a, act = s and s.act or nil, label = s and s.label or nil }
+          out[#out + 1] = { key = "a" .. a.k .. ":" .. (curId or 0) .. ":" .. (state.count[a] or 0), eta = eta, a = a,
+                            act = s and s.act or nil, label = s and s.label or nil, icon = s and s.icon or nil,
+                            aim = s and P.AimAt(s.aim, state.count[a] or 0) or nil }
         end
       end
     end
@@ -192,7 +299,7 @@ function P.Next(m, state, t, horizon)
         eta = eta + n * ev.every
       end
       if eta - t <= horizon and eta - t >= -2 then
-        out[#out + 1] = { key = "e" .. ev.id .. ":" .. n, eta = eta, ev = ev, act = ev.act, label = ev.name }
+        out[#out + 1] = { key = "e" .. ev.id .. ":" .. n, eta = eta, ev = ev, act = ev.act, label = ev.name, spell = ev.spell, aim = P.AimAt(ev.aim, n) }
       end
     end
   end
@@ -213,9 +320,11 @@ function P.Due(m, state, t)
   end
   return due
 end
--- the words of a warning: "Move: Flame Wave in 5 s", "Adds spawn now"
-function P.Text(it, name, left)
+-- the words of a warning: "Move: Flame Wave in 5 s", "Adds spawn now"; for chat, who it is for leads:
+-- "Tanks: Taunt: Crush in 5 s"
+function P.Text(it, name, left, withAim)
   local act = P.ActionWord(it.act)
   local when = left and left >= 1 and (" in " .. math.floor(left + 0.5) .. " s") or " now"
-  return (act and (act .. ": ") or "") .. (it.label or name or "?") .. when
+  local aim = withAim and P.AimWord(it.aim) or nil
+  return (aim and (aim .. ": ") or "") .. (act and (act .. ": ") or "") .. (it.label or name or "?") .. when
 end

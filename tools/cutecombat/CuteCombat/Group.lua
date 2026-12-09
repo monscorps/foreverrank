@@ -41,6 +41,8 @@ function G.Waves(hits)
     w.sum = w.sum + h.amount
     w.amounts[#w.amounts + 1] = h.amount
     w.who[h.who] = true
+    w.hits = w.hits or {}
+    w.hits[#w.hits + 1] = h
   end
   return waves
 end
@@ -80,7 +82,10 @@ local function attach(casts, waves)
       local e = anchors[i]
       if e.a > w.t + G.BEFORE then break end
       local d = math.abs(w.t - e.a)
-      if not bestD or d < bestD then best, bestD = e.c, d end
+      -- (as near to an instant as to a cast's end: the instant's, whose hit lands with it; a cast's often flies first)
+      if not bestD or d < bestD - 0.05 or (math.abs(d - bestD) <= 0.05 and e.c.kind == "instant" and best.kind ~= "instant") then
+        best, bestD = e.c, d
+      end
     end
     if not best and not loneSwing(w) then
       for _, c in ipairs(channels) do
@@ -170,7 +175,9 @@ function G.Build(fight)
   end
 
   local groups, melee = {}, nil
+  local swings = {} -- (the physical hits no cast explains, one by one: Melee.Split says whose they were)
   local function toMelee(w)
+    for _, h in ipairs(w.hits or {}) do swings[#swings + 1] = h end
     melee = melee or newGroup("melee", "melee")
     melee.school = G.PHYSICAL
     melee.times[#melee.times + 1] = w.t
@@ -226,10 +233,12 @@ function G.Build(fight)
   end
   -- what no cast explains: physical hits are melee, the rest damage with no cast seen, by school
   local loose = {}
+  local stray = {} -- (the waves of another school no cast explains: damage with no cast bar)
   for _, w in ipairs(waves) do
     if not w.cast then
       if physical(w) then toMelee(w)
       else
+        stray[#stray + 1] = { t = w.t, n = w.n, sum = w.sum, school = w.school }
         local key = "nc|" .. w.school
         local g = loose[key]
         if not g then
@@ -247,5 +256,7 @@ function G.Build(fight)
     table.sort(melee.times)
     groups[#groups + 1] = melee
   end
+  groups.swings = swings
+  groups.stray = stray
   return groups
 end

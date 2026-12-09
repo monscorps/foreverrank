@@ -24,7 +24,8 @@ for m in ([[SetSize SetWidth SetHeight SetPoint ClearAllPoints SetAllPoints Show
 RegisterEvent CreateTexture CreateFontString SetFrameStrata SetClampedToScreen SetMovable EnableMouse RegisterForDrag StartMoving
 StopMovingOrSizing GetPoint SetColorTexture SetTexture SetTexCoord SetFontObject SetFont GetFont SetJustifyH SetWordWrap
 SetTextColor SetText GetText SetScale SetAutoFocus SetScrollChild SetChecked GetChecked SetOwner SetSpellByID GetHeight
-LockHighlight UnlockHighlight SetMaxLetters SetFocus SetAlpha AddLine RegisterForClicks SetNormalTexture SetHighlightTexture GetCenter]]):gmatch("%S+") do METHODS[m] = true end
+LockHighlight UnlockHighlight SetMaxLetters SetFocus SetAlpha AddLine RegisterForClicks SetNormalTexture SetHighlightTexture GetCenter
+RegisterUnitEvent]]):gmatch("%S+") do METHODS[m] = true end
 
 local failures, checks = 0, 0
 local current = "?"
@@ -75,6 +76,10 @@ local function newClient(opt)
           if a[1] == "COMBAT_LOG_EVENT_UNFILTERED" or a[1] == "COMBAT_LOG_EVENT" then error("the combat log is closed to addons", 2) end
           c.events[a[1]] = c.events[a[1]] or {}
           c.events[a[1]][self] = true
+        elseif k == "RegisterUnitEvent" then
+          if opt.noUnitEvents then error("no RegisterUnitEvent on this client", 2) end
+          c.events[a[1]] = c.events[a[1]] or {}
+          c.events[a[1]][self] = { a[2], a[3] }
         else
           for i = 1, #a do
             if issecret(a[i]) then error(k .. " given a secret", 2) end
@@ -93,11 +98,14 @@ local function newClient(opt)
   env.GameTooltip = obj("GameTooltip")
   env.UISpecialFrames = {}
   env.StaticPopupDialogs = {}
+  c.popups = {}
+  env.StaticPopup_Show = function(name, a1, _, data) c.popups[#c.popups + 1] = { name = name, text = a1, data = data } end
   env.SlashCmdList = {}
   c.menus, c.said, c.sounds = {}, {}, 0
   env.MenuUtil = { CreateContextMenu = function(owner, gen)
     local entries, root = {}, {}
     function root:CreateRadio(text, get, set) entries[#entries + 1] = { text = text, get = get, fn = set } end
+    function root:CreateCheckbox(text, get, set) entries[#entries + 1] = { text = text, get = get, fn = set, check = true } end
     function root:CreateButton(text, fn) entries[#entries + 1] = { text = text, fn = fn } end
     function root:CreateTitle() end
     function root:CreateDivider() end
@@ -107,8 +115,26 @@ local function newClient(opt)
   env.IsInInstance = function() return opt.instance ~= nil, opt.instance or "none" end
   env.IsInGroup = function() return (opt.party or 0) > 0 or opt.raid or false end
   env.PlaySound = function() c.sounds = c.sounds + 1 end
+  env.GetNumGroupMembers = function() return c.members or 0 end
+  env.UnitGroupRolesAssigned = function(u) if u == "player" then return opt.role or "NONE" end return "NONE" end
+  env.UnitIsDeadOrGhost = function(u) local x = c.units[u]; return x ~= nil and x.dead == true end
+  -- (who leads: the player unless opt.leader is false; opt.assist; a raid's other members by c.units[...].leader/assist)
+  env.UnitIsGroupLeader = function(u) if u == "player" then return opt.leader ~= false end local x = c.units[u]; return x ~= nil and x.leader == true end
+  env.UnitIsGroupAssistant = function(u) if u == "player" then return opt.assist == true end local x = c.units[u]; return x ~= nil and x.assist == true end
+  -- (addon messages reach every client of the same world, the sender too; none travel in a fight)
+  c.addonSent, c.addonRefused = 0, 0
   env.C_ChatInfo = { InChatMessagingLockdown = function() return c.chatLocked or false end,
-    SendChatMessage = function(text, kind) c.said[#c.said + 1] = kind .. ": " .. text end }
+    SendChatMessage = function(text, kind) c.said[#c.said + 1] = kind .. ": " .. text end,
+    RegisterAddonMessagePrefix = function() return 0 end,
+    SendAddonMessage = function(prefix, msg, chan)
+      assert(#msg <= 255, "an addon message over 255 bytes")
+      if c.combat or c.addonLocked then c.addonRefused = c.addonRefused + 1 return 11 end
+      if (c.throttleNext or 0) > 0 then c.throttleNext = c.throttleNext - 1; return 3 end
+      if c.refuseNext then c.refuseNext = nil; return 9 end
+      c.addonSent = c.addonSent + 1
+      for _, other in ipairs(opt.world or { c }) do other.fire("CHAT_MSG_ADDON", prefix, msg, chan, c.units.player.name .. "-Realm") end
+      return 0
+    end }
   env.DEFAULT_CHAT_FRAME = { AddMessage = function(_, m) c.chat[#c.chat + 1] = m end }
   env.issecretvalue = issecret
   env.GetTime = function() return c.clock end
@@ -137,8 +163,10 @@ local function newClient(opt)
   env.UnitLevel = function(unit) local u = c.units[unit]; return u and (u.level or 20) end
   env.UnitIsPlayer = function(unit) local u = c.units[unit]; return u and u.player or false end
   env.UnitCanAttack = function(_, unit) local u = c.units[unit]; return u ~= nil and not u.player end
+  -- (as the client: an answer only when one of the two is the player or the target; for any other pair, nothing)
+  local function comparable(a, b) return a == "target" or b == "target" or a == "player" or b == "player" end
   env.UnitIsUnit = function(a, b)
-    if opt.secretCompare and a ~= "target" and b ~= "target" then return secret(c.units[a] == c.units[b]) end
+    if not comparable(a, b) then return end
     return c.units[a] ~= nil and c.units[a] == c.units[b]
   end
   local function castInfo(unit, channel)
@@ -158,7 +186,10 @@ local function newClient(opt)
     GetSpellInfo = function(id) local sp = c.spells[id]; if not sp then return nil end return { name = sp.name, castTime = sp.channel and 0 or (sp.cast or 0) * 1000, iconID = sp.tex } end,
     GetSchoolString = function(mask) return ({ [1] = "Physical", [2] = "Holy", [4] = "Fire", [8] = "Nature", [16] = "Frost", [32] = "Shadow", [64] = "Arcane" })[mask] end,
   }
-  env.C_Secrets = { GetSpellCastSecrecy = function(id) return c.never[id] and 0 or 1 end }
+  c.items = {}
+  env.C_Item = { GetItemIconByID = function(id) return c.items[id] and (140000 + id) or nil end }
+  env.C_Secrets_CanCompare = comparable
+  env.C_Secrets = { CanCompareUnitTokens = comparable, GetSpellCastSecrecy = function(id) return c.never[id] and 0 or 1 end }
   if not opt.noMeter then
     local function meterSecret() return c.combat or c.clock < c.leftAt + c.meterDelay end
     env.C_DamageMeter = {
@@ -181,15 +212,23 @@ local function newClient(opt)
     }
   end
   -- the group
-  c.units.player = { name = "Ysolde", guid = "Player-1-0001", player = true }
+  c.units.player = { name = opt.name or "Ysolde", guid = "Player-1-0001", player = true }
+  if opt.world then opt.world[#opt.world + 1] = c end
   for i = 1, (opt.party or 0) do c.units["party" .. i] = { name = "Mate" .. i, guid = "Player-1-000" .. (i + 1), player = true } end
 
+  -- an event to every frame that listens for it: a frame that asked for a unit's events gets only that unit's.
+  -- With opt.secretUnit an enemy cast event's unit arrives hidden (the listener still knows whose it is)
   function c.fire(event, ...)
     local list = c.events[event]
     if not list then return end
-    for f in pairs(list) do
+    local unit = ...
+    local hide = opt.secretUnit and event:find("^UNIT_SPELLCAST") and unit ~= "player"
+    for f, filter in pairs(list) do
       local fn = f.__scripts.OnEvent
-      if fn then fn(f, event, ...) end
+      local wanted = filter == true or filter[1] == unit or filter[2] == unit
+      if fn and wanted then
+        if hide then fn(f, event, secret(unit), select(2, ...)) else fn(f, event, ...) end
+      end
     end
   end
   local function timersTo(t)
@@ -279,21 +318,23 @@ local function newClient(opt)
     o = o or {}
     c.at(t, function()
       mob.casting = sp
-      for _, tok in ipairs(mob.tokens) do c.fire("UNIT_SPELLCAST_START", tok, secret("g"), sid(sp), 1) end
+      c.barSeq = (c.barSeq or 0) + 1
+      mob.bar = (not opt.noBarIds) and c.barSeq or nil
+      for _, tok in ipairs(mob.tokens) do c.fire("UNIT_SPELLCAST_START", tok, secret("g"), sid(sp), mob.bar) end
       if o.nointr then for _, tok in ipairs(mob.tokens) do c.fire("UNIT_SPELLCAST_NOT_INTERRUPTIBLE", tok) end end
     end)
     local stop = t + (o.cutAt or sp.cast)
     c.at(stop, function()
       for _, tok in ipairs(mob.tokens) do
         if o.cutAt then
-          c.fire("UNIT_SPELLCAST_INTERRUPTED", tok, secret("g"), sid(sp), secret("who"), 1)
-          c.fire("UNIT_SPELLCAST_STOP", tok, secret("g"), sid(sp), 1)
+          c.fire("UNIT_SPELLCAST_INTERRUPTED", tok, secret("g"), sid(sp), secret("who"), mob.bar)
+          c.fire("UNIT_SPELLCAST_STOP", tok, secret("g"), sid(sp), mob.bar)
         elseif c.opt.stopFirst then
-          c.fire("UNIT_SPELLCAST_STOP", tok, secret("g"), sid(sp), 1)
-          c.fire("UNIT_SPELLCAST_SUCCEEDED", tok, secret("g"), sid(sp), 1)
+          c.fire("UNIT_SPELLCAST_STOP", tok, secret("g"), sid(sp), mob.bar)
+          c.fire("UNIT_SPELLCAST_SUCCEEDED", tok, secret("g"), sid(sp), mob.bar)
         else
-          c.fire("UNIT_SPELLCAST_SUCCEEDED", tok, secret("g"), sid(sp), 1)
-          c.fire("UNIT_SPELLCAST_STOP", tok, secret("g"), sid(sp), 1)
+          c.fire("UNIT_SPELLCAST_SUCCEEDED", tok, secret("g"), sid(sp), mob.bar)
+          c.fire("UNIT_SPELLCAST_STOP", tok, secret("g"), sid(sp), mob.bar)
         end
       end
       mob.casting = nil
@@ -301,25 +342,43 @@ local function newClient(opt)
     if not o.cutAt then c.hits(stop + (o.travel or 0.05), mob, sp, o.hits) end
   end
   function c.instant(t, mob, sp, hits)
-    c.at(t, function() for _, tok in ipairs(mob.tokens) do c.fire("UNIT_SPELLCAST_SUCCEEDED", tok, secret("g"), sid(sp), 1) end end)
+    c.at(t, function()
+      c.barSeq = (c.barSeq or 0) + 1
+      local bar = (not opt.noBarIds) and c.barSeq or nil
+      for _, tok in ipairs(mob.tokens) do c.fire("UNIT_SPELLCAST_SUCCEEDED", tok, secret("g"), sid(sp), bar) end
+    end)
     c.hits(t, mob, sp, hits)
   end
   function c.channel(t, mob, sp, len, ticks)
     c.at(t, function()
       mob.casting = sp
+      c.barSeq = (c.barSeq or 0) + 1
+      mob.bar = (not opt.noBarIds) and c.barSeq or nil
       for _, tok in ipairs(mob.tokens) do
-        c.fire("UNIT_SPELLCAST_SUCCEEDED", tok, secret("g"), sid(sp), 1)
-        c.fire("UNIT_SPELLCAST_CHANNEL_START", tok, secret("g"), sid(sp), 1)
+        c.fire("UNIT_SPELLCAST_SUCCEEDED", tok, secret("g"), sid(sp), mob.bar)
+        c.fire("UNIT_SPELLCAST_CHANNEL_START", tok, secret("g"), sid(sp), mob.bar)
       end
     end)
     for i, hits in ipairs(ticks or {}) do c.hits(t + i * (len / #ticks) - 0.01, mob, sp, hits) end
     c.at(t + len, function()
-      for _, tok in ipairs(mob.tokens) do c.fire("UNIT_SPELLCAST_CHANNEL_STOP", tok, secret("g"), sid(sp), secret("who"), 1) end
+      for _, tok in ipairs(mob.tokens) do c.fire("UNIT_SPELLCAST_CHANNEL_STOP", tok, secret("g"), sid(sp), secret("who"), mob.bar) end
       mob.casting = nil
     end)
   end
   c.MELEE = { id = 6603, name = "Auto Attack", cast = 0, school = 1 }
   c.spells[6603] = c.MELEE
+  -- a swing that did not land ("MISS", "DODGE", "PARRY", "BLOCK"), and a hit with a flag ("CRITICAL", "CRUSHING")
+  function c.whiff(t, unit, how) c.at(t, function() c.fire("UNIT_COMBAT", unit, how, "", 0, 1) end) end
+  function c.flagged(t, mob, unit, amount, flag)
+    c.at(t, function()
+      c.meter[c.units[unit].guid] = c.meter[c.units[unit].guid] or {}
+      local list, found = c.meter[c.units[unit].guid], nil
+      for _, e in ipairs(list) do if e.spellID == 6603 and e.creatureName == mob.name then found = e end end
+      if found then found.totalAmount = found.totalAmount + amount
+      else table.insert(list, { spellID = 6603, totalAmount = amount, creatureName = mob.name, isAvoidable = false, isDeadly = false }) end
+      c.fire("UNIT_COMBAT", unit, "WOUND", flag, amount, 1)
+    end)
+  end
   function c.melee(mob, from, to, every, unit, amount)
     local t, i = from, 0
     while t <= to do
@@ -340,7 +399,7 @@ local function newClient(opt)
     c.at(dur, function()
       c.combat = false
       c.leftAt = c.clock
-      if encounter then c.fire("ENCOUNTER_END", encounter.id, encounter.name, 1, 5, 0) end
+      if encounter then c.fire("ENCOUNTER_END", encounter.id, encounter.name, 1, 5, c.kill and 1 or 0) end
       c.fire("PLAYER_REGEN_ENABLED")
     end)
   end
@@ -395,7 +454,11 @@ scenario("one spell: named, timed, AoE, school, on pull 1", function()
   check(t:find("307%-321") and t:find("every 18 s") and t:find("AoE %(3 hit%)") and t:find("Shadow") and t:find("2.5 s cast"), "card text: " .. t)
   local melee
   for _, x in ipairs(m.abil) do if x.kind == "melee" then melee = x end end
-  check(melee and melee.id == 6603 and melee.casts >= 25, "melee kept apart and named")
+  check(melee and melee.id == 6603 and melee.mel and melee.mel.n >= 25, "melee kept apart and named, its swings counted")
+  if melee then
+    local t = c.text(melee, m)
+    check(t:find("^hits 84 %(80%-88%); a swing every 2.2 s; ~38 a second; Physical; from 27 swings$"), "the melee row: " .. t)
+  end
   check(#m.abil == 2, "two abilities, got " .. #m.abil)
 end)
 
@@ -658,7 +721,10 @@ scenario("the window: list, card, search, forget; the slash command and the diag
   check(said:find("Casts: 3 timed") and said:find("hidden: 3") and said:find("Damage meter after the fight: read"), "the diag lines: " .. said)
   check(said:find("Morbent Fel: 1 ability, 1 new"), "the chat line after the fight")
   W.forget.__scripts.OnClick(W.forget)
-  check(c.mobEntry("n:Morbent Fel") == nil, "Forget this mob forgets it")
+  local ask = c.popups[#c.popups]
+  check(c.mobEntry("n:Morbent Fel") ~= nil and ask and ask.name == "CUTECOMBAT_FORGET_ONE" and ask.text == "Morbent Fel", "Forget this one asks first, by name")
+  c.env.StaticPopupDialogs.CUTECOMBAT_FORGET_ONE.OnAccept({}, ask.data)
+  check(c.mobEntry("n:Morbent Fel") == nil, "Yes forgets it")
   noErrors(c)
 end)
 
@@ -699,10 +765,14 @@ scenario("mobs that only melee are each their own entry; a caster among them kee
   for _, name in ipairs({ "Wolf", "Boar", "Bear" }) do
     local m = c.mobEntry("n:" .. name)
     check(m and #m.abil == 1 and m.abil[1].kind == "melee" and m.abil[1].total > 0, name .. " is stored with its melee")
-    if m then check(c.text(m.abil[1], m):find("a fight"), name .. "'s melee card: " .. c.text(m.abil[1], m)) end
+    if m then check(c.text(m.abil[1], m):find("^hits %d+ %(%d+%-%d+%); a swing every [%d%.]+ s"), name .. "'s melee card: " .. c.text(m.abil[1], m)) end
   end
   local cm = c.mobEntry("n:Cultist")
   check(cm and c.ability("n:Cultist", 1201) and c.ability("n:Cultist", 1201).casts == 3, "the caster keeps its bolt with its casts")
+  -- (the wolf and the bear both swung at the player: told apart by the size of their hits, each sum checked)
+  local wolf, bear = c.mobEntry("n:Wolf"), c.mobEntry("n:Bear")
+  check(wolf.abil[1].mel.max < 60 and bear.abil[1].mel.min > 100, "two on one member, two sizes: each its own hits")
+  check(math.abs(c.K.Learn.Swing(wolf.abil[1].mel) - 2.0) < 0.05 and math.abs(c.K.Learn.Swing(bear.abil[1].mel) - 3.0) < 0.05, "and its own swing time")
   local stray = false
   for _, a in ipairs(cm and cm.abil or {}) do if a.kind == "melee" then stray = true end end
   check(not stray, "the caster is not given the others' swings")
@@ -820,6 +890,8 @@ scenario("a timeline of your own: abilities on by default (never melee), your ev
   check(P.ParseTime("1:20") == 80 and P.ParseTime("80") == 80 and P.ParseTime("soon") == nil, "times read")
   P.SetAbility(m, a, "act", "move")
   P.Get(m).chat = true
+  -- (this one checks the timeline's own clockwork: everything to chat, no gap; the settings have their own scenario)
+  c.K.Settings().chatWhat, c.K.Settings().chatGap = "all", 0
   -- pull 2: the warnings as they come
   local shown0 = c.K.Warn.stats.shown
   c.pull(100, enc)
@@ -1021,6 +1093,1100 @@ scenario("cost: forty mobs casting for five minutes", function()
   print(("    %d casts, %d events: %.0f ms in the fight (%.1f us an event), %.0f ms to join after it, %+.0f KB kept"):format(
     n, n * 4, fightMs, fightMs * 1000 / (n * 4), joinMs, kb1 - kb0))
   check(joinMs < 400, "the join after a five-minute fight stays under 0.4 s in the mock: " .. math.floor(joinMs))
+end)
+
+
+scenario("a timeline sent to the group before the pull runs on their own clients; never without their say-so; nothing travels in a fight", function()
+  local world = {}
+  local a = newClient({ party = 2, name = "Ysolde", world = world })
+  local off = newClient({ party = 2, name = "Orren", world = world })
+  local b = newClient({ party = 2, name = "Brann", world = world })
+  b.K.Settings().takeShared = true
+  local P = a.K.Plan
+  local function teach(c)
+    c.spell(1901, "Flame Wave", 2, { school = 4 })
+    c.spell(1902, "Shield Wall", 0, { noMeter = true, never = true })
+  end
+  teach(a); teach(b); teach(off)
+  local boss = a.mob("Pyrelord", { "boss1" }, { class = "worldboss" })
+  local enc = { id = 9400, name = "Pyrelord" }
+  a.pull(100, enc)
+  for i = 0, 3 do a.cast(20 + i * 20, boss, a.spells[1901], { hits = wave(900) }) end
+  a.instant(65, boss, a.spells[1902])
+  a.finish()
+  local m = a.mobEntry("e:9400")
+  local wall
+  for _, x in ipairs(m.abil) do if x.id == 1902 then wall = x end end
+  check(wall ~= nil, "the sender knows the wall by its spell (never secret)")
+  P.AddEvent(m, { name = "Adds spawn", at = 30, every = 30, act = "adds" })
+  local ph = P.AddPhase(m, { name = "Turtle", how = "ability", k = wall.k })
+  P.AddEvent(m, { name = "Stop damage", at = 1, phase = ph.id, act = "stop" })
+  P.SetAbility(m, a.ability("e:9400", 1901), "act", "move")
+  P.SetAbility(m, wall, "off", true)
+  -- sent in a fight: it waits, nothing goes, and it goes as the fight ends
+  a.combat = true
+  local ok, why = a.K.Share.Send(m)
+  check(ok == true, "a send in a fight is taken: " .. tostring(why))
+  a.to(a.clock + 4)
+  check(a.addonSent == 0 and a.addonRefused == 0 and a.K.Share.waiting == true and b.K.Share.Count() == 0, "but nothing is tried in the fight: it waits")
+  a.K.Window.Open("e:9400", "time")
+  check(a.K.Window.vTime.note:GetText() == "Version 1 waits: the game takes no addon messages right now.", a.K.Window.vTime.note:GetText())
+  a.combat = false
+  a.fire("PLAYER_REGEN_ENABLED")
+  a.to(a.clock + 3)
+  check(a.addonSent >= 1 and a.addonSent <= 3, "in a few short messages: " .. a.addonSent)
+  check(off.K.Share.Count() == 0, "a member who did not tick the option keeps nothing")
+  check(a.K.Share.Count() == 0, "the sender's own echo is not kept")
+  check(b.K.Share.Count() == 1, "the member who takes timelines has it")
+  local said = table.concat(b.chat, "\n")
+  check(said:find("Ysolde sent a timeline for Pyrelord. It runs on your screen from the pull."), "and is told: " .. said)
+  -- the receiver's window lists it, read only
+  b.K.Window.Open()
+  local W = b.K.Window
+  check(W.mobRows[1].name:GetText() == "Pyrelord" and W.mobRows[1].sub:GetText() == "Timeline from Ysolde", W.mobRows[1].sub:GetText())
+  check(W.vTime:IsShown() and not W.vTime.addEvent:IsShown() and not W.timeRows[2].remove:IsShown(), "shown as a timeline, not editable")
+  local lines = {}
+  for _, r in ipairs(W.timeRows) do if r:IsShown() then lines[#lines + 1] = r.head:IsShown() and ("# " .. r.head:GetText()) or (r.at:GetText() .. " " .. r.name:GetText()) end end
+  check(table.concat(lines, " / ") == "# From the pull / 0:20 Move: Flame Wave / 0:30 Adds: Adds spawn / # Turtle: begins when Shield Wall is cast / +0:01 Stop casting: Stop damage",
+    table.concat(lines, " / "))
+  -- the receiver's first pull ever of this boss: warned from the encounter's start by its own clock
+  local bboss = b.mob("Pyrelord", { "boss1" }, { class = "worldboss" })
+  b.pull(100, enc)
+  for i = 0, 3 do b.cast(20 + i * 20, bboss, b.spells[1901], { hits = wave(900) }) end
+  b.instant(65, bboss, b.spells[1902])
+  local sentBefore = b.addonSent + a.addonSent
+  b.at(16, function() check(b.env.CuteCombatWarn and b.env.CuteCombatWarn.text:GetText() == "Move: Flame Wave in 5 s", "the sender's ability line, named from its spell: " .. tostring(b.env.CuteCombatWarn and b.env.CuteCombatWarn.text:GetText())) end)
+  b.at(26, function() check(b.env.CuteCombatWarn.text:GetText() == "Adds: Adds spawn in 5 s", b.env.CuteCombatWarn.text:GetText()) end)
+  b.at(36, function() check(b.env.CuteCombatWarn.text:GetText() == "Move: Flame Wave in 5 s", "the interval the sender learned: " .. b.env.CuteCombatWarn.text:GetText()) end)
+  b.at(65.5, function()
+    b.update()
+    check(b.K.Fight.cur.sentState and b.K.Fight.cur.sentState.phaseAt[1] ~= nil, "the phase began when the reader's own client saw that spell")
+    check(b.K.Strip.rows[1].name:GetText():find("Stop casting: Stop damage") or b.K.Strip.rows[2].name:GetText():find("Stop casting: Stop damage") or b.env.CuteCombatWarn.text:GetText():find("Stop damage"), "its event follows")
+  end)
+  b.finish()
+  noErrors(a); noErrors(b); noErrors(off)
+  check(b.addonSent + a.addonSent == sentBefore, "no message travelled in the fight")
+  check(#b.said == 0, "a timeline you were sent never talks in chat for you")
+  -- now the reader has fought it: a timeline of their own for it wins
+  local bm = b.mobEntry("e:9400")
+  check(bm ~= nil, "the reader learned the boss too")
+  b.K.Plan.AddEvent(bm, { name = "My own call", at = 12 })
+  b.pull(30, enc)
+  b.cast(20, bboss, b.spells[1901], { hits = wave(900) })
+  b.at(8, function() check(b.env.CuteCombatWarn.text:GetText() == "My own call in 5 s", "your own timeline wins: " .. b.env.CuteCombatWarn.text:GetText()) end)
+  b.finish()
+  noErrors(b)
+  -- the wave's spell is hidden in the fight, the reader has learned it, and a sent timeline is kept beside their own:
+  -- a cast still reaches the sent one's state without an error
+  b.K.Plan.Get(bm).events = {}
+  b.pull(30, enc)
+  b.cast(10, bboss, b.spells[1901], { hits = wave(900) })
+  b.finish()
+  noErrors(b)
+  -- the log stays on the mob you are looking at when a fight ends
+  b.K.Window.Open()
+  b.K.Window.key = "e:9400"
+  local other = b.mob("Rat", { "target" })
+  b.fire("PLAYER_TARGET_CHANGED")
+  b.pull(10)
+  b.melee(other, 1, 8, 2, "player", 10)
+  b.finish()
+  check(b.mobEntry("n:Rat") ~= nil and b.K.Window.key == "e:9400", "a fight's end leaves the open log where it was: " .. tostring(b.K.Window.key))
+  -- a broken message is refused, and counted
+  b.fire("CHAT_MSG_ADDON", "CuteCombat", "T7:1:1:garbage", "PARTY", "Ysolde-Realm")
+  check(b.K.Share.stats.refused == 1 and b.K.Share.Count() == 1, "an unreadable timeline is dropped")
+  -- Options: forget what was received
+  b.env.SlashCmdList.CUTECOMBAT("options")
+  local forget
+  for _, it in ipairs(W.vOpt.items) do if it:GetText():find("^Forget 1 received timeline$") then forget = it end end
+  check(forget ~= nil, "Options offers to forget it")
+  if forget then forget.__scripts.OnClick(forget) end
+  check(b.K.Share.Count() == 0, "forgotten")
+  b.env.SlashCmdList.CUTECOMBAT("diag")
+  check(table.concat(b.chat, "\n"):find("Sharing since login: take them on; sent 0 messages, received 1, unreadable 1, kept 0."), "the diag's sharing line")
+end)
+
+scenario("an event changed in place from its row; Send to group only while grouped", function()
+  local c = newClient({ party = 1 })
+  local W, P = c.K.Window, c.K.Plan
+  local sp = c.spell(2001, "Slam", 1.5, { school = 1 })
+  local mob = c.mob("Brute", { "target" }, { class = "elite" })
+  c.fire("PLAYER_TARGET_CHANGED")
+  c.pull(30)
+  for i = 0, 2 do c.cast(3 + i * 9, mob, sp, { hits = { { "player", 300 } } }) end
+  c.finish()
+  local m = c.mobEntry("n:Brute")
+  P.AddEvent(m, { name = "Kite", at = 15, act = "move" })
+  W.Open("n:Brute", "time")
+  check(W.vTime.send:IsShown(), "in a party: Send to group shows")
+  local row
+  for _, r in ipairs(W.timeRows) do if r:IsShown() and r.line.ev then row = r end end
+  check(row and row.edit:IsShown(), "an event of yours has Edit")
+  row.edit.__scripts.OnClick(row.edit)
+  local e = W.editor
+  check(e:IsShown() and e.title:GetText() == "Change event" and e.name:GetText() == "Kite" and e.time:GetText() == "0:15" and e.act:GetText() == "Move", "the editor holds it: " .. e.name:GetText() .. " " .. e.time:GetText())
+  e.name:SetText("Kite left"); e.time:SetText("0:25"); e.every:SetText("40")
+  e.save.__scripts.OnClick(e.save)
+  local ev = P.Get(m).events[1]
+  check(#P.Get(m).events == 1 and ev.name == "Kite left" and ev.at == 25 and ev.every == 40 and ev.act == "move", "changed in place, not added again")
+  noErrors(c)
+  local solo = newClient({})
+  solo.env.CuteCombatDB = { mobs = { ["n:Brute"] = { key = "n:Brute", name = "Brute", pulls = 1, secs = 30, abil = {} } } }
+  solo.K.Window.Open("n:Brute", "time")
+  check(not solo.K.Window.vTime.send:IsShown(), "alone: nothing to send to")
+  local ok, why = solo.K.Share.Send(solo.K.DB().mobs["n:Brute"])
+  check(ok == false and why == "You are in no group.", tostring(why))
+  noErrors(solo)
+end)
+
+
+scenario("only the raid's leader and assistants announce and send; chat takes what you chose, never two lines inside the gap", function()
+  local function raid(opt)
+    opt.raid = true
+    local c = newClient(opt)
+    c.units.raid1 = { name = "Helga", guid = "Player-1-0100", player = true, leader = true }
+    c.units.raid2 = { name = "Orren", guid = "Player-1-0101", player = true, assist = true }
+    c.units.raid3 = { name = "Brann", guid = "Player-1-0102", player = true }
+    return c
+  end
+  local function boss(c, chat)
+    local sp = c.spell(2101, "Flame Wave", 2, { school = 4 })
+    local b = c.mob("Pyrelord", { "boss1" })
+    c.env.CuteCombatDB = c.env.CuteCombatDB or {}
+    local m = { key = "e:9500", name = "Pyrelord", boss = 9500, pulls = 1, secs = 60, abil = {} }
+    c.K.DB().mobs["e:9500"] = m
+    local P = c.K.Plan
+    P.AddEvent(m, { name = "Adds spawn", at = 10, act = "adds" })
+    P.AddEvent(m, { name = "Just a note", at = 10.2 })
+    P.AddEvent(m, { name = "Spread out", at = 11, act = "spread" })
+    P.AddEvent(m, { name = "Run", at = 20, act = "move" })
+    P.Get(m).chat = chat
+    return m
+  end
+  local enc = { id = 9500, name = "Pyrelord" }
+  -- a plain member with the chat tick on: warned on screen, silent in chat
+  local member = raid({ name = "Brann", leader = false })
+  boss(member, true)
+  local function fightIt(c) c.pull(30, enc); c.melee({ name = "Pyrelord" }, 1, 28, 3, "raid3", 100); c.finish() end
+  fightIt(member)
+  check(#member.said == 0 and member.K.DB().diag.warned == 4, "a member is warned and says nothing: " .. #member.said .. "/" .. member.K.DB().diag.warned)
+  local ok, why = member.K.Share.Send(member.K.DB().mobs["e:9500"])
+  check(ok == false and why == "In a raid only its leader and assistants send a timeline.", tostring(why))
+  member.K.Window.Open("e:9500", "time")
+  check(not member.K.Window.vTime.chat:IsShown() and not member.K.Window.vTime.send:IsShown() and member.K.Window.vTime.note:GetText():find("^Only the raid's leader"), "the Timeline view says why")
+  noErrors(member)
+  -- an assistant: lines with an action only, two due together as one line, the third inside the gap left out
+  local lead = raid({ name = "Orren", leader = false, assist = true })
+  boss(lead, true)
+  fightIt(lead)
+  check(#lead.said == 2, "two lines to chat, got " .. #lead.said .. ": " .. table.concat(lead.said, " // "))
+  check(lead.said[1] == "RAID: Adds: Adds spawn in 5 s", "the first: an action line alone (the note has none): " .. tostring(lead.said[1]))
+  check(lead.said[2] == "RAID: Move: Run in 5 s", "Spread, 1 s later, fell inside the 3 s gap: " .. tostring(lead.said[2]))
+  check(lead.K.DB().diag.thinned == 1 and lead.K.DB().diag.warned == 4, "the screen showed all four; the diag counts the one left out")
+  -- everything, no gap, as a raid warning
+  lead.K.Settings().chatWhat, lead.K.Settings().chatGap, lead.K.Settings().chatChannel = "all", 0, "RAID_WARNING"
+  lead.said = {}
+  fightIt(lead)
+  check(#lead.said == 4 and lead.said[2] == "RAID_WARNING: Just a note in 5 s", "all four as raid warnings: " .. table.concat(lead.said, " // "))
+  lead.K.Window.Open("e:9500", "time")
+  check(lead.K.Window.vTime.chat:IsShown() and lead.K.Window.vTime.send:IsShown(), "an assistant has the chat tick and Send")
+  noErrors(lead)
+  -- a raid member takes a timeline from the leader or an assistant only
+  local taker = raid({ name = "Mira", leader = false })
+  taker.K.Settings().takeShared = true
+  local text = "H^1^e:9500^Pyrelord^5\nE^10^^adds^0^^Adds spawn"
+  taker.fire("CHAT_MSG_ADDON", "CuteCombat", "T1:1:1:" .. text, "RAID", "Brann-Realm")
+  check(taker.K.Share.Count() == 0 and taker.K.Share.stats.refused == 1, "from a plain member: not taken")
+  taker.fire("CHAT_MSG_ADDON", "CuteCombat", "T2:1:1:" .. text, "RAID", "Orren-Realm")
+  check(taker.K.Share.Count() == 1, "from an assistant: taken")
+  noErrors(taker)
+end)
+
+
+----------------------------------------------------------------------------
+-- 0.3.0 (the owner: "our raid will be going in blind", "only one person creating the tactic and timeline", "latency
+-- lag accuracy and all that is key", send "on auto if in raid lead or assist")
+----------------------------------------------------------------------------
+local function raidOf(opt)
+  opt.raid = true
+  local c = newClient(opt)
+  c.units.raid1 = { name = "Helga", guid = "Player-1-0100", player = true, leader = true }
+  c.units.raid2 = { name = "Orren", guid = "Player-1-0101", player = true, assist = true }
+  c.units.raid3 = { name = "Brann", guid = "Player-1-0102", player = true }
+  c.members = 3
+  return c
+end
+local ENC = { id = 9600, name = "Pyrelord" }
+-- the leader's client after two pulls of a boss whose wave comes first at 0:20, then every 20 s
+local function leaderWithBoss(world, extra)
+  local opt = { name = "Helga", world = world }
+  for k, v in pairs(extra or {}) do opt[k] = v end
+  local a = raidOf(opt)
+  a.spell(2201, "Flame Wave", 2, { school = 4 })
+  local boss = a.mob("Pyrelord", { "boss1" }, { class = "worldboss" })
+  a.pull(90, ENC)
+  for i = 0, 3 do a.cast(20 + i * 20, boss, a.spells[2201], { hits = { { "raid3", 900 } } }) end
+  a.finish()
+  return a, a.mobEntry("e:9600"), boss
+end
+
+scenario("a follower's own client keeps time with the boss: a wave that comes late moves the next warning, with no message in the fight", function()
+  local world = {}
+  local a, m = leaderWithBoss(world)
+  local b = raidOf({ name = "Brann", leader = false, world = world })
+  b.K.Settings().takeShared = true
+  b.spell(2201, "Flame Wave", 2, { school = 4 })
+  a.K.Plan.SetAbility(m, a.ability("e:9600", 2201), "act", "move")
+  check(a.K.Share.Send(m) == true, "the leader sends")
+  a.to(a.clock + 2)
+  local got = b.K.Share.For("e:9600")
+  check(got and #got.abil == 1 and got.abil[1].kind == "cast" and got.abil[1].len == 2, "the ability travelled with how it is cast")
+  -- on the follower the boss is slow today: the wave at 0:23 and 0:46, not 0:20 and 0:40
+  local bb = b.mob("Pyrelord", { "boss1" }, { class = "worldboss" })
+  b.pull(70, ENC)
+  b.cast(23, bb, b.spells[2201], { hits = { { "raid3", 900 } } })
+  b.cast(46, bb, b.spells[2201], { hits = { { "raid3", 900 } } })
+  local shown = {}
+  local function watch(t) b.at(t, function() shown[#shown + 1] = t .. "=" .. tostring(b.env.CuteCombatWarn and b.env.CuteCombatWarn:IsShown() and b.env.CuteCombatWarn.text:GetText()) end) end
+  watch(15.5); watch(38.5); watch(40.5); watch(61.5)
+  local sentBefore = a.addonSent + b.addonSent
+  b.finish()
+  noErrors(a); noErrors(b)
+  check(shown[1] == "15.5=Move: Flame Wave in 5 s", "the first from the author's timing, 5 s before 0:20: " .. shown[1])
+  check(shown[2] == "38.5=Move: Flame Wave in 5 s", "after the late wave at 0:23 (seen at its end, 0:25) the next is expected at 0:43: warned from 0:38: " .. shown[2])
+  check(shown[4] == "61.5=Move: Flame Wave in 5 s", "and after 0:46, at 1:06: warned from 1:01: " .. shown[4])
+  check(a.addonSent + b.addonSent == sentBefore, "nothing was sent in the fight")
+end)
+
+scenario("one author: an assistant who takes timelines follows the leader's and stays silent; their own runs again once they change it", function()
+  local world = {}
+  local a, m = leaderWithBoss(world)
+  a.K.Plan.AddEvent(m, { name = "Adds spawn", at = 10, act = "adds" })
+  a.K.Plan.Get(m).chat = true
+  -- the assistant has an older timeline of their own for the same boss, chat ticked
+  local o = raidOf({ name = "Orren", leader = false, assist = true, world = world })
+  o.K.Settings().takeShared = true
+  o.spell(2201, "Flame Wave", 2, { school = 4 })
+  local ob = o.mob("Pyrelord", { "boss1" }, { class = "worldboss" })
+  o.pull(30, ENC); o.cast(20, ob, o.spells[2201], { hits = { { "raid3", 900 } } }); o.finish()
+  local om = o.mobEntry("e:9600")
+  o.K.Plan.AddEvent(om, { name = "Old call", at = 12, act = "move" })
+  o.K.Plan.Get(om).chat = true
+  o.to(o.clock + 5)
+  a.to(a.clock + 5)
+  check(a.K.Share.Send(m) == true, "the leader sends theirs after the assistant wrote their own")
+  a.to(a.clock + 2)
+  o.said = {}
+  o.pull(30, ENC); o.cast(20, ob, o.spells[2201], { hits = { { "raid3", 900 } } })
+  o.at(6, function() check(o.env.CuteCombatWarn.text:GetText() == "Adds: Adds spawn in 5 s", "the assistant's screen runs the leader's: " .. o.env.CuteCombatWarn.text:GetText()) end)
+  o.finish()
+  check(#o.said == 0, "and says nothing in chat: the author speaks, got " .. table.concat(o.said, " // "))
+  o.K.Window.Open("e:9600", "time")
+  check(o.K.Window.vTime.note:GetText() == "Helga's timeline runs for this. Yours runs again once you change it.", o.K.Window.vTime.note:GetText())
+  -- the assistant changes their own: it is the newer one now
+  o.to(o.clock + 3)
+  o.K.Plan.AddEvent(om, { name = "New call", at = 14, act = "spread" })
+  o.said = {}
+  o.pull(30, ENC); o.cast(20, ob, o.spells[2201], { hits = { { "raid3", 900 } } })
+  o.at(8, function() check(o.env.CuteCombatWarn.text:GetText() == "Move: Old call in 5 s", "their own runs again: " .. o.env.CuteCombatWarn.text:GetText()) end)
+  o.finish()
+  check(#o.said >= 1 and o.said[1]:find("Old call"), "and they are its voice")
+  -- with Follow off, your own always runs
+  o.K.Settings().follow = false
+  a.K.Plan.AddEvent(m, { name = "Later", at = 40 })
+  a.to(a.clock + 3)
+  a.K.Share.Send(m); a.to(a.clock + 2)
+  o.pull(30, ENC); o.cast(20, ob, o.spells[2201], { hits = { { "raid3", 900 } } })
+  o.at(8, function() check(o.env.CuteCombatWarn.text:GetText() == "Move: Old call in 5 s", "Follow off: your own: " .. o.env.CuteCombatWarn.text:GetText()) end)
+  o.finish()
+  noErrors(a); noErrors(o)
+end)
+
+scenario("a leader's timeline goes out by itself: once for a burst of changes, at a ready check, to a newcomer, after a fight; versions count up", function()
+  local world = {}
+  local a, m = leaderWithBoss(world)
+  local b = raidOf({ name = "Brann", leader = false, world = world })
+  b.K.Settings().takeShared = true
+  local P = a.K.Plan
+  P.AddEvent(m, { name = "Quiet", at = 5 })
+  a.to(a.clock + 8)
+  check(a.K.Share.stats.timelines == 0, "off by default: nothing goes out by itself")
+  a.K.Settings().autoSend = true
+  P.AddEvent(m, { name = "One", at = 10 }); P.AddEvent(m, { name = "Two", at = 20 }); P.AddEvent(m, { name = "Three", at = 30 })
+  a.to(a.clock + 3)
+  check(a.K.Share.stats.timelines == 0, "not before the edits settle")
+  a.to(a.clock + 4)
+  check(a.K.Share.stats.timelines == 1 and P.Get(m).ver == 1, "three changes, one send: " .. a.K.Share.stats.timelines)
+  local e = b.K.Share.Entry("e:9600")
+  check(e and e.m.ver == 1 and #e.m.plan.events == 4 and e.m.author == "Helga", "the follower has version 1 with all four events")
+  local told = #b.chat
+  a.fire("READY_CHECK", "Helga", 30)
+  a.to(a.clock + 2)
+  check(a.K.Share.stats.timelines == 2 and b.K.Share.Entry("e:9600").m.ver == 2, "a ready check sends the newest again")
+  check(#b.chat == told, "a new version of the same timeline is not announced again")
+  a.members = 4
+  a.fire("GROUP_ROSTER_UPDATE")
+  a.to(a.clock + 6)
+  check(a.K.Share.stats.timelines == 2, "a newcomer: not at once")
+  a.to(a.clock + 6)
+  check(a.K.Share.stats.timelines == 3, "but ten seconds on: " .. a.K.Share.stats.timelines)
+  -- a change made in a fight goes out when it ends, with what the fight taught
+  local boss = a.units.boss1
+  a.pull(40, ENC)
+  a.cast(20, boss, a.spells[2201], { hits = { { "raid3", 900 } } })
+  a.at(10, function() P.AddEvent(m, { name = "Mid-fight idea", at = 33 }) end)
+  a.at(30, function() check(a.K.Share.stats.timelines == 3 and a.addonRefused == 0, "nothing is tried in the fight") end)
+  a.finish()
+  a.to(a.clock + 6)
+  check(a.K.Share.stats.timelines == 4, "sent after the fight: " .. a.K.Share.stats.timelines)
+  check(#b.K.Share.Entry("e:9600").m.plan.events == 5, "the follower has the mid-fight idea")
+  -- the window says what went out
+  a.K.Window.Open("e:9600", "time")
+  local v = a.K.Window.vTime
+  check(v.auto:IsShown() and v.auto:GetChecked() == true and v.note:GetText():find("^Version 4 went out 0:0%d ago%.$"), "By itself is ticked; the note: " .. v.note:GetText())
+  -- a plain member cannot turn it into spam: nothing goes out for them
+  local c = raidOf({ name = "Mira", leader = false, world = world })
+  c.K.Settings().autoSend = true
+  c.K.DB().mobs["e:9600"] = { key = "e:9600", name = "Pyrelord", boss = 9600, pulls = 1, secs = 1, abil = {} }
+  c.K.Plan.AddEvent(c.K.DB().mobs["e:9600"], { name = "Mine", at = 3 })
+  c.to(c.clock + 8)
+  check(c.K.Share.stats.timelines == 0 and c.addonSent == 0, "a member's timeline never goes out by itself")
+  noErrors(a); noErrors(b); noErrors(c)
+end)
+
+scenario("going over a wipe: marks made in the fight, who died and when, each cast at its time; a mark becomes an event", function()
+  local a, m, boss = leaderWithBoss({})
+  a.pull(80, ENC)
+  for i = 0, 2 do a.cast(20 + i * 20, boss, a.spells[2201], { hits = { { "raid3", 900 } } }) end
+  a.at(44.8, function() a.env.SlashCmdList.CUTECOMBAT("mark Adds") end)
+  a.at(51, function() a.env.CuteCombat_Mark() end)
+  a.at(62.2, function() a.units.raid3.dead = true end)
+  a.at(69.6, function() a.units.raid2.dead = true end)
+  a.finish()
+  noErrors(a)
+  check(table.concat(a.chat, "\n"):find("Marked 0:45: Adds%."), "a mark is confirmed in chat")
+  local lp = m.lastPull
+  check(lp and lp.kill == false and math.abs(lp.dur - 80) < 0.5, "the last pull is kept: a wipe after 1:20")
+  local W = a.K.Window
+  W.Open("e:9600", "last")
+  check(W.vLast:IsShown() and W.vLast.head:GetText():find("^Wipe after 1:20, 2 deaths%."), W.vLast.head:GetText())
+  local t = {}
+  for _, r in ipairs(W.lastRows) do if r:IsShown() then t[#t + 1] = r.at:GetText() .. " " .. r.text:GetText() .. (r.go:IsShown() and (" [" .. r.go:GetText() .. "]") or "") end end
+  check(table.concat(t, " / ") == "0:20 Flame Wave [Action] / 0:40 Flame Wave [Action] / 0:45 Your mark: Adds [Make event] / 0:51 Your mark [Make event] / 1:00 Flame Wave [Action] / 1:02 Brann died (900 Fire) / 1:10 Orren died",
+    table.concat(t, " / "))
+  -- the mark into an event: the editor opens on the Timeline with its time and name
+  local row
+  for _, r in ipairs(W.lastRows) do if r:IsShown() and r.line.mark == "Adds" then row = r end end
+  row.go.__scripts.OnClick(row.go)
+  local e = W.editor
+  check(W.view == "time" and e:IsShown() and e.name:GetText() == "Adds" and e.time:GetText() == "0:45", "the editor holds the mark: " .. e.name:GetText() .. " at " .. e.time:GetText())
+  e.every:SetText("60")
+  e.save.__scripts.OnClick(e.save)
+  local ev = a.K.Plan.Get(m).events[1]
+  check(ev and ev.name == "Adds" and ev.at == 45 and ev.every == 60, "saved: Adds at 0:45 every 60 s")
+  -- an action given from the last pull's line
+  W.Open("e:9600", "last")
+  W.lastRows[1].go.__scripts.OnClick(W.lastRows[1].go)
+  for _, x in ipairs(a.menus[#a.menus]) do if x.text == "Move" then x.fn() end end
+  check(a.K.Plan.Ability(m, a.ability("e:9600", 2201)).act == "move" and W.lastRows[1].go:GetText() == "Move", "the wave's action set from here")
+  -- a kill reads as one
+  a.kill = true
+  a.units.raid3.dead, a.units.raid2.dead = nil, nil
+  a.pull(60, ENC); a.cast(20, boss, a.spells[2201], { hits = { { "raid3", 900 } } }); a.finish()
+  W.Open("e:9600", "last")
+  check(W.vLast.head:GetText():find("^Kill after 1:00%."), W.vLast.head:GetText())
+  -- out of a fight a mark says so
+  a.env.SlashCmdList.CUTECOMBAT("mark")
+  check(a.chat[#a.chat]:find("nothing to mark now"), a.chat[#a.chat])
+  noErrors(a)
+end)
+
+
+scenario("cost: the timeline's clock with sixty events in a raid of forty", function()
+  local c = newClient({ raid = true })
+  for i = 1, 40 do c.units["raid" .. i] = { name = "Member" .. i, guid = "Player-1-" .. i, player = true } end
+  local m = { key = "e:9700", name = "Big", boss = 9700, pulls = 1, secs = 1, abil = {} }
+  c.K.DB().mobs["e:9700"] = m
+  for i = 1, 60 do c.K.Plan.AddEvent(m, { name = "Event " .. i, at = i * 5, every = (i % 3 == 0) and 30 or nil, act = "move" }) end
+  c.combat = true
+  c.fire("ENCOUNTER_START", 9700, "Big", 1, 40)
+  c.fire("PLAYER_REGEN_DISABLED")
+  local n, t0 = 3000, os.clock()
+  for i = 1, n do
+    c.clock = c.clock + 0.1
+    c.K.Fight.Tick()
+  end
+  local us = (os.clock() - t0) * 1e6 / n
+  noErrors(c)
+  check(c.K.Warn.stats.shown >= 60, "every event warned over five minutes: " .. c.K.Warn.stats.shown)
+  print(("    %d ticks of a 60-event timeline, 40 members watched for deaths: %.1f us a tick in the mock (ten a second in a fight)"):format(n, us))
+  check(us < 200, "a tick stays far under a frame: " .. math.floor(us))
+end)
+
+
+----------------------------------------------------------------------------
+-- 0.3.1: timers per phase; what the game shows without a cast bar noted by itself
+----------------------------------------------------------------------------
+scenario("timers per phase: a wave every 20 s that comes every 8 s in phase 2 has two steady timers; a phase defined after the wipe splits the last pull at once", function()
+  local a = raidOf({ name = "Helga" })
+  local P, L, W = a.K.Plan, a.K.Learn, a.K.Window
+  a.spell(2301, "Flame Wave", 2, { school = 4 })
+  local boss = a.mob("Pyrelord", { "boss1" }, { class = "worldboss" })
+  local enc = { id = 9800, name = "Pyrelord" }
+  local function pull(c, b)
+    c.pull(100, enc)
+    for _, t in ipairs({ 10, 30, 50, 64, 72, 80, 88 }) do c.cast(t, b, c.spells[2301], { hits = { { "raid3", 900 } } }) end
+  end
+  -- pull 1, blind: no phases yet, so one timer that fits neither rhythm
+  pull(a, boss); a.finish()
+  local m = a.mobEntry("e:9800")
+  local wave = a.ability("e:9800", 2301)
+  local tm = L.Timer(wave)
+  check(tm and not tm.regular, "blind, the mixed rhythm is no steady timer")
+  -- after the wipe the leader says: phase 2 at 1:00. The last pull is learned again at once
+  W.Open("e:9800", "time")
+  W.vTime.addPhase.__scripts.OnClick(W.vTime.addPhase)
+  local e = W.editor
+  e.name:SetText("Phase 2"); e.time:SetText("1:00")
+  e.save.__scripts.OnClick(e.save)
+  local ph = P.Get(m).phases[1]
+  tm = L.Timer(wave)
+  check(tm and tm.regular and math.abs(tm.mid - 20) < 0.1, "before the phase: every 20 s, got " .. tostring(tm and tm.mid))
+  local seg = wave.ph and wave.ph[ph.id]
+  local tm2 = seg and L.TimerOf(seg.gaps)
+  check(tm2 and tm2.regular and math.abs(tm2.mid - 8) < 0.1 and math.abs(seg.first.min - 4) < 0.1, "in phase 2: first 4 s in, then every 8 s")
+  local lines = {}
+  for _, r in ipairs(W.timeRows) do if r:IsShown() then lines[#lines + 1] = r.head:IsShown() and ("# " .. r.head:GetText()) or (r.at:GetText() .. " " .. r.name:GetText() .. " [" .. r.every:GetText() .. "]" .. (r.remove:IsShown() and "" or " (read only)")) end end
+  check(table.concat(lines, " / ") == "# From the pull / 0:10 Flame Wave [every 20 s] / # Phase 2: begins at 1:00 / +0:04 Flame Wave [every 8 s] (read only)", table.concat(lines, " / "))
+  -- pull 2: the warnings follow each phase's own rhythm
+  P.SetAbility(m, wave, "act", "move")
+  local seen = {}
+  pull(a, boss)
+  for _, t in ipairs({ 26, 46, 60.5, 68.5, 76.5 }) do
+    a.at(t, function() seen[#seen + 1] = t .. ":" .. tostring(a.env.CuteCombatWarn:IsShown() and a.env.CuteCombatWarn.text:GetText()) end)
+  end
+  a.finish()
+  noErrors(a)
+  check(seen[1] == "26:Move: Flame Wave in 5 s" and seen[2] == "46:Move: Flame Wave in 5 s", "phase 1: warned for 0:30 and 0:50: " .. seen[1] .. " / " .. seen[2])
+  check(seen[3] == "60.5:Move: Flame Wave in 4 s" or seen[3] == "60.5:Move: Flame Wave in 3 s", "as phase 2 begins the first wave there is 4 s away: " .. seen[3])
+  check(seen[4] == "68.5:Move: Flame Wave in 5 s" and seen[5] == "76.5:Move: Flame Wave in 5 s", "then every 8 s: " .. seen[4] .. " / " .. seen[5])
+  -- a second pull with the phase in place keeps both timers steady
+  tm, tm2 = L.Timer(wave), L.TimerOf(wave.ph[ph.id].gaps)
+  check(tm.regular and tm2.regular and math.abs(tm2.mid - 8) < 0.1, "both still steady after another pull")
+  -- and it travels: a follower who never fought it is warned in phase 2's rhythm
+  local world = { a }
+  a.opt.world = world
+  local b = raidOf({ name = "Brann", leader = false, world = world })
+  b.K.Settings().takeShared = true
+  b.spell(2301, "Flame Wave", 2, { school = 4 })
+  check(a.K.Share.Send(m) == true, "sent")
+  a.to(a.clock + 2)
+  local got = b.K.Share.For("e:9800")
+  check(got and got.abil[1].ph and got.abil[1].ph[got.plan.phases[1].id], "the phase's own timer travelled")
+  local bb = b.mob("Pyrelord", { "boss1" }, { class = "worldboss" })
+  local bseen = {}
+  pull(b, bb)
+  for _, t in ipairs({ 68.5, 76.5 }) do b.at(t, function() bseen[#bseen + 1] = tostring(b.env.CuteCombatWarn:IsShown() and b.env.CuteCombatWarn.text:GetText()) end) end
+  b.finish()
+  noErrors(b)
+  check(bseen[1] == "Move: Flame Wave in 5 s" and bseen[2] == "Move: Flame Wave in 5 s", "the follower's phase 2 warnings: " .. tostring(bseen[1]) .. " / " .. tostring(bseen[2]))
+end)
+
+scenario("noted by itself: enemies appearing and the boss frames changing show on the last pull, become events, and can begin a phase; a camera turned away does not count", function()
+  local a = raidOf({ name = "Helga" })
+  local P, W = a.K.Plan, a.K.Window
+  a.spell(2401, "Smash", 1.5, { school = 1 })
+  local boss = a.mob("Warden", { "boss1" }, { class = "worldboss" })
+  local enc = { id = 9900, name = "Warden" }
+  local function plates(c, from, to, on)
+    for i = from, to do
+      if on then c.units["nameplate" .. i] = { name = "Add", ctype = "Undead" } else c.units["nameplate" .. i] = nil end
+      c.fire(on and "NAME_PLATE_UNIT_ADDED" or "NAME_PLATE_UNIT_REMOVED", "nameplate" .. i)
+    end
+  end
+  a.pull(90, enc)
+  a.cast(10, boss, a.spells[2401], { hits = { { "raid3", 500 } } })
+  a.at(1, function() plates(a, 1, 2, true) end)            -- there at the pull: not a wave
+  a.at(30, function() plates(a, 3, 6, true) end)           -- four adds arrive
+  a.at(40, function() plates(a, 1, 6, false) end)          -- the camera turns away...
+  a.at(43, function() plates(a, 1, 6, true) end)           -- ...and back: the same six
+  a.at(60, function() a.fire("INSTANCE_ENCOUNTER_ENGAGE_UNIT") end)
+  a.finish()
+  noErrors(a)
+  local m = a.mobEntry("e:9900")
+  W.Open("e:9900", "last")
+  local t = {}
+  for _, r in ipairs(W.lastRows) do if r:IsShown() then t[#t + 1] = r.at:GetText() .. " " .. r.text:GetText() end end
+  check(table.concat(t, " / ") == "0:10 Smash / 0:30 4 enemies appeared / 1:00 The boss frames changed", table.concat(t, " / "))
+  -- the adds line into an event
+  local row
+  for _, r in ipairs(W.lastRows) do if r:IsShown() and r.line.adds then row = r end end
+  row.go.__scripts.OnClick(row.go)
+  check(W.editor:IsShown() and W.editor.name:GetText() == "Adds" and W.editor.time:GetText() == "0:30", "Make event: Adds at 0:30")
+  W.editor.cancel.__scripts.OnClick(W.editor.cancel)
+  -- phases that begin by themselves
+  local p2 = P.AddPhase(m, { name = "Adds phase", how = "adds" })
+  local p3 = P.AddPhase(m, { name = "Second boss", how = "frames" })
+  check(p2 and p3, "phases by adds and by boss frames")
+  local cuts = P.Cuts(m, m.lastPull.lines)
+  check(#cuts == 2 and math.abs(cuts[1].t - 30) < 0.5 and math.abs(cuts[2].t - 60) < 0.5, "the last pull is cut where they happened")
+  plates(a, 3, 6, false) -- (the adds died with the wipe)
+  a.pull(90, enc)
+  a.cast(10, boss, a.spells[2401], { hits = { { "raid3", 500 } } })
+  a.at(30, function() plates(a, 3, 6, true) end)
+  a.at(31, function() check(a.K.Fight.cur.state.phaseAt[p2.id] ~= nil and a.env.CuteCombatWarn.text:GetText() == "Adds phase", "enemies appearing began the phase") end)
+  a.at(60, function() a.fire("INSTANCE_ENCOUNTER_ENGAGE_UNIT") end)
+  a.at(61, function() check(a.K.Fight.cur.state.phaseAt[p3.id] ~= nil and a.env.CuteCombatWarn.text:GetText() == "Second boss", "the boss frames changing began the next") end)
+  a.finish()
+  noErrors(a)
+  W.Open("e:9900", "time")
+  local heads = {}
+  for _, r in ipairs(W.timeRows) do if r:IsShown() and r.head:IsShown() then heads[#heads + 1] = r.head:GetText() end end
+  check(table.concat(heads, " / ") == "From the pull / Adds phase: begins when enemies appear / Second boss: begins when the boss frames change", table.concat(heads, " / "))
+end)
+
+
+----------------------------------------------------------------------------
+-- 0.3.2: what every member's game saw of a pull, pooled where the timeline is written
+----------------------------------------------------------------------------
+scenario("pooled: an add only one member's game could see reaches the leader's last pull and gets its timer; only who chose to sends, only leaders merge, never late", function()
+  local world = {}
+  local lead = raidOf({ name = "Helga", world = world })
+  local seer = raidOf({ name = "Brann", leader = false, world = world })
+  local quiet = raidOf({ name = "Mira", leader = false, world = world })
+  local plain = raidOf({ name = "Tove", leader = false, world = world })
+  seer.K.Settings().pool = true
+  plain.K.Settings().pool = true
+  local enc = { id = 10100, name = "Pyrelord" }
+  local function teach(c)
+    c.spell(2501, "Flame Wave", 2, { school = 4 })
+    c.spell(2502, "Dark Mending", 3, { school = 2 })
+    return c.mob("Pyrelord", { "boss1" }, { class = "worldboss" })
+  end
+  local lb, sb, qb, pb = teach(lead), teach(seer), teach(quiet), teach(plain)
+  -- everyone has the boss frame; only Brann and Tove have the healer add's name plate
+  local function fight(c, boss, seesAdd)
+    c.pull(80, enc)
+    for i = 0, 2 do c.cast(10 + i * 20, boss, c.spells[2501], { hits = { { "raid3", 900 } } }) end
+    if seesAdd then
+      local add = c.mob("Cinder Acolyte", { "nameplate7" })
+      for i = 0, 3 do c.cast(15 + i * 16, add, c.spells[2502], { hits = { { "raid2", 40 } } }) end
+    else
+      -- (the raid-wide meter still lists the add's spell for those who saw no cast of it)
+      for i = 0, 3 do c.hits(18 + i * 16, { name = "Cinder Acolyte" }, c.spells[2502], { { "raid2", 40 } }) end
+    end
+  end
+  fight(lead, lb, false); fight(seer, sb, true); fight(quiet, qb, true); fight(plain, pb, true)
+  lead.finish()
+  local m = lead.mobEntry("e:10100")
+  local mend = lead.ability("e:10100", 2502)
+  check(mend and mend.casts == 0 and lead.K.Learn.Timer(mend) ~= nil, "the leader's game knows the add's spell from the meter and its hits, with no cast seen")
+  -- the others' fights end; those who chose to send do, a few seconds on
+  seer.finish(); quiet.finish(); plain.finish()
+  seer.to(seer.clock + 12); plain.to(plain.clock + 12); quiet.to(quiet.clock + 12)
+  check(seer.K.Pool.stats.sent == 1 and plain.K.Pool.stats.sent == 1 and quiet.K.Pool.stats.sent == 0, "only who ticked the option sends")
+  check(lead.K.Pool.stats.merged == 2, "the leader merged two members' pulls: " .. lead.K.Pool.stats.merged)
+  check(seer.K.Pool.stats.merged == 0 and quiet.K.Pool.stats.merged == 0, "members merge nothing")
+  mend = lead.ability("e:10100", 2502)
+  check(mend.kind == "cast" and mend.len == 3 and mend.casts == 4, "the add's heal is a 3 s cast seen 4 times now: " .. tostring(mend.kind) .. " " .. tostring(mend.casts))
+  local tm = lead.K.Learn.Timer(mend)
+  check(tm and tm.regular and math.abs(tm.mid - 16) < 0.2 and mend.first and math.abs(mend.first.min - 15) < 0.2, "with its timer: first at 0:15, every 16 s")
+  check(lead.K.Pool.stats.lines == 4, "the second member's same four casts added nothing: " .. lead.K.Pool.stats.lines)
+  local wave = lead.ability("e:10100", 2501)
+  check(wave.casts == 3 and #wave.gaps == 2, "what the leader saw whole is left as it was")
+  local W = lead.K.Window
+  W.Open("e:10100", "last")
+  check(W.vLast.head:GetText():find("^Wipe after 1:20, with what 2 others saw%."), W.vLast.head:GetText())
+  local t = {}
+  for _, r in ipairs(W.lastRows) do if r:IsShown() then t[#t + 1] = r.at:GetText() .. " " .. r.text:GetText() end end
+  check(table.concat(t, " / ") == "0:10 Flame Wave / 0:15 Dark Mending / 0:30 Flame Wave / 0:31 Dark Mending / 0:47 Dark Mending / 0:50 Flame Wave / 1:03 Dark Mending", table.concat(t, " / "))
+  -- on the timeline at once, to give an action and send
+  W.Open("e:10100", "time")
+  local rows = {}
+  for _, r in ipairs(W.timeRows) do if r:IsShown() and not r.head:IsShown() then rows[#rows + 1] = r.at:GetText() .. " " .. r.name:GetText() .. " [" .. r.every:GetText() .. "]" end end
+  check(table.concat(rows, " / ") == "0:10 Flame Wave [every 20 s] / 0:15 Dark Mending [every 16 s]", table.concat(rows, " / "))
+  -- a pull's data that comes long after is for another pull: not merged
+  lead.to(lead.clock + 200)
+  lead.fire("CHAT_MSG_ADDON", "CuteCombat", "P9:1:1:P^1^e:10100\nC^2502^cast^3^70", "RAID", "Late-Realm")
+  check(lead.K.Pool.stats.late == 1 and lead.ability("e:10100", 2502).casts == 4, "too late: left out")
+  lead.env.SlashCmdList.CUTECOMBAT("diag")
+  check(table.concat(lead.chat, "\n"):find("Pooling since login: send mine off; sent 0 pulls; merged 2 members' pulls, 4 lines added, 1 too late%."), "the diag's pooling line")
+  noErrors(lead); noErrors(seer); noErrors(quiet); noErrors(plain)
+end)
+
+
+----------------------------------------------------------------------------
+-- 0.3.3: a line of the timeline for a role or for one player; an ability's own name on it
+----------------------------------------------------------------------------
+scenario("aimed lines: the loud warning only for whom it is for, dimmed for the rest; chat says for whom; a role the game does not give gets them all", function()
+  local world = {}
+  local a, m, boss = leaderWithBoss(world, { role = "TANK" })
+  local P = a.K.Plan
+  P.AddEvent(m, { name = "Taunt swap", at = 8, act = "taunt", aim = "tank" })
+  P.AddEvent(m, { name = "Raid cooldown", at = 14, act = "defend", aim = "healer" })
+  P.AddEvent(m, { name = "Kick the add", at = 26, act = "kick", aim = "p:Brann" })
+  P.AddEvent(m, { name = "Everyone out", at = 32, act = "move" })
+  P.Get(m).chat = true
+  a.K.Settings().chatGap = 0
+  local function listen(c, bossUnit, out)
+    c.pull(40, ENC)
+    c.cast(20, bossUnit, c.spells[2201], { hits = { { "raid3", 900 } } })
+    for _, t in ipairs({ 4, 10, 22, 28 }) do
+      c.at(t, function() out[#out + 1] = c.env.CuteCombatWarn and c.env.CuteCombatWarn:IsShown() and c.env.CuteCombatWarn.text:GetText() or "-" end)
+    end
+  end
+  -- the leader is a tank
+  local la = {}
+  a.said = {}
+  listen(a, boss, la)
+  a.at(10.2, function()
+    a.update()
+    local row
+    for _, r in ipairs(a.K.Strip.rows) do if r:IsShown() and r.name:GetText() == "Damage reduction: Raid cooldown" then row = r end end
+    check(row ~= nil and row.__alpha == 0.45, "the healers' line is on the tank's overlay, dimmed: " .. tostring(row and row.__alpha))
+  end)
+  a.finish()
+  check(table.concat(la, " / ") == "Taunt: Taunt swap in 5 s / - / - / Move: Everyone out in 5 s" or table.concat(la, " / ") == "Taunt: Taunt swap in 5 s / - / - / Move: Everyone out in 4 s",
+    "a tank is warned for the tanks' line and everyone's: " .. table.concat(la, " / "))
+  local said = table.concat(a.said, " // ")
+  check(said:find("RAID: Tanks: Taunt: Taunt swap in 5 s", 1, true) and said:find("RAID: Healers: Damage reduction: Raid cooldown in 5 s", 1, true)
+    and said:find("RAID: Brann: Interrupt: Kick the add in 5 s", 1, true) and said:find("RAID: Move: Everyone out in 5 s", 1, true), "chat names whom each is for: " .. said)
+  -- sent: a healer, the named player, and one whose role the game does not say
+  check(a.K.Share.Send(m) == true, "sent")
+  local function follower(name, role)
+    local c = raidOf({ name = name, leader = false, world = world, role = role })
+    c.K.Settings().takeShared = true
+    c.spell(2201, "Flame Wave", 2, { school = 4 })
+    return c, c.mob("Pyrelord", { "boss1" }, { class = "worldboss" })
+  end
+  local heal, hb = follower("Mira", "HEALER")
+  local brann, bb = follower("Brann", "DAMAGER")
+  local none, nb = follower("Tove", nil)
+  a.to(a.clock + 2)
+  local lh, lbn, ln = {}, {}, {}
+  listen(heal, hb, lh); heal.finish()
+  listen(brann, bb, lbn); brann.finish()
+  listen(none, nb, ln); none.finish()
+  check(lh[1] == "-" and lh[2] == "Damage reduction: Raid cooldown in 5 s" and lh[3] == "-", "the healer: only the healers' and everyone's: " .. table.concat(lh, " / "))
+  check(lbn[1] == "-" and lbn[2] == "-" and lbn[3] == "Interrupt: Kick the add in 5 s", "Brann: the line with his name: " .. table.concat(lbn, " / "))
+  check(ln[1] == "Taunt: Taunt swap in 5 s" and ln[2] == "Damage reduction: Raid cooldown in 5 s" and ln[3] == "-", "no role known: every role's, never another player's: " .. table.concat(ln, " / "))
+  -- ...until they say it in Options
+  none.K.Settings().role = "dps"
+  ln = {}
+  listen(none, nb, ln); none.finish()
+  check(ln[1] == "-" and ln[2] == "-", "a role set in Options: " .. table.concat(ln, " / "))
+  noErrors(a); noErrors(heal); noErrors(brann); noErrors(none)
+end)
+
+scenario("an ability edited on the timeline: your own name for it, its action, whom it is for; the editor's For menu lists the roles and the group", function()
+  local a, m = leaderWithBoss({})
+  local W, P = a.K.Window, a.K.Plan
+  W.Open("e:9600", "time")
+  local row
+  for _, r in ipairs(W.timeRows) do if r:IsShown() and r.line.a then row = r end end
+  check(row and row.edit:IsShown(), "an ability's row has Edit")
+  row.edit.__scripts.OnClick(row.edit)
+  local e = W.editor
+  check(e:IsShown() and e.title:GetText() == "Your name for Flame Wave" and not e.time:IsShown() and not e.phase:IsShown() and e.act:IsShown() and e.aim:GetText() == "For: Everyone",
+    "the editor for an ability: " .. e.title:GetText())
+  e.name:SetText("THE WAVE")
+  e.aim.__scripts.OnClick(e.aim)
+  local menu = a.menus[#a.menus]
+  local names = {}
+  for _, x in ipairs(menu) do if not x.check then names[#names + 1] = x.text end end
+  check(table.concat(names, ", ") == "Everyone, Tanks, Healers, Damage dealers, Brann, Helga, Orren", table.concat(names, ", "))
+  for _, x in ipairs(menu) do if x.text == "Tanks" then x.fn() end end
+  e.act.__scripts.OnClick(e.act)
+  for _, x in ipairs(a.menus[#a.menus]) do if x.text == "Turn away" then x.fn() end end
+  e.save.__scripts.OnClick(e.save)
+  local s = P.Ability(m, a.ability("e:9600", 2201))
+  check(s and s.label == "THE WAVE" and s.act == "turn" and s.aim == "tank", "saved on the ability")
+  local shown
+  for _, r in ipairs(W.timeRows) do if r:IsShown() and r.line.a then shown = r.name:GetText() end end
+  check(shown == "|cff80d0c8Tanks|r  Turn away: THE WAVE", "the timeline's row: " .. tostring(shown))
+  W.Open("e:9600", "abil")
+  check(W.abilRows[1].name:GetText() == "THE WAVE  |cff808080(Flame Wave)|r", "the card shows your name and the game's: " .. W.abilRows[1].name:GetText())
+  -- the name cleared: the game's again
+  W.Open("e:9600", "time")
+  for _, r in ipairs(W.timeRows) do if r:IsShown() and r.line.a then r.edit.__scripts.OnClick(r.edit) end end
+  check(e.name:GetText() == "THE WAVE" and e.aim:GetText() == "For: Tanks", "the editor opens with what it has")
+  e.name:SetText("  ")
+  e.save.__scripts.OnClick(e.save)
+  check(P.Ability(m, a.ability("e:9600", 2201)).label == nil, "an empty name is the game's name again")
+  -- an event for a player
+  W.vTime.addEvent.__scripts.OnClick(W.vTime.addEvent)
+  e.name:SetText("Soak"); e.time:SetText("0:30")
+  e.aim.__scripts.OnClick(e.aim)
+  for _, x in ipairs(a.menus[#a.menus]) do if x.text == "Orren" and not x.check then x.fn() end end
+  check(e.aim:GetText() == "For: Orren", e.aim:GetText())
+  e.save.__scripts.OnClick(e.save)
+  check(P.Get(m).events[1].aim == "p:Orren", "an event for one player")
+  -- options scroll, and hold the role
+  a.env.SlashCmdList.CUTECOMBAT("options")
+  local role
+  for _, it in ipairs(W.vOpt.items) do if it:GetText() == "What the game says" then role = it end end
+  check(role ~= nil and W.vOpt:IsShown(), "Options has My role")
+  noErrors(a)
+end)
+
+
+----------------------------------------------------------------------------
+-- 0.4.0: whose swing it was; a council's card by boss; an ability's own icon and note; an unnamed one tied to a spell
+----------------------------------------------------------------------------
+scenario("a council of four: each boss on its own tank has its own melee row with hit size, swing time, crits, crushes and avoidance; two that share a tank with like hits keep a total and say why; the card is grouped by boss", function()
+  local c = newClient({ raid = true })
+  for i = 1, 6 do c.units["raid" .. i] = { name = "Tank" .. i, guid = "Player-1-T" .. i, player = true } end
+  local enc = { id = 11000, name = "The Council" }
+  local a1, a2, a3, a4 = { name = "Lord Ash" }, { name = "Lady Vex" }, { name = "Brother Coil" }, { name = "Sister Dusk" }
+  local bolt = c.spell(2601, "Shadow Bolt", 2, { school = 32 })
+  local ash = c.mob("Lord Ash", { "boss1" })
+  local vex = c.mob("Lady Vex", { "boss2" })
+  c.fire("INSTANCE_ENCOUNTER_ENGAGE_UNIT") -- (the boss frames are up before the pull: their names are read then)
+  c.pull(60, enc)
+  c.melee(a1, 1, 58, 2.0, "raid1", 600)          -- Ash on tank 1
+  c.melee(a2, 1.3, 58, 1.5, "raid2", 300)        -- Vex on tank 2
+  c.melee(a3, 1.1, 58, 2.5, "raid3", 400)        -- Coil and Dusk share tank 3, hitting alike
+  c.melee(a4, 1.6, 58, 2.5, "raid3", 410)
+  for i = 0, 4 do c.flagged(6 + i * 10, a1, "raid1", 1200, "CRITICAL") end
+  for i = 0, 2 do c.flagged(9 + i * 14, a1, "raid1", 900, "CRUSHING") end
+  for i = 0, 5 do c.whiff(4 + i * 8, "raid1", i % 2 == 0 and "DODGE" or "PARRY") end
+  for i = 0, 2 do c.cast(10 + i * 15, ash, bolt, { hits = { { "raid5", 500 } } }) end
+  for i = 0, 1 do c.cast(20 + i * 15, vex, bolt, { hits = { { "raid6", 480 } } }) end
+  c.finish()
+  noErrors(c)
+  local m = c.mobEntry("e:11000")
+  local byWho = {}
+  for _, a in ipairs(m.abil) do if a.kind == "melee" then byWho[a.src] = a end end
+  check(byWho["Lord Ash"] and byWho["Lady Vex"] and byWho["Brother Coil"] and byWho["Sister Dusk"], "four melee rows, one a boss")
+  local ashM, vexM = byWho["Lord Ash"].mel, byWho["Lady Vex"].mel
+  check(ashM and ashM.crit == 5 and ashM.crush == 3 and ashM.dodge == 3 and ashM.parry == 3, "Ash: 5 crits, 3 crushes, 3 dodged, 3 parried: " .. tostring(ashM and (ashM.crit .. "/" .. ashM.crush .. "/" .. ashM.dodge .. "/" .. ashM.parry)))
+  local t = c.text(byWho["Lord Ash"], m)
+  check(t:find("^hits %d+ %(600%-1200%)") and t:find("% crits") and t:find("% crushing") and t:find("% missed or avoided"), "Ash's row: " .. t)
+  check(vexM and vexM.min >= 300 and vexM.max <= 310 and math.abs(c.K.Learn.Swing(vexM) - 1.5) < 0.05, "Vex: her own hits and a 1.5 s swing")
+  check(byWho["Brother Coil"].mel == nil and byWho["Sister Dusk"].mel == nil, "Coil and Dusk on one tank with like hits: nothing claimed")
+  t = c.text(byWho["Brother Coil"], m)
+  check(t:find("a fight") and t:find("shared a target"), "and their rows say why: " .. t)
+  -- the same spell from two bosses is two abilities
+  local bolts = 0
+  for _, a in ipairs(m.abil) do if a.id == 2601 then bolts = bolts + 1 end end
+  check(bolts == 2, "Shadow Bolt from Ash and from Vex are two rows: " .. bolts)
+  -- the card: a heading a boss, the one that did the most first
+  c.K.Window.Open("e:11000", "abil")
+  local order = c.K.Window.AbilityOrder(m)
+  local heads = {}
+  for _, x in ipairs(order) do if x.head then heads[#heads + 1] = x.head end end
+  check(#heads == 4 and heads[1] == "Lord Ash", "grouped by boss: " .. table.concat(heads, ", "))
+  -- the same council when the client hides who the boss frames are: the bolt's timing is kept on a row of no creature
+  local h2 = newClient({ raid = true })
+  for i = 1, 6 do h2.units["raid" .. i] = { name = "Tank" .. i, guid = "Player-1-T" .. i, player = true } end
+  local bolt2 = h2.spell(2601, "Shadow Bolt", 2, { school = 32 })
+  local ash2, vex2 = h2.mob("Lord Ash", { "boss1" }), h2.mob("Lady Vex", { "boss2" })
+  h2.pull(60, enc)
+  for i = 0, 2 do h2.cast(10 + i * 15, ash2, bolt2, { hits = { { "raid5", 500 } } }) end
+  for i = 0, 1 do h2.cast(20 + i * 15, vex2, bolt2, { hits = { { "raid6", 480 } } }) end
+  h2.finish()
+  noErrors(h2)
+  local m2 = h2.mobEntry("e:11000")
+  local rows = {}
+  for _, a in ipairs(m2.abil) do rows[#rows + 1] = (a.src or "nobody") .. ":" .. a.casts end
+  table.sort(rows)
+  check(table.concat(rows, ", ") == "Lady Vex:0, Lord Ash:0, nobody:5", "hidden casters: each boss keeps its damage, the five casts are nobody's: " .. table.concat(rows, ", "))
+  local o2 = h2.K.Window.AbilityOrder(m2)
+  check(o2[#o2 - 1].head == "Not placed on one of them" and h2.K.Window.AbilityName(o2[#o2]) == "Shadow Bolt", "and that row is named and under its own heading")
+  local shownHeads = 0
+  for _, hd in ipairs(c.K.Window.abilHeads) do if hd:IsShown() then shownHeads = shownHeads + 1 end end
+  local hs = {}
+  for _, hd in ipairs(c.K.Window.abilHeads) do if hd:IsShown() then hs[#hs + 1] = hd:GetText() end end
+  check(shownHeads == 4, "four headings drawn: " .. table.concat(hs, ", "))
+  noErrors(c)
+end)
+
+scenario("an ability's own icon and note; an ability that was timed but never named, tied to its spell, joins what the meter knew of it", function()
+  local c = newClient({})
+  local W, P = c.K.Window, c.K.Plan
+  local wave1 = c.spell(2701, "Flame Wave", 2, { school = 4 })
+  local howl = c.spell(2702, "Terrifying Howl", 0, { noMeter = true })
+  c.spell(2703, "Fear", 0)
+  c.items[5512] = true
+  local boss = c.mob("Howler", { "boss1" })
+  local enc = { id = 11100, name = "Howler" }
+  c.pull(60, enc)
+  for i = 0, 2 do c.cast(10 + i * 20, boss, wave1, { hits = { { "player", 700 } } }) end
+  for i = 0, 2 do c.instant(15 + i * 20, boss, howl) end
+  c.finish()
+  local m = c.mobEntry("e:11100")
+  local unnamed
+  for _, a in ipairs(m.abil) do if a.kind == "instant" and not a.id then unnamed = a end end
+  check(unnamed and unnamed.casts == 3, "the howl was timed, with no spell to its name")
+  W.Open("e:11100", "abil")
+  local row
+  for _, r in ipairs(W.abilRows) do if r:IsShown() and r.a == unnamed then row = r end end
+  check(row and row.name:GetText() == "Instant" and row.edit:IsShown(), "its row reads Instant and has Edit")
+  row.edit.__scripts.OnClick(row.edit)
+  local e = W.editor
+  check(W.view == "time" and e:IsShown() and e.idLabel:GetText() == "Its spell id" and e.noteBox:IsShown(), "the editor asks for its spell")
+  e.idBox:SetText("abc")
+  e.save.__scripts.OnClick(e.save)
+  check(e.note:GetText() == "A spell id like 12345, or item 12345.", e.note:GetText())
+  e.idBox:SetText("999999")
+  e.save.__scripts.OnClick(e.save)
+  check(e.note:GetText() == "No spell 999999.", e.note:GetText())
+  e.idBox:SetText("2702"); e.noteBox:SetText("Tremor totem down first")
+  e.save.__scripts.OnClick(e.save)
+  check(not e:IsShown() and unnamed.id == 2702 and P.Ability(m, unnamed).note == "Tremor totem down first", "tied to Terrifying Howl, the note kept")
+  W.Open("e:11100", "abil")
+  local found
+  for _, r in ipairs(W.abilRows) do if r:IsShown() and r.a == unnamed then found = r end end
+  check(found and found.name:GetText() == "Terrifying Howl" and found.more:GetText():find("^|cffffffffTremor totem down first|r"), "the card names it and leads with the note: " .. tostring(found and found.more:GetText()))
+  -- an ability that has its spell: the id is only an icon; an item's too
+  local w = c.ability("e:11100", 2701)
+  W.EditAbility(w)
+  check(e.idLabel:GetText() == "Icon: spell id", e.idLabel:GetText())
+  e.idBox:SetText("2703")
+  e.save.__scripts.OnClick(e.save)
+  check(w.id == 2701 and P.Ability(m, w).icon == 2703, "its own spell stays; the icon is Fear's")
+  W.Open("e:11100", "abil")
+  for _, r in ipairs(W.abilRows) do if r:IsShown() and r.a == w then check(r.icon.__tex == 130000 + 2703, "the row draws that icon: " .. tostring(r.icon.__tex)) end end
+  W.EditAbility(w)
+  check(e.idBox:GetText() == "2703", "the editor opens with it")
+  e.idBox:SetText("item 5512")
+  e.save.__scripts.OnClick(e.save)
+  check(P.Ability(m, w).icon == "i:5512", "an item's icon")
+  e.idBox:SetText("")
+  W.EditAbility(w); e.idBox:SetText(""); e.save.__scripts.OnClick(e.save)
+  check(P.Ability(m, w) == nil or P.Ability(m, w).icon == nil, "cleared: the game's icon again")
+  noErrors(c)
+  -- a tie that meets the meter's own entry for that spell: the two become one
+  local d = newClient({})
+  local sp = d.spell(2801, "Poison Cloud", 0, { school = 8 })
+  local mob = d.mob("Spore", { "target" })
+  d.fire("PLAYER_TARGET_CHANGED")
+  d.pull(40)
+  -- (its instant is seen; its damage comes seconds later with no cast near it, so the two are not joined)
+  local quiet = d.spell(2802, "Unseen", 0, { noMeter = true })
+  for i = 0, 2 do d.instant(5 + i * 12, mob, quiet) end
+  for i = 0, 5 do d.hits(9 + i * 5.5, mob, sp, { { "player", 60 } }) end
+  d.finish()
+  local dm = d.mobEntry("n:Spore")
+  local inst, cloud
+  for _, a in ipairs(dm.abil) do if a.kind == "instant" and not a.id then inst = a elseif a.id == 2801 then cloud = a end end
+  check(inst and cloud and #dm.abil == 2, "an unnamed instant and the cloud's damage, apart")
+  local kept = d.K.Learn.Tie(dm, inst, 2801)
+  check(#dm.abil == 1 and kept == cloud and kept.kind == "instant" and kept.casts == 3 and kept.total == 360, "tied: one ability with the casts and the damage")
+  noErrors(d)
+end)
+
+
+scenario("a sample out of a fight: /ccombat test shows made-up casts and a warning for sixteen seconds, learns nothing, and a real pull ends it", function()
+  local c = newClient({})
+  c.env.SlashCmdList.CUTECOMBAT("test")
+  local strip = c.env.CuteCombatStrip
+  c.to(c.clock + 2); c.update()
+  check(strip:IsShown() and strip.title:GetText() == "Sample fight", "the overlay shows a sample")
+  local names = {}
+  for _, r in ipairs(c.K.Strip.rows) do if r:IsShown() then names[#names + 1] = r.name:GetText() .. r.count:GetText() end end
+  check(table.concat(names, " | ") == "Move: Flame Wave | Adds: Adds spawn | Fireballx12 | Shadow Bolt Volley", table.concat(names, " | "))
+  c.to(c.clock + 2); c.update()
+  check(c.env.CuteCombatWarn and c.env.CuteCombatWarn.text:GetText() == "Move: Flame Wave in 5 s", "and a sample warning")
+  c.to(c.clock + 14); c.update()
+  check(not strip:IsShown(), "gone after sixteen seconds")
+  check(next(c.K.DB().mobs) == nil, "nothing of it is kept")
+  -- a real pull ends a sample at once
+  c.env.SlashCmdList.CUTECOMBAT("test")
+  local sp = c.spell(2901, "Smash", 1.5, { school = 1 })
+  local mob = c.mob("Ogre", { "target" })
+  c.fire("PLAYER_TARGET_CHANGED")
+  c.pull(10)
+  c.cast(2, mob, sp, { hits = { { "player", 100 } } })
+  c.at(3, function()
+    c.update()
+    check(c.K.Strip.demo == nil and strip.title:GetText() ~= "Sample fight", "the pull took over: " .. strip.title:GetText())
+  end)
+  c.finish()
+  noErrors(c)
+end)
+
+
+scenario("the last pull says what killed whom, and notes raid-wide damage that had no cast bar", function()
+  local c = newClient({ raid = true })
+  for i = 1, 10 do c.units["raid" .. i] = { name = "Member" .. i, guid = "Player-1-M" .. i, player = true } end
+  local sp = c.spell(3001, "Smash", 1.5, { school = 1 })
+  local burn = c.spell(3002, "Burning Ground", 0, { school = 4 })
+  local boss = c.mob("Pyrelord", { "boss1" }, { class = "worldboss" })
+  local ground = { name = "Pyrelord" }
+  local enc = { id = 11200, name = "Pyrelord" }
+  c.pull(60, enc)
+  c.cast(5, boss, sp, { hits = { { "raid1", 800 } } })
+  -- fire on eight of ten, every 2 s for 8 s, with no cast; later a single big one
+  for i = 0, 4 do
+    local hits = {}
+    for m = 1, 8 do hits[m] = { "raid" .. m, 300 + m } end
+    c.hits(20 + i * 2, ground, burn, hits)
+  end
+  local all = {}
+  for m = 1, 10 do all[m] = { "raid" .. m, 2000 } end
+  c.hits(45, ground, burn, all)
+  -- member 9 dies to the big one
+  c.at(45.2, function() c.units.raid9.dead = true end)
+  c.finish()
+  noErrors(c)
+  local W = c.K.Window
+  W.Open("e:11200", "last")
+  local t = {}
+  for _, r in ipairs(W.lastRows) do if r:IsShown() then t[#t + 1] = r.at:GetText() .. " " .. r.text:GetText() .. (r.go:IsShown() and (" [" .. r.go:GetText() .. "]") or "") end end
+  local all2 = table.concat(t, " / ")
+  check(all2:find("0:20 Fire hit 8 of you for ~305, 5 times over 8 s, no cast seen [Make event]", 1, true), "the burning ground as one line: " .. all2)
+  check(all2:find("0:45 Fire hit 10 of you for ~2000, no cast seen [Make event]", 1, true), "the big hit on its own: " .. all2)
+  check(all2:find("Member9 died (2000 Fire)", 1, true), "what killed the member: " .. all2)
+  local row
+  for _, r in ipairs(W.lastRows) do if r:IsShown() and r.line.wide and r.line.times == 5 then row = r end end
+  row.go.__scripts.OnClick(row.go)
+  check(W.editor:IsShown() and W.editor.name:GetText() == "Fire damage" and W.editor.time:GetText() == "0:20", "into an event: " .. W.editor.name:GetText() .. " at " .. W.editor.time:GetText())
+  noErrors(c)
+end)
+
+
+scenario("addon messages the game throttles are sent again; one it refuses for good is given up and said so; a locked channel is waited out", function()
+  local world = {}
+  local a, m = leaderWithBoss(world)
+  local b = raidOf({ name = "Brann", leader = false, world = world })
+  b.K.Settings().takeShared = true
+  a.K.Plan.AddEvent(m, { name = "Adds spawn", at = 30, act = "adds" })
+  local W = a.K.Window
+  -- throttled three times: it still arrives, whole
+  a.throttleNext = 3
+  check(a.K.Share.Send(m) == true, "sent")
+  W.Open("e:9600", "time")
+  check(W.vTime.note:GetText() == "Version 1 is on its way.", W.vTime.note:GetText())
+  a.to(a.clock + 6)
+  check(b.K.Share.Count() == 1 and a.K.Share.stats.throttled == 3, "three throttles, then taken: " .. tostring(a.K.Share.stats.throttled))
+  W.Refresh()
+  check(W.vTime.note:GetText():find("^Version 1 went out 0:0%d ago%.$"), W.vTime.note:GetText())
+  -- refused for good
+  a.refuseNext = true
+  a.K.Share.Send(m)
+  a.to(a.clock + 2)
+  W.Refresh()
+  check(W.vTime.note:GetText() == "Version 2 did not go out: the game refused it. Send it again.", W.vTime.note:GetText())
+  check(b.K.Share.Entry("e:9600").m.ver == 1 and #a.K.Share.queue == 0, "the follower keeps version 1; nothing is left queued")
+  -- the game takes no addon messages for a while (out of a fight): waited out
+  a.addonLocked = true
+  a.K.Share.Send(m)
+  a.to(a.clock + 10)
+  check(a.K.Share.waiting == true and b.K.Share.Entry("e:9600").m.ver == 1, "locked: it waits")
+  a.addonLocked = nil
+  a.to(a.clock + 5)
+  check(b.K.Share.Entry("e:9600").m.ver == 3, "and goes when the game takes them again: " .. b.K.Share.Entry("e:9600").m.ver)
+  a.env.SlashCmdList.CUTECOMBAT("diag")
+  check(table.concat(a.chat, "\n"):find("Addon messages: 3 throttled and sent again, %d+ times the game was not taking them, 1 texts given up, 0 waiting now%."), "the diag's line: " .. a.chat[#a.chat - 1])
+  noErrors(a); noErrors(b)
+end)
+
+scenario("two mobs that begin the same kind of cast in the same moment stay two casts; a boss frame and its own name plate are one; a hidden unit in the event is no loss", function()
+  local c = newClient({ secretUnit = true })
+  local bolt = c.spell(3101, "Shadow Bolt", 2, { school = 32 })
+  local heal = c.spell(3102, "Mend", 2, { noMeter = true })
+  -- a boss seen as boss1 and nameplate3, an add seen as nameplate5 only; neither is the target
+  local boss = c.mob("Warden", { "boss1", "nameplate3" })
+  local add = c.mob("Acolyte", { "nameplate5" })
+  local enc = { id = 11300, name = "Warden" }
+  c.fire("INSTANCE_ENCOUNTER_ENGAGE_UNIT")
+  c.fire("NAME_PLATE_UNIT_ADDED", "nameplate5")
+  c.pull(40, enc)
+  -- both begin a 2 s cast in the very same moment; the add's is interrupted at 1 s
+  c.cast(10, boss, bolt, { hits = { { "player", 500 } } })
+  c.cast(10, add, heal, { cutAt = 1 })
+  c.cast(20, boss, bolt, { hits = { { "player", 500 } } })
+  c.play()
+  local recs = c.K.Fight.pending.done.casts
+  check(#recs == 3, "three casts: the boss's two (one a token pair) and the add's, got " .. #recs)
+  local cut, done = 0, 0
+  for _, r in ipairs(recs) do if r.how == "cut" then cut = cut + 1 elseif r.how == "done" then done = done + 1 end end
+  check(cut == 1 and done == 2, "the add's interrupt did not cut the boss's cast: " .. cut .. " cut, " .. done .. " done")
+  c.finish()
+  noErrors(c)
+  check(c.K.DB().diag.unitSecret == 0 and c.K.DB().diag.casts == 3, "the hidden unit in the payload cost nothing")
+  -- with no cast bar ids to go by, a boss frame and a name plate in one moment are still taken as one
+  local d = newClient({ noBarIds = true })
+  local bolt2 = d.spell(3101, "Shadow Bolt", 2, { school = 32 })
+  local boss2 = d.mob("Warden", { "boss1", "nameplate3" })
+  d.pull(20, enc)
+  d.cast(5, boss2, bolt2, { hits = { { "player", 500 } } })
+  d.play()
+  check(#d.K.Fight.pending.done.casts == 1, "one cast under two tokens: " .. #d.K.Fight.pending.done.casts)
+  d.finish()
+  noErrors(d)
+  -- a client without a listener a unit falls back to the events for all
+  local o = newClient({ noUnitEvents = true })
+  local bolt3 = o.spell(3101, "Shadow Bolt", 2, { school = 32 })
+  local m3 = o.mob("Warden", { "target" })
+  o.fire("PLAYER_TARGET_CHANGED")
+  o.pull(20)
+  o.cast(5, m3, bolt3, { hits = { { "player", 500 } } })
+  o.finish()
+  check(o.ability("n:Warden", 3101) ~= nil, "still learned")
+  -- (the fallback's own error, a RegisterUnitEvent that is not there, is caught where it is tried, not reported)
+  noErrors(o)
+end)
+
+
+scenario("a rotation: a line that goes round players in turn, for an event's every time and an ability's every cast; chat names whose turn it is; it travels", function()
+  local world = {}
+  local a, m, boss = leaderWithBoss(world)
+  local P, W = a.K.Plan, a.K.Window
+  check(P.AimAt("r:Brann,Orren,Tove", 0) == "p:Brann" and P.AimAt("r:Brann,Orren,Tove", 4) == "p:Orren" and P.AimAt("tank", 3) == "tank", "whose turn")
+  check(P.AimWord("r:Brann,Orren") == "Brann > Orren", P.AimWord("r:Brann,Orren"))
+  -- the editor: tick two members in order
+  W.Open("e:9600", "time")
+  W.vTime.addEvent.__scripts.OnClick(W.vTime.addEvent)
+  local e = W.editor
+  e.name:SetText("Kick"); e.time:SetText("0:08"); e.every:SetText("8")
+  e.aim.__scripts.OnClick(e.aim)
+  local menu = a.menus[#a.menus]
+  local texts = {}
+  for _, x in ipairs(menu) do texts[#texts + 1] = (x.check and "[] " or "") .. x.text end
+  check(table.concat(texts, ", ") == "Everyone, Tanks, Healers, Damage dealers, Brann, Helga, Orren, [] Brann, [] Helga, [] Orren", table.concat(texts, ", "))
+  for _, x in ipairs(menu) do if x.check and x.text == "Orren" then x.fn() end end
+  for _, x in ipairs(menu) do if x.check and x.text == "Brann" then x.fn() end end
+  check(e.aim:GetText() == "For: Orren > Brann", e.aim:GetText())
+  e.act.__scripts.OnClick(e.act)
+  for _, x in ipairs(a.menus[#a.menus]) do if x.text == "Interrupt" then x.fn() end end
+  e.save.__scripts.OnClick(e.save)
+  local ev = P.Get(m).events[1]
+  check(ev.aim == "r:Orren,Brann", tostring(ev.aim))
+  local row
+  for _, r in ipairs(W.timeRows) do if r:IsShown() and r.line.ev then row = r end end
+  check(row.name:GetText() == "|cff80d0c8Orren > Brann|r  Interrupt: Kick", row.name:GetText())
+  -- the ability in turn too: the wave's taunt goes Helga, Orren
+  P.SetAbility(m, a.ability("e:9600", 2201), "aim", "r:Helga,Orren")
+  P.SetAbility(m, a.ability("e:9600", 2201), "act", "taunt")
+  P.Get(m).chat = true
+  a.K.Settings().chatGap = 0
+  a.said = {}
+  check(a.K.Share.Send(m) == true, "sent")
+  a.to(a.clock + 2)
+  -- the leader (Helga) fights: chat names each turn
+  a.pull(64, ENC)
+  for i = 0, 2 do a.cast(20 + i * 20, boss, a.spells[2201], { hits = { { "raid3", 900 } } }) end
+  a.finish()
+  local said = table.concat(a.said, " // ")
+  check(said:find("RAID: Orren: Interrupt: Kick in 5 s // RAID: Brann: Interrupt: Kick in 5 s // RAID: Helga: Taunt: Flame Wave in 5 s // RAID: Orren: Interrupt: Kick in 5 s", 1, true),
+    "the kicks alternate, the first taunt is Helga's: " .. said)
+  check(said:find("RAID: Orren: Taunt: Flame Wave in 5 s", 1, true), "the second wave's taunt is Orren's")
+  -- Brann follows: warned on his turns only
+  local b = raidOf({ name = "Brann", leader = false, world = world })
+  b.K.Settings().takeShared = true
+  b.spell(2201, "Flame Wave", 2, { school = 4 })
+  a.K.Share.Send(m); a.to(a.clock + 2)
+  local bb = b.mob("Pyrelord", { "boss1" }, { class = "worldboss" })
+  local seen = {}
+  b.pull(30, ENC)
+  for _, t in ipairs({ 4, 12, 20, 28 }) do
+    b.at(t, function() seen[#seen + 1] = b.env.CuteCombatWarn and b.env.CuteCombatWarn:IsShown() and b.env.CuteCombatWarn.text:GetText() or "-" end)
+  end
+  b.finish()
+  check(seen[1] == "-" and seen[2] == "Interrupt: Kick in 5 s" and seen[3] == "-" and seen[4] == "Interrupt: Kick in 5 s", "Brann's screen: every second kick: " .. table.concat(seen, " / "))
+  noErrors(a); noErrors(b)
 end)
 
 print(("%d checks, %d failed"):format(checks, failures))

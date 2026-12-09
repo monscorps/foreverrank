@@ -8,7 +8,7 @@
 -- and Options: where the overlay shows, whose casts, how many rows, sounds, forgetting.
 -- The game's own window frame, scroll bars, buttons, tick boxes, edit boxes and menus.
 local _, K = ...
-local W = K.Part("Window", { mobRows = {}, abilRows = {}, timeRows = {}, view = "abil", filter = "all" })
+local W = K.Part("Window", { mobRows = {}, abilRows = {}, timeRows = {}, lastRows = {}, view = "abil", filter = "all" })
 local P, L = K.Plan, K.Learn
 local WIDTH, HEIGHT, LIST = 720, 480, 200
 local RX = LIST + 26                 -- the right side's left edge
@@ -75,7 +75,16 @@ function W.AbilityName(a)
   end
   return L.Label(a)
 end
-local function abilityIcon(a)
+-- an icon you chose for an ability: a spell's (a number) or an item's ("i:<id>")
+function W.IconOf(icon)
+  if type(icon) == "number" then return C_Spell and K.Ask(C_Spell.GetSpellTexture, icon) or nil end
+  local item = type(icon) == "string" and tonumber(icon:match("^i:(%d+)$"))
+  if item and C_Item and C_Item.GetItemIconByID then return K.Ask(C_Item.GetItemIconByID, item) end
+  return nil
+end
+local function abilityIcon(a, s)
+  local own = s and W.IconOf(s.icon)
+  if own then return own end
   if a.kind == "melee" then return MELEE end
   local id = a.id or (a.cands and a.cands[1])
   return id and C_Spell and K.Ask(C_Spell.GetSpellTexture, id) or QUESTION
@@ -89,6 +98,15 @@ local function sortedMobs()
       local keep = W.filter == "all" or (W.filter == "boss" and m.boss) or (W.filter == "elite" and (m.boss or STRONG[m.class or ""]))
         or (W.filter == "plan" and P.Has(m))
       if keep and (not find or m.name:lower():find(find, 1, true)) then list[#list + 1] = m end
+    end
+  end
+  -- (timelines you were sent for mobs you have not met: listed too, marked as theirs)
+  if K.Settings().takeShared and (W.filter == "all" or W.filter == "boss") then
+    for key, e in pairs(K.Share.DB()) do
+      if type(e) == "table" and type(e.m) == "table" and not K.DB().mobs[key] and (not find or e.m.name:lower():find(find, 1, true)) then
+        e.m.last, e.m.from = e.when, e.from
+        list[#list + 1] = e.m
+      end
     end
   end
   table.sort(list, function(a, b)
@@ -107,7 +125,15 @@ local function mobLine(m)
   if m.level and m.level > 0 then parts[#parts + 1] = "level " .. m.level end
   return table.concat(parts, ", ")
 end
-local function mob() return W.key and K.DB().mobs[W.key] or nil end
+-- the chosen one: what you learned; else a timeline your group sent you for something you have not met
+local function mob()
+  if not W.key then return nil end
+  local m = K.DB().mobs[W.key]
+  if m then return m end
+  local e = K.Share.DB()[W.key]
+  return type(e) == "table" and e.m or nil
+end
+local function eventName(ev) return ev.name or (ev.spell and C_Spell and K.Ask(C_Spell.GetSpellName, ev.spell)) or (ev.spell and ("Spell " .. ev.spell)) or "?" end
 
 ----------------------------------------------------------------------------
 -- the Abilities view
@@ -133,7 +159,6 @@ local function abilRow(i)
   if r then return r end
   r = CreateFrame("Frame", nil, W.abilChild)
   r:SetSize(RW, 46)
-  r:SetPoint("TOPLEFT", 0, -(i - 1) * 50)
   r.icon = r:CreateTexture(nil, "ARTWORK")
   r.icon:SetSize(30, 30)
   r.icon:SetPoint("TOPLEFT", 0, -2)
@@ -146,7 +171,7 @@ local function abilRow(i)
   r.main:SetWidth(RW - 38)
   r.more = label(r, "GameFontDisableSmall")
   r.more:SetPoint("TOPLEFT", r.main, "BOTTOMLEFT", 0, -2)
-  r.more:SetWidth(RW - 38)
+  r.more:SetWidth(RW - 38 - 50)
   r.on = CreateFrame("CheckButton", nil, r, "UICheckButtonTemplate")
   r.on:SetSize(22, 22)
   r.on:SetPoint("TOPRIGHT", 0, 2)
@@ -168,6 +193,10 @@ local function abilRow(i)
       function(v) P.SetAbility(m, r.a, "act", v or nil) end)
   end, "an ability's action")
   r.act:SetPoint("RIGHT", r.on, "LEFT", -4, 0)
+  r.edit = button(r, "Edit", 44, function()
+    if r.a then W.view = "time"; W.Refresh(); W.EditAbility(r.a) end
+  end, "an ability: edit")
+  r.edit:SetPoint("TOPRIGHT", 0, -24)
   r:EnableMouse(true)
   r:SetScript("OnEnter", K.Safe(function(self)
     if self.spell and GameTooltip and GameTooltip.SetSpellByID then
@@ -180,40 +209,89 @@ local function abilRow(i)
   W.abilRows[i] = r
   return r
 end
-local function paintAbilities(m)
+-- the abilities in the card's order. A fight against several named creatures (a council, a boss and its adds) is
+-- grouped by creature, the one that did the most first: { head = name } then its abilities
+function W.AbilityOrder(m)
   local list = L.Sorted(m)
-  for i, a in ipairs(list) do
-    local r = abilRow(i)
-    r.a = a
-    r.icon:SetTexture(abilityIcon(a))
-    r.name:SetText(W.AbilityName(a))
-    local main, more = W.AbilityLines(a, m)
-    r.main:SetText(main)
-    r.more:SetText(more)
-    local c = a.school and K.SCHOOL_COLOR[a.school]
-    if c then r.name:SetTextColor(c[1], c[2], c[3]) else r.name:SetTextColor(1, 0.82, 0) end
-    r.spell = a.kind ~= "melee" and a.id or nil
-    local can = P.CanTime(a)
-    r.on:SetShown(can)
-    r.act:SetShown(can)
-    if can then
-      local s = P.Ability(m, a)
-      r.on:SetChecked(not (s and s.off))
-      r.act:SetText(P.ActionWord(s and s.act) or "Action")
-    end
-    r:Show()
+  local by, names = {}, {}
+  for _, a in ipairs(list) do
+    local who = a.src or false
+    if not by[who] then by[who] = { sum = 0 }; names[#names + 1] = who end
+    table.insert(by[who], a)
+    by[who].sum = by[who].sum + math.max(a.hitSum or 0, a.total or 0)
   end
-  for i = #list + 1, #W.abilRows do W.abilRows[i]:Hide() end
-  W.abilChild:SetHeight(math.max(10, #list * 50))
+  if not m.boss or #names < 2 then return list end
+  table.sort(names, function(x, y)
+    if (x == false) ~= (y == false) then return y == false end
+    return by[x].sum > by[y].sum
+  end)
+  local out = {}
+  for _, who in ipairs(names) do
+    out[#out + 1] = { head = who or "Not placed on one of them" }
+    for _, a in ipairs(by[who]) do out[#out + 1] = a end
+  end
+  return out
+end
+local function paintAbilities(m)
+  local list = W.AbilityOrder(m)
+  W.abilHeads = W.abilHeads or {}
+  local y, rows, heads = 0, 0, 0
+  for _, a in ipairs(list) do
+    if a.head then
+      heads = heads + 1
+      local h = W.abilHeads[heads]
+      if not h then h = label(W.abilChild, "GameFontNormal"); h:SetWidth(RW); W.abilHeads[heads] = h end
+      h:ClearAllPoints()
+      h:SetPoint("TOPLEFT", 0, -y - 4)
+      h:SetText(a.head)
+      h:SetTextColor(1, 0.6, 0.84)
+      h:Show()
+      y = y + 24
+    else
+      rows = rows + 1
+      local r = abilRow(rows)
+      r:ClearAllPoints()
+      r:SetPoint("TOPLEFT", 0, -y)
+      y = y + 50
+      r.a = a
+      local mine = P.Ability(m, a)
+      r.icon:SetTexture(abilityIcon(a, mine))
+      r.name:SetText(mine and mine.label and (mine.label .. "  |cff808080(" .. W.AbilityName(a) .. ")|r") or W.AbilityName(a))
+      local main, more = W.AbilityLines(a, m)
+      r.main:SetText(main)
+      -- (your note for it leads the small line)
+      local note = mine and mine.note
+      r.more:SetText(note and ("|cffffffff" .. note .. "|r" .. (more ~= "" and ("  ·  " .. more) or "")) or more)
+      local c = a.school and K.SCHOOL_COLOR[a.school]
+      if c then r.name:SetTextColor(c[1], c[2], c[3]) else r.name:SetTextColor(1, 0.82, 0) end
+      r.spell = a.kind ~= "melee" and a.id or nil
+      local can = P.CanTime(a)
+      r.on:SetShown(can)
+      r.act:SetShown(can)
+      r.edit:SetShown(true)
+      if can then
+        r.on:SetChecked(not (mine and mine.off))
+        r.act:SetText(P.ActionWord(mine and mine.act) or "Action")
+      end
+      r:Show()
+    end
+  end
+  for i = rows + 1, #W.abilRows do W.abilRows[i]:Hide() end
+  for i = heads + 1, #W.abilHeads do W.abilHeads[i]:Hide() end
+  W.abilChild:SetHeight(math.max(10, y))
 end
 
 ----------------------------------------------------------------------------
 -- the Timeline view
 ----------------------------------------------------------------------------
-local HOWS = { { "time", "At a time" }, { "ability", "When an ability is cast" }, { "manual", "By hand (/ccombat phase)" } }
+local HOWS = { { "time", "At a time" }, { "ability", "When an ability is cast" }, { "adds", "When enemies appear" },
+  { "frames", "When the boss frames change" }, { "manual", "By hand (/ccombat phase)" } }
 local function phaseWords(m, ph)
   if ph.how == "time" then return "begins at " .. K.Clock(ph.at) end
   if ph.how == "manual" then return "begins by hand: /ccombat phase" end
+  if ph.how == "adds" then return "begins when enemies appear" end
+  if ph.how == "frames" then return "begins when the boss frames change" end
+  if ph.spell then return "begins when " .. ((C_Spell and K.Ask(C_Spell.GetSpellName, ph.spell)) or ("spell " .. ph.spell)) .. " is cast" end
   for _, a in ipairs(m.abil) do if a.k == ph.k then return "begins when " .. W.AbilityName(a) .. " is cast" end end
   return "begins with an ability no longer known"
 end
@@ -227,12 +305,12 @@ function W.TimelineLines(m)
       local s = P.Ability(m, a)
       local tm = L.Timer(a)
       local first = a.first and (a.first.n >= 2 or m.boss) and (a.first.min + a.first.max) / 2 or nil
-      rows[#rows + 1] = { at = first, name = (s and s.label) or W.AbilityName(a), act = s and s.act,
+      rows[#rows + 1] = { at = first, name = (s and s.label) or W.AbilityName(a), act = s and s.act, aim = s and s.aim,
         every = tm and tm.regular and tm.mid or nil, loose = tm ~= nil and not tm.regular, a = a }
     end
   end
   for _, ev in ipairs(p.events) do
-    if not ev.phase then rows[#rows + 1] = { at = ev.at, name = ev.name, act = ev.act, every = ev.every, ev = ev } end
+    if not ev.phase then rows[#rows + 1] = { at = ev.at, name = eventName(ev), act = ev.act, aim = ev.aim, every = ev.every, ev = ev } end
   end
   table.sort(rows, function(x, y)
     if (x.at == nil) ~= (y.at == nil) then return x.at ~= nil end
@@ -244,9 +322,25 @@ function W.TimelineLines(m)
     out[#out + 1] = { head = ph.name .. ": " .. phaseWords(m, ph), phase = ph }
     local sub = {}
     for _, ev in ipairs(p.events) do
-      if ev.phase == ph.id then sub[#sub + 1] = { at = ev.at, name = ev.name, act = ev.act, every = ev.every, ev = ev, inPhase = true } end
+      if ev.phase == ph.id then sub[#sub + 1] = { at = ev.at, name = eventName(ev), act = ev.act, aim = ev.aim, every = ev.every, ev = ev, inPhase = true } end
     end
-    table.sort(sub, function(x, y) return x.at < y.at end)
+    -- (the mob's abilities as they come in this phase, from what was learned inside it: read only here)
+    for _, a in ipairs(m.abil) do
+      local seg = a.ph and a.ph[ph.id] or nil
+      if seg and P.AbilityOn(m, a) then
+        local s = P.Ability(m, a)
+        local tm = L.TimerOf(seg.gaps)
+        local first = seg.first and seg.first.max - seg.first.min <= 6 and (seg.first.min + seg.first.max) / 2 or nil
+        if first or tm then
+          sub[#sub + 1] = { at = first, name = (s and s.label) or W.AbilityName(a), act = s and s.act, aim = s and s.aim, every = tm and tm.regular and tm.mid or nil,
+            loose = tm ~= nil and not tm.regular, a = a, inPhase = true, learned = true }
+        end
+      end
+    end
+    table.sort(sub, function(x, y)
+      if (x.at == nil) ~= (y.at == nil) then return x.at ~= nil end
+      return (x.at or 0) < (y.at or 0)
+    end)
     for _, r in ipairs(sub) do out[#out + 1] = r end
   end
   return out
@@ -262,9 +356,9 @@ local function timeRow(i)
   r.at:SetWidth(44)
   r.name = label(r, "GameFontHighlight")
   r.name:SetPoint("LEFT", 54, 0)
-  r.name:SetWidth(RW - 54 - 170)
+  r.name:SetWidth(RW - 54 - 216)
   r.every = label(r, "GameFontDisableSmall", "RIGHT")
-  r.every:SetPoint("RIGHT", -76, 0)
+  r.every:SetPoint("RIGHT", -122, 0)
   r.every:SetWidth(90)
   r.head = label(r, "GameFontNormal")
   r.head:SetPoint("LEFT", 0, 0)
@@ -272,12 +366,16 @@ local function timeRow(i)
   r.remove = button(r, "Remove", 70, function()
     local m = mob()
     if not m then return end
-    if r.line.phase then P.RemovePhase(m, r.line.phase.id)
+    if r.line.phase then P.RemovePhase(m, r.line.phase.id); W.Relearn(m)
     elseif r.line.ev then P.RemoveEvent(m, r.line.ev.id)
     elseif r.line.a then P.SetAbility(m, r.line.a, "off", true) end
     W.Refresh()
   end, "timeline: remove")
   r.remove:SetPoint("RIGHT", 0, 0)
+  r.edit = button(r, "Edit", 44, function()
+    if r.line.ev then W.EditEvent(r.line.ev) elseif r.line.a then W.EditAbility(r.line.a) end
+  end, "timeline: edit")
+  r.edit:SetPoint("RIGHT", r.remove, "LEFT", -2, 0)
   W.timeRows[i] = r
   return r
 end
@@ -286,19 +384,46 @@ local function paintTimeline(m)
   local v = W.vTime
   v.warn:Sync(); v.chat:Sync()
   v.lead:SetText(p.lead .. " s before")
+  -- (a timeline you were sent is read and run, not edited; yours can be sent while you are in a group)
+  local own = not m.shared
+  v.addEvent:SetShown(own); v.addPhase:SetShown(own)
+  -- (chat and sending are the raid leader's and assistants', a party's leader's; alone the tick is kept for later)
+  local speaks = own and (K.Leads() or not K.InGroup())
+  v.chat:SetShown(speaks); v.chat.label:SetShown(speaks)
+  local sends = own and K.InGroup() and (K.Leads() or not K.InRaid())
+  v.send:SetShown(sends)
+  v.auto:SetShown(sends); v.auto.label:SetShown(sends)
+  if sends then v.auto:Sync() end
+  local sentAt = K.Share.last[m.key]
+  local sent, from = K.Share.For(m.key)
+  local mineNewer = P.Has(m) and (p.edited or 0) > ((K.Share.Entry(m.key) or {}).when or 0)
+  if m.shared then v.note:SetText("Version " .. tostring(m.ver or 1) .. " from " .. tostring(m.from or "your group") .. ". It runs on your screen from the pull.")
+  elseif sent and (not P.Has(m) or (K.Settings().follow ~= false and not mineNewer)) then
+    v.note:SetText(tostring(from) .. "'s timeline runs for this. Yours runs again once you change it.")
+  elseif v.noteUntil and K.Now() < v.noteUntil then v.note:SetText(v.noteText or "")
+  elseif own and K.InRaid() and not K.Leads() then v.note:SetText("Only the raid's leader and assistants announce and send a timeline. Yours still warns you.")
+  elseif sends and sentAt and sentAt.state == "failed" then v.note:SetText("Version " .. sentAt.ver .. " did not go out: the game refused it. Send it again.")
+  elseif sends and sentAt and sentAt.state == "sending" then
+    v.note:SetText("Version " .. sentAt.ver .. (K.Share.waiting and " waits: the game takes no addon messages right now." or " is on its way."))
+  elseif sends and sentAt then v.note:SetText("Version " .. sentAt.ver .. " went out " .. K.Clock(K.Now() - sentAt.at) .. " ago.")
+  elseif sends and K.Settings().autoSend then v.note:SetText("Goes out after a change, at a ready check and to newcomers.")
+  else v.note:SetText("") end
   local lines = W.TimelineLines(m)
   for i, line in ipairs(lines) do
     local r = timeRow(i)
     r.line = line
     local head = line.head ~= nil
     r.head:SetShown(head); r.at:SetShown(not head); r.name:SetShown(not head); r.every:SetShown(not head)
-    r.remove:SetShown(not head or line.phase ~= nil)
+    local own = not m.shared
+    r.remove:SetShown(own and (not head or line.phase ~= nil) and not line.learned)
+    r.edit:SetShown(own and (line.ev ~= nil or (line.a ~= nil and not line.learned)))
     if head then
       r.head:SetText(line.head)
     else
       r.at:SetText(line.at and ((line.inPhase and "+" or "") .. K.Clock(line.at)) or "?")
       local act = P.ActionWord(line.act)
-      r.name:SetText((act and (act .. ": ") or "") .. line.name)
+      local aim = P.AimWord(line.aim)
+      r.name:SetText((aim and ("|cff80d0c8" .. aim .. "|r  ") or "") .. (act and (act .. ": ") or "") .. line.name)
       if line.ev then r.name:SetTextColor(1, 0.6, 0.84) else r.name:SetTextColor(1, 1, 1) end
       r.every:SetText(line.every and ("every " .. K.Secs(line.every) .. " s") or (line.loose and "no steady timer" or (line.a and not line.at and "not timed yet" or "once")))
     end
@@ -320,12 +445,81 @@ local function abilityOptions(m)
   return o
 end
 local function textOf(options, v) for _, o in ipairs(options) do if o[1] == v then return o[2] end end return options[1] and options[1][2] or "" end
+-- whom a line is for: everyone, a role, or a member of your group by name
+local function aimOptions(current)
+  local o = { { false, "Everyone" } }
+  for _, a in ipairs(P.AIMS) do o[#o + 1] = { a[1], a[2] } end
+  local names, have = {}, {}
+  local raid = K.InRaid()
+  for i = 1, raid and 40 or 5 do
+    local unit = raid and ("raid" .. i) or (i == 5 and "player" or ("party" .. i))
+    local n = K.Ask(UnitName, unit)
+    if type(n) == "string" and n ~= "" and not have[n] then have[n] = true; names[#names + 1] = n end
+  end
+  -- (someone it is already for who is not here now stays choosable)
+  local was = type(current) == "string" and current:match("^p:(.+)$")
+  if was and not have[was] then names[#names + 1] = was end
+  table.sort(names)
+  for _, n in ipairs(names) do o[#o + 1] = { "p:" .. n, n } end
+  return o
+end
+-- an ability of the mob in the editor: your name for it, its action, whom it is for (its timing is learned, not typed)
+function W.EditAbility(a)
+  local e, m = W.editor, mob()
+  if not m then return end
+  local s = P.Ability(m, a)
+  W.view = "time" -- (the editor lives on the Timeline view)
+  e.mode = "ability"
+  e.draft = { act = s and s.act or false, aim = s and s.aim or false, a = a, how = "time", phase = false }
+  e.name:SetText(s and s.label or "")
+  local icon = s and s.icon
+  e.idBox:SetText(type(icon) == "number" and tostring(icon) or (type(icon) == "string" and ("item " .. icon:match("%d+")) or ""))
+  e.noteBox:SetText(s and s.note or "")
+  e.time:SetText(""); e.every:SetText("")
+  e.note:SetText("")
+  e:Show()
+  W.Refresh()
+  e.name:SetFocus()
+end
 local function showEditor(mode)
   local e, m = W.editor, mob()
   if not m then return end
   e.mode = mode
-  e.draft = { phase = false, act = false, how = "time", k = (abilityOptions(m)[1] or {})[1] }
+  e.draft = { phase = false, act = false, aim = false, how = "time", k = (abilityOptions(m)[1] or {})[1] }
   e.name:SetText(""); e.time:SetText(""); e.every:SetText("")
+  e.note:SetText("")
+  e:Show()
+  W.Refresh()
+  e.name:SetFocus()
+end
+-- your phases changed: the last pull is learned again, stretch by stretch, so the timers split at once
+function W.Relearn(m)
+  if m.shared or type(m.lastPull) ~= "table" then return end
+  L.Replay(m, P.Cuts(m, m.lastPull.lines))
+end
+-- a new event at a time already known (a mark of the last pull)
+function W.NewEventAt(t, name)
+  local e = W.editor
+  if not mob() then return end
+  e.mode = "event"
+  e.draft = { phase = false, act = false, aim = false, how = "time" }
+  e.name:SetText(name or "")
+  e.time:SetText(K.Clock(t))
+  e.every:SetText("")
+  e.note:SetText("")
+  e:Show()
+  W.Refresh()
+  e.name:SetFocus()
+end
+-- an event of yours back in the editor, to change it
+function W.EditEvent(ev)
+  local e, m = W.editor, mob()
+  if not m then return end
+  e.mode = "event"
+  e.draft = { phase = ev.phase or false, act = ev.act or false, aim = ev.aim or false, how = "time", editing = ev.id }
+  e.name:SetText(ev.name or "")
+  e.time:SetText(K.Clock(ev.at))
+  e.every:SetText(ev.every and tostring(ev.every) or "")
   e.note:SetText("")
   e:Show()
   W.Refresh()
@@ -336,36 +530,156 @@ local function saveEditor()
   if not m then return end
   local d = e.draft
   local ok, why
-  if e.mode == "event" then
+  if e.mode == "ability" then
+    local label = e.name:GetText():gsub("^%s+", ""):gsub("%s+$", "")
+    -- the id box: for an ability with no spell of its own, that spell (it takes its name, icon and tooltip, and joins
+    -- what the meter knows of it); for one that has a spell, only the icon. "item 123" is an item's icon
+    local idText = e.idBox:GetText():gsub("^%s+", ""):gsub("%s+$", ""):lower()
+    local a = d.a
+    local item = tonumber(idText:match("^item%s+(%d+)$"))
+    local spell = tonumber(idText)
+    if idText ~= "" and not item and not spell then e.note:SetText("A spell id like 12345, or item 12345.") return end
+    if spell and not a.id and a.kind ~= "melee" then
+      if not (C_Spell and K.Ask(C_Spell.GetSpellName, spell)) then e.note:SetText("No spell " .. spell .. ".") return end
+      a = L.Tie(m, a, spell)
+      spell = nil
+    end
+    local note = e.noteBox:GetText():gsub("^%s+", ""):gsub("%s+$", "")
+    P.SetAbility(m, a, "label", label ~= "" and label:sub(1, 60) or nil)
+    P.SetAbility(m, a, "act", d.act or nil)
+    P.SetAbility(m, a, "aim", d.aim or nil)
+    P.SetAbility(m, a, "icon", (item and ("i:" .. item)) or spell or nil)
+    P.SetAbility(m, a, "note", note ~= "" and note:sub(1, 80) or nil)
+    ok = true
+  elseif e.mode == "event" then
     local every = e.every:GetText()
-    ok, why = P.AddEvent(m, { name = e.name:GetText(), at = P.ParseTime(e.time:GetText()), act = d.act or nil, phase = d.phase or nil,
-      every = every ~= "" and (tonumber(every) or -1) or nil })
+    local fields = { name = e.name:GetText(), at = P.ParseTime(e.time:GetText()), act = d.act or nil, phase = d.phase or nil,
+      aim = d.aim or nil, every = every ~= "" and (tonumber(every) or -1) or nil }
+    if d.editing then ok, why = P.UpdateEvent(m, d.editing, fields) else ok, why = P.AddEvent(m, fields) end
   else
     ok, why = P.AddPhase(m, { name = e.name:GetText(), how = d.how, at = P.ParseTime(e.time:GetText()), k = d.how == "ability" and d.k or nil })
   end
   if not ok then e.note:SetText(why) return end
+  if e.mode == "phase" then W.Relearn(m) end
   e:Hide()
   W.Refresh()
 end
 local function paintEditor(m)
   local e = W.editor
   if not e:IsShown() then return end
-  local d, event = e.draft, e.mode == "event"
-  e.title:SetText(event and "New event" or "New phase")
+  local d, event, abil = e.draft, e.mode == "event", e.mode == "ability"
+  e.title:SetText(abil and ("Your name for " .. W.AbilityName(d.a)) or event and (d.editing and "Change event" or "New event") or "New phase")
   e.timeLabel:SetText(event and "Time" or "At")
-  local byTime = event or d.how == "time"
+  local byTime = event or (not abil and d.how == "time")
   e.time:SetShown(byTime); e.timeLabel:SetShown(byTime)
   e.every:SetShown(event); e.everyLabel:SetShown(event)
-  e.phase:SetShown(event); e.act:SetShown(event)
-  e.how:SetShown(not event)
-  e.abil:SetShown(not event and d.how == "ability")
-  if event then
+  e.phase:SetShown(event); e.act:SetShown(event or (abil and P.CanTime(d.a))); e.aim:SetShown(event or (abil and P.CanTime(d.a)))
+  e.idBox:SetShown(abil); e.idLabel:SetShown(abil); e.noteBox:SetShown(abil); e.noteLabel:SetShown(abil)
+  if abil then e.idLabel:SetText((d.a.id or d.a.kind == "melee") and "Icon: spell id" or "Its spell id") end
+  e.how:SetShown(not event and not abil)
+  e.abil:SetShown(not event and not abil and d.how == "ability")
+  if event or abil then
     e.phase:SetText(textOf(phaseOptions(m), d.phase))
     e.act:SetText(P.ActionWord(d.act or nil) or "No action")
+    e.aim:SetText("For: " .. (P.AimWord(d.aim or nil) or "Everyone"))
+    -- (an ability has no phase to choose: its buttons start at the left)
+    e.act:ClearAllPoints()
+    if abil then e.act:SetPoint("TOPLEFT", 0, -38) else e.act:SetPoint("LEFT", e.phase, "RIGHT", 4, 0) end
   else
     e.how:SetText(textOf(HOWS, d.how))
     e.abil:SetText(textOf(abilityOptions(m), d.k))
   end
+end
+
+----------------------------------------------------------------------------
+-- the Last pull view: what happened, in order: each cast at its time, your marks, phases, who died. For going over
+-- a wipe: give a cast an action, turn a mark into an event
+----------------------------------------------------------------------------
+local function abilityByK(m, k)
+  for _, a in ipairs(m.abil) do if a.k == k then return a end end
+end
+local function lastRow(i)
+  local r = W.lastRows[i]
+  if r then return r end
+  r = CreateFrame("Frame", nil, W.lastChild)
+  r:SetSize(RW, 22)
+  r:SetPoint("TOPLEFT", 0, -(i - 1) * 24)
+  r.at = label(r, "GameFontHighlight", "RIGHT")
+  r.at:SetPoint("LEFT", 0, 0)
+  r.at:SetWidth(44)
+  r.text = label(r, "GameFontHighlight")
+  r.text:SetPoint("LEFT", 54, 0)
+  r.text:SetWidth(RW - 54 - 120)
+  r.go = button(r, "", 110, function(self)
+    local m = mob()
+    local line = r.line
+    if not (m and line) then return end
+    if line.mark or line.adds or line.frames or line.wide then
+      W.view = "time"
+      W.Refresh()
+      W.NewEventAt(line.t, (line.adds and "Adds") or (line.frames and "Boss change") or (line.wide and ((K.School(line.school) or "Raid") .. " damage"))
+        or (line.mark ~= "Mark" and line.mark) or "")
+    elseif line.k then
+      local a = abilityByK(m, line.k)
+      if a then
+        choose(self, actionOptions(), function() local s = P.Ability(m, a); return s and s.act or false end,
+          function(v) P.SetAbility(m, a, "act", v or nil) end)
+      end
+    end
+  end, "last pull: a line's button")
+  r.go:SetPoint("RIGHT", 0, 0)
+  W.lastRows[i] = r
+  return r
+end
+local function paintLast(m)
+  local lp = type(m.lastPull) == "table" and m.lastPull or nil
+  local lines = lp and lp.lines or {}
+  local v = W.vLast
+  if not lp then
+    v.head:SetText("No pull kept yet. After the next fight with it, what happened shows here in order.")
+  else
+    local what = lp.kill and "Kill" or (m.boss and "Wipe" or "Fight")
+    local dead = 0
+    for _, l in ipairs(lines) do if l.dead then dead = dead + 1 end end
+    local others = 0
+    for _ in pairs(lp.from or {}) do others = others + 1 end
+    v.head:SetText(what .. " after " .. K.Clock(lp.dur) .. (dead > 0 and (", " .. dead .. (dead == 1 and " death" or " deaths")) or "")
+      .. (others > 0 and (", with what " .. others .. (others == 1 and " other saw" or " others saw")) or "")
+      .. ". Mark a moment with /ccombat mark or its key.")
+  end
+  for i, line in ipairs(lines) do
+    local r = lastRow(i)
+    r.line = line
+    r.at:SetText(K.Clock(line.t))
+    local a = line.k and abilityByK(m, line.k) or nil
+    if line.dead then
+      r.text:SetText(line.dead .. " died" .. (line.amount and (" (" .. K.Amount(line.amount) .. " " .. (K.School(line.school) or "damage") .. ")") or ""))
+      r.text:SetTextColor(0.88, 0.36, 0.33); r.go:Hide()
+    elseif line.wide then
+      r.text:SetText((K.School(line.school) or "Damage") .. " hit " .. line.wide .. " of you for ~" .. K.Amount(line.avg)
+        .. (line.times > 1 and (", " .. line.times .. " times over " .. K.Secs(line.over) .. " s") or "") .. ", no cast seen")
+      r.text:SetTextColor(0.31, 0.82, 0.77)
+      r.go:SetText("Make event"); r.go:Show()
+    elseif line.phase then
+      r.text:SetText("Phase: " .. line.phase); r.text:SetTextColor(1, 0.82, 0); r.go:Hide()
+    elseif line.mark then
+      r.text:SetText(line.mark == "Mark" and "Your mark" or ("Your mark: " .. line.mark)); r.text:SetTextColor(1, 0.6, 0.84)
+      r.go:SetText("Make event"); r.go:Show()
+    elseif line.adds or line.frames then
+      r.text:SetText(line.adds and ((line.adds == true and "Enemies" or (line.adds .. " enemies")) .. " appeared") or "The boss frames changed")
+      r.text:SetTextColor(0.31, 0.82, 0.77)
+      r.go:SetText("Make event"); r.go:Show()
+    else
+      local s = a and P.Ability(m, a) or nil
+      local name = a and ((s and s.label) or W.AbilityName(a)) or "An ability no longer kept"
+      r.text:SetText(name .. (line.n > 1 and ("  x" .. line.n) or "")); r.text:SetTextColor(1, 1, 1)
+      r.go:SetShown(a ~= nil and P.CanTime(a))
+      r.go:SetText(P.ActionWord(s and s.act) or "Action")
+    end
+    r:Show()
+  end
+  for i = #lines + 1, #W.lastRows do W.lastRows[i]:Hide() end
+  W.lastChild:SetHeight(math.max(10, #lines * 24))
 end
 
 ----------------------------------------------------------------------------
@@ -374,6 +688,10 @@ end
 local WHERE = { { "always", "Always" }, { "instance", "In dungeons and raids" }, { "boss", "Boss fights only" }, { "never", "Never" } }
 local WHO = { { "focus", "My target, focus, bosses and elites" }, { "all", "Everything nearby" } }
 local ROWS = { { 3, "3" }, { 5, "5" }, { 8, "8" } }
+local CHAT_WHAT = { { "act", "Lines with an action, and phases" }, { "mine", "My own events and phases" }, { "all", "Everything on the timeline" } }
+local CHAT_CHAN = { { "RAID", "Raid chat" }, { "RAID_WARNING", "Raid warning" } }
+local CHAT_GAP = { { 0, "No gap" }, { 3, "3 s" }, { 5, "5 s" }, { 10, "10 s" } }
+local ROLES = { { "auto", "What the game says" }, { "tank", "Tank" }, { "healer", "Healer" }, { "dps", "Damage dealer" } }
 local function buildOptions(v)
   local s = K.Settings
   v.items = {}
@@ -408,19 +726,40 @@ local function buildOptions(v)
     K.Strip.Refresh()
     W.Refresh()
   end, "options: move the overlay")
-  move:SetPoint("TOPLEFT", 0, y - 4)
+  move:SetPoint("TOPLEFT", 250, y + 24)
   move.Sync = function(self) self:SetText(s().locked and "Move the overlay" or "Lock the overlay") end
   v.items[#v.items + 1] = move
-  y = y - 40
+  local sample = button(v, "Show a sample", 110, function() K.Strip.Demo() end, "options: a sample")
+  sample:SetPoint("LEFT", move, "RIGHT", 6, 0)
+  y = y - 10
+  h = label(v, "GameFontNormal"); h:SetPoint("TOPLEFT", 0, y); h:SetText("Telling the group's chat (raid leader and assistants only)")
+  y = y - 22
+  row("What is said", CHAT_WHAT, "chatWhat")
+  row("In a raid, as", CHAT_CHAN, "chatChannel", 120)
+  row("Between two lines", CHAT_GAP, "chatGap", 80)
+  y = y - 8
   h = label(v, "GameFontNormal"); h:SetPoint("TOPLEFT", 0, y); h:SetText("Everything else")
   y = y - 22
   check("A sound with a timeline's warning", "sound")
   check("A chat line after a fight that taught something", "say")
   check("Minimap button", "minimap", function() if K.Minimap then K.Minimap.Update() end end)
+  row("My role, for aimed lines", ROLES, "role", 160)
+  check("Take timelines my group sends me", "takeShared")
+  check("Follow a timeline my leader sends over my own", "follow")
+  check("Send what my game saw of a boss pull to my raid's leaders", "pool")
+  local got = button(v, "", 230, function() K.Share.ForgetAll(); W.key = nil; W.Refresh() end, "options: forget received timelines")
+  got:SetPoint("TOPLEFT", 250, y + 24)
+  got.Sync = function(self)
+    local n = K.Share.Count()
+    self:SetText("Forget " .. n .. " received " .. (n == 1 and "timeline" or "timelines"))
+    self:SetShown(n > 0)
+  end
+  v.items[#v.items + 1] = got
   local all = button(v, "Forget everything learned", 190, function()
     if StaticPopup_Show then StaticPopup_Show("CUTECOMBAT_FORGET_ALL") end
   end, "options: forget all")
   all:SetPoint("TOPLEFT", 0, y - 8)
+  v:SetHeight(48 - y)
   if StaticPopupDialogs then
     StaticPopupDialogs.CUTECOMBAT_FORGET_ALL = {
       text = "Forget every mob and boss Cute Combat has learned, and your timelines for them?", button1 = YES or "Yes", button2 = NO or "No",
@@ -434,7 +773,7 @@ end
 -- the frame
 ----------------------------------------------------------------------------
 local FILTERS = { { "all", "All" }, { "boss", "Bosses" }, { "elite", "Elites" }, { "plan", "Mine" } }
-local VIEWS = { { "abil", "Abilities" }, { "time", "Timeline" }, { "opt", "Options" } }
+local VIEWS = { { "abil", "Abilities" }, { "time", "Timeline" }, { "last", "Last pull" }, { "opt", "Options" } }
 local function build()
   local f = CreateFrame("Frame", "CuteCombatWindow", UIParent, "BasicFrameTemplateWithInset")
   W.frame = f
@@ -481,15 +820,38 @@ local function build()
   W.where = label(f, "GameFontDisableSmall"); W.where:SetPoint("TOPLEFT", W.who, "BOTTOMLEFT", 0, -2); W.where:SetWidth(RW)
   W.viewButtons = {}
   for i, vw in ipairs(VIEWS) do
-    local b = button(f, vw[2], 90, function() W.view = vw[1]; W.Refresh() end, "a view")
-    if i < 3 then b:SetPoint("TOPLEFT", RX + (i - 1) * 94, -84) else b:SetPoint("TOPRIGHT", -12, -84) end
+    local b = button(f, vw[2], 80, function() W.view = vw[1]; W.Refresh() end, "a view")
+    if i < 4 then b:SetPoint("TOPLEFT", RX + (i - 1) * 84, -84) else b:SetPoint("TOPRIGHT", -12, -84) end
     b.key = vw[1]
     W.viewButtons[i] = b
   end
+  -- (asked once more: it takes the mob's card and your timeline for it)
+  local function forgetNow(key)
+    if not key then return end
+    if K.DB().mobs[key] then L.Forget(K.DB(), key) else K.Share.DB()[key] = nil end
+    if W.key == key then W.key = nil end
+    W.Refresh()
+  end
+  W.ForgetNow = forgetNow
+  if StaticPopupDialogs then
+    StaticPopupDialogs.CUTECOMBAT_FORGET_ONE = {
+      text = "Forget %s? Its card and your timeline for it go.", button1 = YES or "Yes", button2 = NO or "No",
+      OnAccept = K.Safe(function(_, key) forgetNow(key) end, "forget one"),
+      timeout = 0, whileDead = true, hideOnEscape = true,
+    }
+  end
   W.forget = button(f, "Forget this one", 120, function()
-    if W.key then L.Forget(K.DB(), W.key); W.key = nil; W.Refresh() end
+    local m = mob()
+    if not m then return end
+    if type(StaticPopup_Show) == "function" and StaticPopupDialogs then
+      -- (the key rides along as the dialog's data: the answer is for the one asked about, whatever is chosen by then)
+      StaticPopup_Show("CUTECOMBAT_FORGET_ONE", m.name, nil, W.key)
+    else
+      forgetNow(W.key)
+    end
   end, "forget")
-  W.forget:SetPoint("TOPLEFT", RX + 2 * 94 + 10, -84)
+  W.forget:SetSize(112, 22)
+  W.forget:SetPoint("TOPLEFT", RX + 3 * 84 + 4, -84)
   W.empty = label(f, "GameFontDisable")
   W.empty:SetPoint("TOPLEFT", RX, -120)
   W.empty:SetWidth(RW)
@@ -515,16 +877,34 @@ local function build()
   vt.chat:SetPoint("TOPLEFT", 96, 2)
   vt.lead = button(vt, "", 96, function(self)
     choose(self, { { 3, "3 s before" }, { 5, "5 s before" }, { 8, "8 s before" }, { 10, "10 s before" } },
-      function() return plan().lead end, function(v) plan().lead = v end)
+      function() return plan().lead end, function(v) plan().lead = v; local m = mob(); if m and not m.shared then P.Touch(m) end end)
   end, "timeline: lead")
   vt.lead:SetPoint("TOPLEFT", 250, 2)
   vt.addEvent = button(vt, "Add event", 86, function() showEditor("event") end, "timeline: add event")
   vt.addEvent:SetPoint("TOPRIGHT", -112, 2)
   vt.addPhase = button(vt, "Add phase", 86, function() showEditor("phase") end, "timeline: add phase")
   vt.addPhase:SetPoint("TOPRIGHT", -22, 2)
+  vt.send = button(vt, "Send to group", 110, function()
+    local m = mob()
+    if not m then return end
+    local ok, n = K.Share.Send(m)
+    vt.noteText = (not ok) and n or nil
+    vt.noteUntil = (not ok) and (K.Now() + 8) or nil
+    W.Refresh()
+  end, "timeline: send")
+  vt.send:SetPoint("TOPLEFT", 0, -24)
+  vt.auto = tick(vt, "By itself", function() return K.Settings().autoSend end, function(v)
+    K.Settings().autoSend = v
+    local m = mob()
+    if v and m and not m.shared and P.Has(m) then K.Share.Changed(m) end
+  end, "timeline: send by itself")
+  vt.auto:SetPoint("TOPLEFT", 114, -23)
+  vt.note = label(vt, "GameFontDisableSmall")
+  vt.note:SetPoint("TOPLEFT", 0, -50)
+  vt.note:SetWidth(RW)
   local ts = CreateFrame("ScrollFrame", "CuteCombatTimeline", vt, "UIPanelScrollFrameTemplate")
-  ts:SetPoint("TOPLEFT", 0, -28)
-  ts:SetPoint("BOTTOMRIGHT", -22, 62)
+  ts:SetPoint("TOPLEFT", 0, -66)
+  ts:SetPoint("BOTTOMRIGHT", -22, 86)
   W.timeChild = CreateFrame("Frame", nil, ts)
   W.timeChild:SetSize(RW, 10)
   ts:SetScrollChild(W.timeChild)
@@ -532,7 +912,7 @@ local function build()
   W.editor = e
   e:SetPoint("BOTTOMLEFT", 0, 0)
   e:SetPoint("BOTTOMRIGHT", -22, 0)
-  e:SetHeight(58)
+  e:SetHeight(82)
   e:Hide()
   e.title = label(e, "GameFontNormalSmall"); e.title:SetPoint("TOPLEFT", 0, 0)
   e.note = label(e, "GameFontRedSmall" ); e.note:SetPoint("TOPLEFT", 90, 0); e.note:SetWidth(RW - 90)
@@ -550,6 +930,48 @@ local function build()
     choose(self, actionOptions(), function() return e.draft.act end, function(v) e.draft.act = v end)
   end, "editor: action")
   e.act:SetPoint("LEFT", e.phase, "RIGHT", 4, 0)
+  -- for whom: everyone, a role or one member (one choice); or a rotation, members ticked in the order they take it
+  e.aim = button(e, "", 150, function(self)
+    local d = e.draft
+    local options = aimOptions(d.aim)
+    if not (type(MenuUtil) == "table" and type(MenuUtil.CreateContextMenu) == "function") then
+      choose(self, options, function() return d.aim end, function(v) d.aim = v end)
+      return
+    end
+    MenuUtil.CreateContextMenu(self, function(_, root)
+      for _, o in ipairs(options) do
+        local make = root.CreateRadio or root.CreateCheckbox
+        make(root, o[2], function() return d.aim == o[1] end, K.Safe(function() d.aim = o[1]; W.Refresh() end, "editor: for whom"))
+      end
+      local names = {}
+      for _, o in ipairs(options) do
+        local n = type(o[1]) == "string" and o[1]:match("^p:(.+)$")
+        if n then names[#names + 1] = n end
+      end
+      -- (members of a rotation who are not here now stay tickable)
+      for _, n in ipairs(P.Rotation(d.aim) or {}) do
+        local have = false
+        for _, x in ipairs(names) do if x == n then have = true end end
+        if not have then names[#names + 1] = n end
+      end
+      if #names < 2 or not root.CreateCheckbox then return end
+      if root.CreateDivider then root:CreateDivider() end
+      if root.CreateTitle then root:CreateTitle("Or in turn, in the order you tick") end
+      for _, n in ipairs(names) do
+        root:CreateCheckbox(n, function()
+          for _, x in ipairs(P.Rotation(d.aim) or {}) do if x == n then return true end end
+          return false
+        end, K.Safe(function()
+          local rot, was = P.Rotation(d.aim) or {}, false
+          for i = #rot, 1, -1 do if rot[i] == n then table.remove(rot, i); was = true end end
+          if not was then rot[#rot + 1] = n end
+          d.aim = #rot > 0 and ("r:" .. table.concat(rot, ",")) or false
+          W.Refresh()
+        end, "editor: a rotation"))
+      end
+    end)
+  end, "editor: for whom")
+  e.aim:SetPoint("LEFT", e.act, "RIGHT", 4, 0)
   e.how = button(e, "", 170, function(self)
     choose(self, HOWS, function() return e.draft.how end, function(v) e.draft.how = v end)
   end, "editor: how a phase begins")
@@ -559,17 +981,40 @@ local function build()
     if m and #abilityOptions(m) > 0 then choose(self, abilityOptions(m), function() return e.draft.k end, function(v) e.draft.k = v end) end
   end, "editor: the ability")
   e.abil:SetPoint("LEFT", e.how, "RIGHT", 4, 0)
+  e.idLabel = label(e, "GameFontDisableSmall"); e.idLabel:SetPoint("LEFT", e.name, "RIGHT", 10, 0)
+  e.idBox = edit(e, 70, 12); e.idBox:SetPoint("LEFT", e.idLabel, "RIGHT", 8, 0)
+  e.noteLabel = label(e, "GameFontDisableSmall"); e.noteLabel:SetPoint("TOPLEFT", 0, -66); e.noteLabel:SetText("Note")
+  e.noteBox = edit(e, 250, 80); e.noteBox:SetPoint("LEFT", e.noteLabel, "RIGHT", 10, 0)
   e.cancel = button(e, "Cancel", 64, function() e:Hide(); W.Refresh() end, "editor: cancel")
   e.cancel:SetPoint("BOTTOMRIGHT", 0, 0)
   e.save = button(e, "Save", 64, saveEditor, "editor: save")
   e.save:SetPoint("RIGHT", e.cancel, "LEFT", -4, 0)
   e.name:SetScript("OnEnterPressed", K.Safe(saveEditor, "editor: save"))
 
-  local vo = CreateFrame("Frame", nil, f)
-  vo:SetPoint("TOPLEFT", RX, -114)
-  vo:SetPoint("BOTTOMRIGHT", -10, 12)
-  W.vOpt = vo
+  local vl = CreateFrame("Frame", nil, f)
+  vl:SetPoint("TOPLEFT", RX, -114)
+  vl:SetPoint("BOTTOMRIGHT", -10, 12)
+  W.vLast = vl
+  vl.head = label(vl, "GameFontDisableSmall")
+  vl.head:SetPoint("TOPLEFT", 0, -2)
+  vl.head:SetWidth(RW)
+  local lsc = CreateFrame("ScrollFrame", "CuteCombatLastPull", vl, "UIPanelScrollFrameTemplate")
+  lsc:SetPoint("TOPLEFT", 0, -22)
+  lsc:SetPoint("BOTTOMRIGHT", -22, 0)
+  W.lastChild = CreateFrame("Frame", nil, lsc)
+  W.lastChild:SetSize(RW, 10)
+  lsc:SetScrollChild(W.lastChild)
+
+  -- (the options are longer than the window: they scroll, as the lists do)
+  local vos = CreateFrame("ScrollFrame", "CuteCombatOptions", f, "UIPanelScrollFrameTemplate")
+  vos:SetPoint("TOPLEFT", RX, -114)
+  vos:SetPoint("BOTTOMRIGHT", -32, 12)
+  local vo = CreateFrame("Frame", nil, vos)
+  vo:SetSize(RW, 10)
+  vos:SetScrollChild(vo)
+  W.vOpt = vos
   buildOptions(vo)
+  vos.items = vo.items
 end
 
 local function mobRow(i)
@@ -607,13 +1052,14 @@ function W.Refresh(key)
   if not f:IsShown() then return end
   local db = K.DB()
   local mobs = sortedMobs()
-  if not (W.key and db.mobs[W.key]) then W.key = mobs[1] and mobs[1].key or nil end
+  if not (W.key and mob()) then W.key = mobs[1] and mobs[1].key or nil end
   for i, m in ipairs(mobs) do
     local r = mobRow(i)
     r.key = m.key
     r.name:SetText(m.name)
     local sub = mobLine(m)
-    r.sub:SetText((sub ~= "" and (sub .. ", ") or "") .. m.pulls .. (m.pulls == 1 and " pull" or " pulls") .. (P.Has(m) and ", your timeline" or ""))
+    if m.shared then r.sub:SetText("Timeline from " .. tostring(m.from or "your group"))
+    else r.sub:SetText((sub ~= "" and (sub .. ", ") or "") .. m.pulls .. (m.pulls == 1 and " pull" or " pulls") .. (P.Has(m) and ", your timeline" or "")) end
     r.sel:SetShown(m.key == W.key)
     r:Show()
   end
@@ -624,9 +1070,16 @@ function W.Refresh(key)
 
   local m = mob()
   local opt = W.view == "opt"
+  -- (a timeline you were sent has no abilities of its own to show)
+  if m and m.shared and (W.view == "abil" or W.view == "last") then W.view = "time" end
+  for _, b in ipairs(W.viewButtons) do
+    if b.key == "abil" or b.key == "last" then b:SetShown(not (m and m.shared)) end
+    if b.key == W.view then b:LockHighlight() else b:UnlockHighlight() end
+  end
   W.vOpt:SetShown(opt)
   W.vAbil:SetShown(not opt and W.view == "abil" and m ~= nil)
   W.vTime:SetShown(not opt and W.view == "time" and m ~= nil)
+  W.vLast:SetShown(not opt and W.view == "last" and m ~= nil)
   W.empty:SetShown(not opt and not m)
   W.forget:SetShown(not opt and m ~= nil)
   if opt then
@@ -639,6 +1092,12 @@ function W.Refresh(key)
     return
   end
   W.name:SetText(m.name)
+  if m.shared then
+    W.who:SetText("A timeline from " .. tostring(m.from or "your group") .. ", version " .. tostring(m.ver or 1) .. ". You have not fought this yet.")
+    W.where:SetText("")
+    paintTimeline(m); paintEditor(m)
+    return
+  end
   local who = mobLine(m)
   local seen = m.pulls .. (m.pulls == 1 and " pull" or " pulls") .. ", " .. K.Clock(m.secs) .. " watched"
   W.who:SetText(who ~= "" and (who .. DOT .. seen) or seen)
@@ -646,7 +1105,7 @@ function W.Refresh(key)
   if m.zone then where[#where + 1] = m.sub and (m.zone .. ", " .. m.sub) or m.zone end
   if m.biomes and #m.biomes > 0 then where[#where + 1] = table.concat(m.biomes, ", ") end
   W.where:SetText(table.concat(where, "  ·  "))
-  if W.view == "abil" then paintAbilities(m) else paintTimeline(m); paintEditor(m) end
+  if W.view == "abil" then paintAbilities(m) elseif W.view == "last" then paintLast(m) else paintTimeline(m); paintEditor(m) end
 end
 
 function W.Open(key, view)

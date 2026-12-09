@@ -22,9 +22,23 @@ function H:Init()
     action = plain(action)
     if action == nil or K.IsSecret(amount) or K.IsSecret(school) then s.secret = s.secret + 1 return end
     s.plain = s.plain + 1
-    if action ~= "WOUND" or type(amount) ~= "number" or amount <= 0 then return end
     local who = K.Ask(UnitGUID, unit)
-    K.Fight.Hit({ at = K.Now(), who = type(who) == "string" and who or unit, amount = amount,
-                  school = (type(school) == "number" and school > 0) and school or 1, crit = plain(flag) == "CRITICAL" })
+    who = type(who) == "string" and who or unit
+    -- (a swing that did not land: kept for a creature's swing time and how often it is avoided)
+    if action == "MISS" or action == "DODGE" or action == "PARRY" or action == "BLOCK" then
+      K.Fight.Avoid({ at = K.Now(), who = who, how = action })
+      return
+    end
+    local f = plain(flag)
+    -- (a wound of nothing is a swing that was wholly absorbed, blocked or resisted, or one the game shows as a miss:
+    -- a physical one still counts as a swing, for the swing time)
+    if action == "WOUND" and type(amount) == "number" and amount <= 0 and (type(school) ~= "number" or school <= 1) then
+      local how = (f == "BLOCK" and "BLOCK") or (f == "ABSORB" and "ABSORB") or (f == "RESIST" and nil) or "MISS"
+      if how then K.Fight.Avoid({ at = K.Now(), who = who, how = how }) end
+      return
+    end
+    if action ~= "WOUND" or type(amount) ~= "number" or amount <= 0 then return end
+    K.Fight.Hit({ at = K.Now(), who = who, amount = amount, school = (type(school) == "number" and school > 0) and school or 1,
+                  crit = f == "CRITICAL", flag = type(f) == "string" and f ~= "" and f or nil })
   end)
 end

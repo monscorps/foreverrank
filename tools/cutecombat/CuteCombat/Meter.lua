@@ -28,7 +28,7 @@ function M.Read()
     if K.IsSecret(src) or K.IsSecret(src.sourceGUID) or K.IsSecret(src.totalAmount) then out.secret = true
     else
       local detail = K.Call(DM.GetCombatSessionSourceFromType, S, T, src.sourceGUID, plain(src.sourceCreatureID))
-      local spells = type(detail) == "table" and not K.IsSecret(detail) and detail.combatSpells or nil
+      local spells = (not K.IsSecret(detail)) and type(detail) == "table" and detail.combatSpells or nil
       if K.IsSecret(spells) then out.secret = true
       elseif type(spells) == "table" then
         for _, sp in ipairs(spells) do
@@ -46,6 +46,9 @@ function M.Read()
             end
             e.total = e.total + total
             e.targets = e.targets + 1
+            -- (how much of it each member took: whose swing was it, Melee.lua)
+            local who = plain(src.sourceGUID)
+            if type(who) == "string" then e.by = e.by or {}; e.by[who] = (e.by[who] or 0) + total end
             if plain(sp.isAvoidable) == true then e.avoidable = true end
             if plain(sp.isDeadly) == true then e.deadly = true end
           end
@@ -58,7 +61,7 @@ function M.Read()
   local meleeName = C_Spell and K.Ask(C_Spell.GetSpellName, K.Join.MELEE) or nil
   for _, e in ipairs(out.spells) do
     local info = C_Spell and K.Call(C_Spell.GetSpellInfo, e.id)
-    if type(info) == "table" and not K.IsSecret(info) then
+    if not K.IsSecret(info) and type(info) == "table" then
       local ms, name = plain(info.castTime), plain(info.name)
       e.cast = type(ms) == "number" and ms / 1000 or 0
       if type(name) == "string" and name ~= "" then e.name = name end
