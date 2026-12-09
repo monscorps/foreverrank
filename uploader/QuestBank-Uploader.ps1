@@ -5,9 +5,11 @@
 # /reload), uploads the parts of it that hold no name: what was noted about quests, NPCs, places, drops,
 # items, spells and XP, the client's diagnostics and errors (Get-UploadText below; the same list as the
 # site's own). Characters, their bank, plans and settings never leave this PC, nor does Cute.lua (your
-# guild's roster). Once a day it fetches the finds the site merged (what two players' files agree on) into
-# the QuestBank_Finds addon, as numbers and short titles only. Nothing else is read or sent, nothing runs
-# inside the game, no account or login is involved, and you can read every line below.
+# guild's roster). Of CuteCombat.lua (the Cute Combat addon) only its fight diagnostics go: what the last
+# fight let it read, as counts, and its caught errors, no names (Get-CombatDiagText below); what it learned
+# and your timelines stay here. Once a day it fetches the finds the site merged (what two players' files
+# agree on) into the QuestBank_Finds addon, as numbers and short titles only. Nothing else is read or sent,
+# nothing runs inside the game, no account or login is involved, and you can read every line below.
 #
 # Install:   Install.bat (or: .\QuestBank-Uploader.ps1 -Install). It also puts the QuestBank addon that
 #            came in the same download into your game folders: it updates the copy you have and asks
@@ -35,6 +37,13 @@ $MaxBytes   = 6 * 1024 * 1024   # the endpoint's limit
 # part of the saved file stays here. Every time goes to the minute, an error as its message and where it was caught
 $Allow      = @("disc", "game", "live", "liveEra", "turnins", "diag", "errors")
 $ErrorKeys  = @("msg", "where", "count", "version")
+# Cute Combat's saved file: of CuteCombatDB only these two parts go, rebuilt entry by entry (Get-CombatDiagText; the
+# same rule as worker/src/allow.js and tools/probe_pull.py). Its mobs, timelines, what a group shared and its settings
+# hold members' names and never leave the PC
+$DiagFiles       = @("CuteCombat.lua")
+$CombatAllow     = @("diag", "errors")
+$CombatStrings   = @("v", "meter", "boss")           # diag's entries that are text; every other one is a number or true/false
+$CombatErrorKeys = @("msg", "v", "at")
 $FindsAddon = "QuestBank_Finds"  # the data addon the finds go into, once a day
 $AppName    = "QuestBank Uploader"
 $AppDir     = Join-Path $env:APPDATA $AppName
@@ -145,14 +154,15 @@ function Get-GameFolders {
 }
 
 # QuestBank.lua and Cute_Quest.lua are account-wide, so only WTF\Account\<account>\SavedVariables counts (never a
-# character's folder). Cute.lua beside them is never one of these, whatever is asked
+# character's folder). Cute.lua beside them is never one of these, whatever is asked. With -Names $DiagFiles:
+# CuteCombat.lua in the same folders
 function Find-SavedVariables {
-  param([string]$Root)
+  param([string]$Root, [string[]]$Names = $WatchFiles)
   foreach ($g in @(Get-GameFolders -Root $Root)) {
     $acct = PathOf $g "WTF" "Account"
     if (-not (Test-Path -LiteralPath $acct)) { continue }
     foreach ($a in @(Get-ChildItem -LiteralPath $acct -Directory -ErrorAction SilentlyContinue)) {
-      foreach ($w in $WatchFiles) {
+      foreach ($w in $Names) {
         $p = PathOf $a.FullName "SavedVariables" $w
         if ((Test-Path -LiteralPath $p) -and -not (Test-NeverSend $p)) { $p }
       }
@@ -167,14 +177,18 @@ function Test-NeverSend([string]$path) {
   return $false
 }
 
-# The top-level entries of the table a SavedVariables file assigns to its one variable (QuestBankDB = { ... }), as
-# @{ name; entries = @( @{ key; text } ) }, or $null when the text is no QuestBank or Cute_Quest file. Strings (with
-# their \ escapes) and "--" comments are stepped over; the client ends every entry with a comma
-function Get-SavedEntries([string]$text) {
-  $m = [regex]::Match($text, '^\s*(QuestBankDB|CuteQuestDB)\s*=\s*\{')
-  if (-not $m.Success) { return $null }
-  $open = $m.Index + $m.Length - 1
-  $depth = 0; $start = $open + 1; $entries = New-Object System.Collections.ArrayList; $closed = $false
+# CuteCombat.lua, by its name: only its fight diagnostics go
+function Test-DiagFile([string]$path) {
+  $leaf = [System.IO.Path]::GetFileName($path)
+  foreach ($n in $DiagFiles) { if ($leaf -ieq $n) { return $true } }
+  return $false
+}
+
+# The entries directly inside the Lua table whose "{" is at $open, each as its text: @{ entries = @(...) }, or $null
+# when the table never closes (a file cut short). Strings (with their \ escapes) and "--" comments are stepped over;
+# the client ends every entry with a comma
+function Get-TableEntries([string]$text, [int]$open) {
+  $depth = 0; $start = $open + 1; $entries = New-Object System.Collections.ArrayList
   $tok = [regex]::new('"(?:[^"\\]|\\.)*"|--[^\n]*|[{},]')
   $t = $tok.Match($text, $open)
   while ($t.Success) {
@@ -185,30 +199,145 @@ function Get-SavedEntries([string]$text) {
       if ($depth -eq 0) {
         $last = $text.Substring($start, $t.Index - $start)
         if ($last.Trim()) { [void]$entries.Add($last) }
-        $closed = $true
-        break
+        return @{ entries = @($entries) }
       }
     }
     elseif ($v -eq "," -and $depth -eq 1) { [void]$entries.Add($text.Substring($start, $t.Index - $start)); $start = $t.Index + 1 }
     $t = $t.NextMatch()
   }
-  if (-not $closed) { return $null }  # (a file cut short)
+  return $null
+}
+
+# The top-level entries of the table a SavedVariables file assigns to its one variable (QuestBankDB = { ... }), as
+# @{ name; entries = @( @{ key; text } ) }, or $null when the text is no QuestBank or Cute_Quest file (with $names,
+# no file of that variable) or one cut short
+function Get-SavedEntries([string]$text, [string]$names = "QuestBankDB|CuteQuestDB") {
+  $m = [regex]::Match($text, '^\s*(' + $names + ')\s*=\s*\{')
+  if (-not $m.Success) { return $null }
+  $t = Get-TableEntries $text ($m.Index + $m.Length - 1)
+  if (-not $t) { return $null }  # (a file cut short)
   $out = @()
-  foreach ($e in $entries) {
+  foreach ($e in $t.entries) {
     $k = [regex]::Match($e, '^\s*(?:--[^\n]*\n\s*)*\["([^"\\]*)"\]\s*=')
     if ($k.Success) { $out += @{ key = $k.Groups[1].Value; text = $e.Trim() } }
   }
   return @{ name = $m.Groups[1].Value; entries = $out }
 }
 
+# An error's message as it may leave: a word shaped like a character's name (a capital, then small letters) and a
+# player's GUID become (?), wherever they stand but in the file and line (Fight.lua:12). No error of Cute Combat names
+# anyone today, but its text is the game's to write, so nothing shaped like a name goes. $s is the inside of the Lua
+# string, escapes as written: \ddd counts as a letter, any other escape stays as it is
+function Get-CombatScrub([string]$s) {
+  $word = [regex]::new('((?:[A-Za-z0-9_.-]|/|\\\\)*\.lua:[0-9]+)|Player-[0-9]+-[0-9A-Fa-f]+|\\(?![0-9])[\s\S]|((?:[A-Za-z0-9_]|[^\x00-\x7F]|\\[0-9]{1,3})+)')
+  $name = [regex]::new('\A(?:[A-Z]|[^\x00-\x7F]|\\[0-9]{1,3})(?:[a-z]|[^\x00-\x7F]|\\[0-9]{1,3})+\z')
+  return $word.Replace($s, [System.Text.RegularExpressions.MatchEvaluator]{
+    param($m)
+    if ($m.Groups[1].Success) { return $m.Value }
+    if ($m.Value.StartsWith("Player-", [System.StringComparison]::Ordinal)) { return "(?)" }
+    if ($m.Groups[2].Success -and $name.IsMatch($m.Value)) { return "(?)" }
+    return $m.Value
+  })
+}
+
+# A time the game wrote in seconds since 1970 (ten digits) under "when" or "at", to the minute; any other value as it is
+function Get-CombatMinute([string]$key, [string]$value) {
+  if (($key -ceq "when" -or $key -ceq "at") -and $value -cmatch '\A[0-9]{10}\z') { return [string][long][math]::Floor([double]$value / 60) }
+  return $value
+}
+
+# What of a CuteCombat.lua goes: CuteCombatDB's diag (what the last fight let the addon read) and errors (its last
+# caught Lua errors), both rebuilt entry by entry, so nothing that is not read here rides along:
+#   diag    numbers and true/false under a field's own name (a small letter first: no character's name is written
+#           so), and three texts: the version, the meter's answer (small letters) and the encounter's name
+#   errors  each as its message (Get-CombatScrub), version and time, the last twenty
+# Every time goes to the minute. "" when the file holds neither a fight nor an error; $null when it is no
+# CuteCombat.lua the game wrote whole
+function Get-CombatDiagText([string]$text) {
+  $sv = Get-SavedEntries $text "CuteCombatDB"
+  if (-not $sv) { return $null }
+  $table = [regex]::new('\A\s*(?:--[^\n]*\n\s*)*(?:\["[^"\\]*"\]\s*=\s*)?\{')
+  $field = [regex]::new('\A\s*(?:--[^\n]*\n\s*)*\["([a-z][A-Za-z0-9]{0,23})"\]\s*=\s*(?:(-?[0-9]+(?:\.[0-9]+)?(?:[eE][-+]?[0-9]+)?|true|false)|"((?:[^"\\]|\\.)*)")\s*\z')
+  $version = '\A[0-9][0-9A-Za-z.+-]{0,19}\z'
+  $keys = New-Object System.Collections.ArrayList; $vals = New-Object System.Collections.ArrayList
+  $errs = New-Object System.Collections.ArrayList
+  foreach ($e in $sv.entries) {
+    if (-not ($CombatAllow -ccontains $e.key)) { continue }
+    $h = $table.Match($e.text)
+    if (-not $h.Success) { continue }
+    $inner = Get-TableEntries $e.text ($h.Index + $h.Length - 1)
+    if (-not $inner) { continue }
+    if ($e.key -ceq "diag") {
+      foreach ($raw in $inner.entries) {
+        $f = $field.Match($raw)
+        if (-not $f.Success) { continue }
+        $k = $f.Groups[1].Value
+        $v = $null
+        if ($f.Groups[2].Success) { $v = Get-CombatMinute $k $f.Groups[2].Value }
+        elseif ($CombatStrings -ccontains $k) {
+          $str = $f.Groups[3].Value
+          if (($k -ceq "v" -and $str -cmatch $version) -or ($k -ceq "meter" -and $str -cmatch '\A[a-z ?]{1,40}\z') -or
+              ($k -ceq "boss" -and $str.Length -ge 1 -and $str.Length -le 120)) { $v = '"' + $str + '"' }
+        }
+        if ($null -eq $v) { continue }
+        $at = $keys.IndexOf($k)
+        if ($at -ge 0) { $vals[$at] = $v } else { [void]$keys.Add($k); [void]$vals.Add($v) }
+      }
+    } else {
+      foreach ($raw in $inner.entries) {
+        $h2 = $table.Match($raw)
+        if (-not $h2.Success) { continue }
+        $fields = Get-TableEntries $raw ($h2.Index + $h2.Length - 1)
+        if (-not $fields) { continue }
+        $one = @{}
+        foreach ($r2 in $fields.entries) {
+          $f = $field.Match($r2)
+          if (-not $f.Success) { continue }
+          $k = $f.Groups[1].Value
+          if ($k -ceq "msg" -and $f.Groups[3].Success -and $f.Groups[3].Value.Length -le 1200) { $one["msg"] = '"' + (Get-CombatScrub $f.Groups[3].Value) + '"' }
+          elseif ($k -ceq "v" -and $f.Groups[3].Success -and $f.Groups[3].Value -cmatch $version) { $one["v"] = '"' + $f.Groups[3].Value + '"' }
+          elseif ($k -ceq "at" -and $f.Groups[2].Success -and $f.Groups[2].Value -cmatch '\A[0-9]+\z') { $one["at"] = Get-CombatMinute $k $f.Groups[2].Value }
+        }
+        if ($one.ContainsKey("msg")) { [void]$errs.Add($one) }
+      }
+      while ($errs.Count -gt 20) { $errs.RemoveAt(0) }
+    }
+  }
+  $out = ""
+  if ($keys.Count -gt 0) {
+    [string[]]$ka = $keys.ToArray([string]); [string[]]$va = $vals.ToArray([string])
+    [System.Array]::Sort($ka, $va, [System.StringComparer]::Ordinal)
+    $out += "`t[`"diag`"] = {`n"
+    for ($i = 0; $i -lt $ka.Length; $i++) { $out += "`t`t[`"" + $ka[$i] + "`"] = " + $va[$i] + ",`n" }
+    $out += "`t},`n"
+  }
+  if ($errs.Count -gt 0) {
+    $out += "`t[`"errors`"] = {`n"
+    foreach ($one in $errs) {
+      $out += "`t`t{`n"
+      foreach ($k in $CombatErrorKeys) { if ($one.ContainsKey($k)) { $out += "`t`t`t[`"" + $k + "`"] = " + $one[$k] + ",`n" } }
+      $out += "`t`t},`n"
+    }
+    $out += "`t},`n"
+  }
+  if (-not $out) { return "" }
+  return $sv.name + " = {`n" + $out + "}`n"
+}
+
 # The file as it goes to foreverrank.com: the allow-list's entries only, every time to the minute (hand-ins' dates, and
 # each ["at"] the game wrote in seconds), errors as their message and where (never their stack or times). Read and written byte for byte (Latin-1 keeps every byte as it was,
-# a name in UTF-8 included). Throws when the file is no QuestBank or Cute_Quest file, or Cute.lua
+# a name in UTF-8 included). Throws when the file is no QuestBank or Cute_Quest file, or Cute.lua. Of a CuteCombat.lua
+# only its fight diagnostics (Get-CombatDiagText): no bytes at all when it holds none yet
 function Get-UploadText([string]$File) {
   if (Test-NeverSend $File) { throw "Cute.lua never leaves this PC" }
   $latin = [System.Text.Encoding]::GetEncoding("ISO-8859-1")
   $text = $latin.GetString([System.IO.File]::ReadAllBytes($File))
   if ($text.Length -gt 0 -and [int]$text[0] -eq 0xEF -and $text.Length -gt 2 -and [int]$text[1] -eq 0xBB -and [int]$text[2] -eq 0xBF) { $text = $text.Substring(3) }
+  if (Test-DiagFile $File) {
+    $cut = Get-CombatDiagText $text
+    if ($null -eq $cut) { throw "not a CuteCombat.lua the game wrote whole" }
+    return [byte[]]$latin.GetBytes($cut)
+  }
   $sv = Get-SavedEntries $text
   if (-not $sv) { throw "not a QuestBank.lua or Cute_Quest.lua the game wrote whole" }
   $kept = @()
@@ -230,8 +359,36 @@ function Get-UploadText([string]$File) {
   return [byte[]]$latin.GetBytes($out + "}`n")
 }
 
-# One multipart POST: source=uploader, file=QuestBank.lua (or Cute_Quest.lua) as Get-UploadText leaves it. The reply
-# is JSON: { ok, id, kind, summary, message } or { ok, duplicate } or { error }.
+# Of a CuteCombat.lua, the part that goes: @{ hash; ver }, its SHA-256 ("" when nothing of the file goes yet) and the
+# Cute Combat that wrote it. The file is read again only when it changed on disk: it can hold thousands of learned
+# mobs, and the tray looks every 30 minutes
+function Get-DiagPart([string]$File) {
+  $whole = (Get-FileHash -LiteralPath $File -Algorithm SHA256).Hash
+  if (-not $script:diagSeen) { $script:diagSeen = @{} }
+  $seen = $script:diagSeen[$File]
+  if ($seen -and $whole -and $seen.whole -eq $whole) { return $seen }
+  $bytes = @(Get-UploadText $File)
+  $part = @{ whole = $whole; hash = ""; ver = $null }
+  if ($bytes.Count -gt 0) {
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    try { $part.hash = ([System.BitConverter]::ToString($sha.ComputeHash([byte[]]$bytes)) -replace '-', '') } finally { $sha.Dispose() }
+    $v = [regex]::Match([System.Text.Encoding]::ASCII.GetString([byte[]]$bytes), '\["v"\] = "([^"]+)"')
+    if ($v.Success) { $part.ver = $v.Groups[1].Value }
+  }
+  $script:diagSeen[$File] = $part
+  return $part
+}
+
+# What decides whether a watched file goes again. QuestBank's file: the file as it is on disk. CuteCombat.lua: only the
+# part of it that goes, since the game writes that file again at every logout while its diagnostics change with a
+# fight or an error; "" when nothing of it goes yet
+function Get-SendHash([string]$File) {
+  if (-not (Test-DiagFile $File)) { return (Get-FileHash -LiteralPath $File -Algorithm SHA256).Hash }
+  return (Get-DiagPart $File).hash
+}
+
+# One multipart POST: source=uploader, file=QuestBank.lua (or Cute_Quest.lua, or CuteCombat.lua) as Get-UploadText
+# leaves it. The reply is JSON: { ok, id, kind, summary, message } or { ok, duplicate } or { error }.
 function Send-File {
   param([string]$Url, [string]$File)
   $boundary = [System.Guid]::NewGuid().ToString()
@@ -265,8 +422,9 @@ function Send-File {
   }
 }
 
-# One pass: every QuestBank.lua that changed since it was last sent goes up. Returns one sentence for the
-# balloon or the Status box; $script:sentThisPass says whether anything went (quiet passes balloon only then).
+# One pass: every QuestBank.lua that changed since it was last sent goes up, and of each CuteCombat.lua its fight
+# diagnostics when those changed. Returns one sentence for the balloon or the Status box; $script:sentThisPass says
+# whether anything went (quiet passes balloon only then).
 function Send-Changes {
   $script:sentThisPass = 0
   $cfg = Read-Config
@@ -274,24 +432,35 @@ function Send-Changes {
   if (-not $script:failedLast) { $script:failedLast = @{} }
   if (-not $script:fileState) { $script:fileState = @{} }
   $files = @(Find-SavedVariables -Root $cfg.wowPath)
-  $watched = ($files -join "; ")
+  $all = @($files) + @(Find-SavedVariables -Root $cfg.wowPath -Names $DiagFiles)
+  $watched = ($all -join "; ")
   if ($script:lastWatched -ne $watched) {
     if ($files.Count -eq 0 -and (Test-CuteBundle)) { Log "no Cute_Quest.lua found" }
     elseif ($files.Count -eq 0) { Log "no QuestBank.lua found" }
-    else { Log ("watching " + $files.Count + " file(s): " + $watched) }
+    if ($all.Count -gt 0) { Log ("watching " + $all.Count + " file(s): " + $watched) }
     $script:lastWatched = $watched
   }
-  if ($files.Count -eq 0) {
+  $none = "No QuestBank.lua found yet. Log a character out once with QuestBank installed."
+  if (Test-CuteBundle) { $none = "No Cute_Quest.lua found yet. Log a character out once with one of Cute's quest modules on." }
+  if ($all.Count -eq 0) {
     Update-Finds $cfg
-    if (Test-CuteBundle) { return "No Cute_Quest.lua found yet. Log a character out once with one of Cute's quest modules on." }
-    return "No QuestBank.lua found yet. Log a character out once with QuestBank installed."
+    return $none
   }
   $posted = 0; $failed = 0; $why = ""; $whyFile = ""; $names = @()
-  foreach ($f in $files) {
-    $hash = (Get-FileHash -LiteralPath $f -Algorithm SHA256).Hash
+  foreach ($f in $all) {
+    $hash = $null
+    try { $hash = Get-SendHash $f } catch {
+      $failed++
+      $script:failedLast[$f] = $_.Exception.Message
+      if (-not $why) { $why = $script:failedLast[$f]; $whyFile = [System.IO.Path]::GetFileName($f) }
+      Log ("FAILED " + $f + " :: " + $_.Exception.Message)
+      continue
+    }
+    if (-not $hash -and (Test-DiagFile $f)) { continue }  # (a CuteCombat.lua with no fight and no error in it yet)
     if ($cfg.sent[$f] -eq $hash) { continue }
     $size = (Get-Item -LiteralPath $f).Length
-    if ($size -gt $MaxBytes) {
+    # (of a CuteCombat.lua a small part goes, whatever the file weighs)
+    if ($size -gt $MaxBytes -and -not (Test-DiagFile $f)) {
       $failed++
       $script:failedLast[$f] = "over the 6 MB limit"
       if (-not $why) { $why = $script:failedLast[$f]; $whyFile = [System.IO.Path]::GetFileName($f) }
@@ -308,7 +477,8 @@ function Send-Changes {
         if ($r.duplicate) { Log ("already there: " + $f) }
         else {
           $bits = @()
-          if ($r.summary -and $null -ne $r.summary.quests) { $bits += ($r.summary.quests.ToString() + " quests noted") }
+          if (Test-DiagFile $f) { $bits += "its fight diagnostics" }
+          elseif ($r.summary -and $null -ne $r.summary.quests) { $bits += ($r.summary.quests.ToString() + " quests noted") }
           Log (("sent " + $f + " :: upload #" + $r.id + " " + ($bits -join ", ")).Trim())
         }
       } else {
@@ -330,7 +500,7 @@ function Send-Changes {
   # each file's state in the log when it changes (and once per tray start), never on every pass;
   # only the tray: a Status click or -SendNow is a process of its own and would log them all again
   if ($Tray) {
-    foreach ($d in @($files | ForEach-Object { Describe-File $_ $cfg })) {
+    foreach ($d in @($all | ForEach-Object { Describe-File $_ $cfg })) {
       if ($script:fileState[$d.path] -ne $d.key) {
         $script:fileState[$d.path] = $d.key
         Log ($d.flavor + ", " + $d.text)
@@ -345,6 +515,7 @@ function Send-Changes {
   if ($posted -eq 1) { return "Sent " + $what + " to foreverrank.com." }
   if ($posted -gt 1 -and $one.Count -eq 1) { return "Sent $posted " + $what + " files to foreverrank.com." }
   if ($posted -gt 1) { return "Sent $posted files to foreverrank.com." }
+  if ($files.Count -eq 0) { return $none }
   return "Nothing new since the last upload."
 }
 
@@ -493,6 +664,20 @@ function Describe-File($f, $cfg) {
   $game = Split-Path (Split-Path (Split-Path $acctDir -Parent) -Parent) -Parent
   $kb = [math]::Max(1, [math]::Round($item.Length / 1KB))
   $when = $item.LastWriteTime.ToString("yyyy-MM-dd HH:mm", [System.Globalization.CultureInfo]::InvariantCulture)
+  if (Test-DiagFile $f) {
+    # CuteCombat.lua: the one line that says what of it goes, the Cute Combat that wrote it, and whether that went
+    $writer = "Cute Combat"; $state = "not sent yet"
+    try {
+      $part = Get-DiagPart $f
+      if ($part.ver) { $writer = "Cute Combat " + $part.ver }
+      if (-not $part.hash) { $state = "no fight in it yet" }
+      elseif ($cfg.sent[$f] -eq $part.hash) { $state = "sent" }
+      elseif ($cfg.sent[$f]) { $state = "changed since the last send, goes next" }
+    } catch { $state = "not readable now" }
+    if ($script:failedLast -and $script:failedLast[$f]) { $state = "failed last time: " + $script:failedLast[$f] }
+    $text = [System.IO.Path]::GetFileName($f) + ", account " + $acct + ": only Cute Combat's fight diagnostics go, no names; written " + $when + " by " + $writer + "; " + $state
+    return @{ text = $text; ver = $null; when = $when; written = $item.LastWriteTime; acct = $acct; game = $game; flavor = (Split-Path $game -Leaf); path = $f; key = ($when + "|" + $writer + "|" + $state) }
+  }
   $ver = Get-WriterVersion $f
   $writer = "an unknown QuestBank"
   if ($ver) { $writer = "QuestBank " + $ver }
@@ -663,22 +848,26 @@ function Get-StatusText($cfg) {
   if ($cfg.wowPath) { $where = $cfg.wowPath }
   $out += "WoW folder: " + $where
   $descs = @(Find-SavedVariables -Root $cfg.wowPath | ForEach-Object { Describe-File $_ $cfg })
+  $diags = @(Find-SavedVariables -Root $cfg.wowPath -Names $DiagFiles | ForEach-Object { Describe-File $_ $cfg })
   $shown = 0
   $cute = Test-CuteBundle
   foreach ($g in @(Get-GameFolders -Root $cfg.wowPath)) {
     $st = Get-QuestBankState $g
     $saves = @($descs | Where-Object { $_.game -eq $g } | Sort-Object { $_.written } -Descending)
+    # (Cute Combat's file, the latest two accounts: one line each, after the QuestBank files)
+    $fights = @($diags | Where-Object { $_.game -eq $g } | Sort-Object { $_.written } -Descending | Select-Object -First 2)
     if ($cute) {
       # (the copy that came with Cute: Cute in each game folder it is in, and the saved files)
       $cs = Get-CuteState $g
-      if (-not $cs.ok -and -not $cs.quest -and $saves.Count -eq 0) { continue }
+      if (-not $cs.ok -and -not $cs.quest -and $saves.Count -eq 0 -and $fights.Count -eq 0) { continue }
       $out += ""
       $out += (Split-Path $g -Leaf) + ": " + (Describe-CuteState $cs)
       foreach ($d in $saves) { if ($shown -lt 6) { $out += "   " + $d.text; $shown++ } }
+      foreach ($d in $fights) { $out += "   " + $d.text }
       continue
     }
     # game folders where QuestBank never was are none of our business
-    if ($st.state -eq "missing" -and -not $st.probe -and $saves.Count -eq 0) { continue }
+    if ($st.state -eq "missing" -and -not $st.probe -and $saves.Count -eq 0 -and $fights.Count -eq 0) { continue }
     $out += ""
     $out += (Split-Path $g -Leaf) + ": " + (Describe-QuestBankState $st)
     $pn = Get-ProbeNote $g $st
@@ -698,6 +887,7 @@ function Get-StatusText($cfg) {
       if ($shown -lt 6) { $out += "   " + $d.text; $shown++ } else { $hidden++ }
     }
     if ($hidden -gt 0) { $out += "   ... and " + $hidden + " more" }
+    foreach ($d in $fights) { $out += "   " + $d.text }
   }
   if ($descs.Count -eq 0 -and $cute) { $out += ""; $out += "No Cute_Quest.lua yet: log a character out once with one of Cute's quest modules on (Cute's Settings, Modules)." }
   elseif ($descs.Count -eq 0) { $out += ""; $out += "No QuestBank.lua yet: log a character out once with QuestBank installed." }
@@ -1238,6 +1428,7 @@ function Install-Uploader {
   if ($found.Count -eq 0 -and (Test-CuteBundle)) { Write-Host "  No Cute_Quest.lua yet: it appears after your first logout with one of Cute's quest modules on." }
   elseif ($found.Count -eq 0) { Write-Host "  No QuestBank.lua yet: it appears after your first logout with QuestBank." }
   else { foreach ($f in $found) { Write-Host ("  Watching " + $f) } }
+  foreach ($f in @(Find-SavedVariables -Root $cfg.wowPath -Names $DiagFiles)) { Write-Host ("  Watching " + $f + " (Cute Combat's fight diagnostics only, no names)") }
 }
 
 function Uninstall-Uploader {

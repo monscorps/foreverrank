@@ -8,8 +8,26 @@ D1 database). Only the owner deploys it; nothing in the repository's tools does.
     node worker/test.mjs
 
 Node 18 or later, no network and no wrangler: D1 is a stand-in. It checks the allow-list (`src/allow.js`), that a
-`Cute_Quest.lua` is taken and stored cut to it, that a `Cute.lua` is refused, and the finds endpoints.
+`Cute_Quest.lua` is taken and stored cut to it, that a `Cute.lua` is refused, that of a `CuteCombat.lua` only the fight
+diagnostics are stored, and the finds endpoints.
 `python3 tools/probe_pull.py --selftest` checks that `src/allow.js`, the uploader and `probe_pull.py` keep the same list.
+
+## Deploying Cute Combat's diagnostics (kind `cutecombat-diag`)
+
+The uploader from this round also sends, of each `CuteCombat.lua`, `CuteCombatDB.diag` and `.errors` and nothing else
+(no mobs, timelines, shared timelines or settings; an error's message with every name-shaped word as `(?)`). The Worker
+live before it answers that file with 400 "not a QuestBank.lua file", and every uploader pass would then log a failed
+send, so the Worker goes first:
+
+1. `node worker/test.mjs`, then `cd worker && npx wrangler deploy`. No new table, no new secret: the rows go into
+   `probe_uploads` under their own kind, with the same size limit, duplicate check and rate limit.
+2. Rebuild the uploaders: `python3 tools/build_uploader.py --test`, then `python3 tools/build_uploader.py` and
+   `python3 tools/build_uploader.py --cute` (and whatever packs them into the downloads, as in the finds round below).
+3. A PC sends them once the new uploader is installed there (the download's Install.bat again); its Status window then
+   shows a `CuteCombat.lua` line.
+4. Reading them: `python3 tools/probe_pull.py` pulls as usual and keeps each under `research/probe/` (never merged
+   into `disc.json`); `python3 tools/probe_pull.py --cutecombat` prints the newest as the lines `/ccombat diag` says
+   in game, plus the saved errors (`--cutecombat 5` for the newest five).
 
 ## Deploying the finds round (QuestBank 6.2, Cute's uploader)
 

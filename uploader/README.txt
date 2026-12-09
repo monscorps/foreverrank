@@ -5,9 +5,10 @@ Sends what QuestBank (or Cute) noted in the world to foreverrank.com
 after the game writes it (at logout and on /reload), so what you
 discover in game reaches everyone's QuestBank. No account, no key,
 nothing to type. Only the parts of QuestBank.lua and Cute_Quest.lua
-that hold no name leave your PC; Cute.lua is never read. Once a day
-it brings back what players' games found and agree on, in the
-QuestBank_Finds addon.
+that hold no name leave your PC; Cute.lua is never read. If you run
+Cute Combat, its fight diagnostics (counts and error messages, no
+names) go too. Once a day it brings back what players' games found
+and agree on, in the QuestBank_Finds addon.
 
 Setup, once: double-click Install.bat in this folder. It also puts the
 QuestBank addon from this download into your game's Interface\AddOns.

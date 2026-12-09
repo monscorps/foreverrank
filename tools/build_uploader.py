@@ -21,7 +21,7 @@ The zip carries no key: the uploader posts to the site's open upload endpoint.
 
 --test builds both zips into a temporary folder instead and runs uploader/tests/test.ps1 against them in
 Docker (mcr.microsoft.com/dotnet/sdk:8.0, no network). They go in on stdin, since Docker on a Mac
-doesn't see /private/tmp.
+doesn't see /private/tmp, and with them tools/fixtures/probe/CuteCombat.lua and CuteCombat.sent.lua.
 """
 import argparse, io, os, re, subprocess, sys, tarfile, tempfile, time, zipfile
 
@@ -145,6 +145,9 @@ def run_tests(zip_path, cute_zip=None):
     with tarfile.open(fileobj=buf, mode="w") as tf:
         tf.add(os.path.join(SRC, "tests", "test.ps1"), "test.ps1")
         tf.add(zip_path, "QuestBank-Uploader.zip")
+        # (a CuteCombat.lua and what must go of it, byte for byte: the same pair worker/test.mjs and probe_pull.py read)
+        for name in ("CuteCombat.lua", "CuteCombat.sent.lua"):
+            tf.add(os.path.join(ROOT, "tools", "fixtures", "probe", name), name)
         if cute_zip:
             tf.add(cute_zip, "Cute-Uploader.zip")
     cmd = ["docker", "run", "-i", "--rm", "--network", "none", "mcr.microsoft.com/dotnet/sdk:8.0", "sh", "-c",
