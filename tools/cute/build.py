@@ -43,6 +43,10 @@ UPZIP = os.path.join(PAGE_DIR, "Cute-Uploader.zip")  # Cute's second download (t
 AURAS_ROOT = os.path.join(ROOT, "tools", "cuteauras")
 AURAS = os.path.join(AURAS_ROOT, "CuteAuras")
 AURAS_ZIP = os.path.join(PAGE_DIR, "CuteAuras.zip")
+# Cute Combat, its own addon (tools/cutecombat): packed beside the others; the page's #combat section, its version and size stamped (ccv, cckb)
+COMBAT_ROOT = os.path.join(ROOT, "tools", "cutecombat")
+COMBAT = os.path.join(COMBAT_ROOT, "CuteCombat")
+COMBAT_ZIP = os.path.join(PAGE_DIR, "CuteCombat.zip")
 STATS = os.path.join(PAGE_DIR, "stats.js")
 CHANGES = os.path.join(ADDON, "Changes.lua")
 SITE_CSS = os.path.join(ROOT, "forever.css")
@@ -227,6 +231,23 @@ def build_zip():
             os.remove(AURAS_ZIP)
         subprocess.run(["zip", "-rq", AURAS_ZIP, "CuteAuras", "-x", "*.DS_Store"], cwd=AURAS_ROOT, check=True)
         ok("CuteAuras.zip built, %d bytes" % os.path.getsize(AURAS_ZIP))
+    if os.path.isdir(COMBAT):
+        if os.path.exists(COMBAT_ZIP):
+            os.remove(COMBAT_ZIP)
+        subprocess.run(["zip", "-rq", COMBAT_ZIP, "CuteCombat", "-x", "*.DS_Store"], cwd=COMBAT_ROOT, check=True)
+        ok("CuteCombat.zip built, %d bytes" % os.path.getsize(COMBAT_ZIP))
+
+
+def combat_version():
+    """Cute Combat's version: its toc's, which its Core.lua's K.version must equal"""
+    toc = re.search(r"^## Version:\s*(\S+)", open(os.path.join(COMBAT, "CuteCombat.toc"), encoding="utf-8").read(), re.M)
+    core = re.search(r'^K\.version = "([^"]+)"', open(os.path.join(COMBAT, "Core.lua"), encoding="utf-8").read(), re.M)
+    if not (toc and core):
+        problem("Cute Combat: no version in CuteCombat.toc or Core.lua")
+        return "?"
+    if toc.group(1) != core.group(1):
+        problem("Cute Combat: CuteCombat.toc says %s, Core.lua %s" % (toc.group(1), core.group(1)))
+    return toc.group(1)
 
 
 def auras_version():
@@ -917,6 +938,9 @@ def main():
     if os.path.isfile(AURAS_ZIP):
         values["cav"] = auras_version()
         values["cakb"] = str(int(round(os.path.getsize(AURAS_ZIP) / 1024.0)))
+    if os.path.isfile(COMBAT_ZIP):
+        values["ccv"] = combat_version()
+        values["cckb"] = str(int(round(os.path.getsize(COMBAT_ZIP) / 1024.0)))
     if os.path.isfile(UPZIP):
         values["kbu"] = str(int(round(os.path.getsize(UPZIP) / 1024.0)))
     values.update({k: str(v) for k, v in counts.items()})
@@ -939,6 +963,14 @@ def main():
             print("  warn CuteAuras.zip differs from the tree (%s): a build without --no-zip packs it" % ", ".join(stale[:4]))
         else:
             problem("CuteAuras.zip differs from the tree in %s" % ", ".join(stale[:4]))
+    if os.path.isfile(COMBAT_ZIP):
+        stale = zip_stale(COMBAT_ZIP, COMBAT_ROOT, ("CuteCombat",))
+        if not stale:
+            ok("CuteCombat.zip holds the tree's CuteCombat")
+        elif "--no-zip" in sys.argv:
+            print("  warn CuteCombat.zip differs from the tree (%s): a build without --no-zip packs it" % ", ".join(stale[:4]))
+        else:
+            problem("CuteCombat.zip differs from the tree in %s" % ", ".join(stale[:4]))
     check_uploader_note(html)
     check_online(html)
     check_classes(html, page_rules, site_rules)

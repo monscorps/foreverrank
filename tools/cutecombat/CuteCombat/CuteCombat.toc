@@ -1,0 +1,20 @@
+## Interface: 16001
+## Title: |cffff9ad5Cute Combat|r
+## Notes: Learns what a mob or boss does from watching it: damage, how often, AoE, damage type. /ccombat
+## Author: Mikal
+## Version: 0.1.0
+## X-License: GPL-3.0-or-later
+## AddonCompartmentFunc: CuteCombat_OnCompartment
+## SavedVariables: CuteCombatDB
+
+Core.lua
+Group.lua
+Join.lua
+Learn.lua
+Watch.lua
+Hits.lua
+Meter.lua
+Fight.lua
+Strip.lua
+Window.lua
+Diag.lua
