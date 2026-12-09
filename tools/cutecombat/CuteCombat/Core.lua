@@ -5,7 +5,7 @@
 -- This file: the namespace, the guards for the client's secret values, the saved data, events and the slash command.
 -- The combat log (COMBAT_LOG_EVENT_UNFILTERED) is closed to addons on this client and is never registered.
 local ADDON, K = ...
-K.version = "0.5.0"
+K.version = "0.5.1"
 K.NAME = "Cute Combat"
 CuteCombat = K
 
@@ -174,6 +174,11 @@ function K.DB()
         end
       end
     end
+  end
+  -- (0.5.0 kept fights it could name nobody in under "Unnamed creatures, <place>": those entries go)
+  if not db.noUnnamed then
+    db.noUnnamed = true
+    for key, m in pairs(db.mobs) do if type(m) == "table" and m.unnamed then db.mobs[key] = nil end end
   end
   -- (up to 0.4.0 a look at a card turned its warnings on: off again where nothing was ever set)
   if not db.warnAsked and K.Plan then

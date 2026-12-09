@@ -191,6 +191,8 @@ local function newClient(opt)
   env.UnitAffectingCombat = function(unit)
     local u = c.units[unit]
     if u and u.player then return c.combat end
+    -- (opt.combatHidden: a client that will not say whether an enemy is in combat)
+    if opt.combatHidden and u then return secret(true) end
     return u ~= nil and (u.others == true or (c.combat and u.idle ~= true))
   end
   env.UnitIsTapDenied = function(unit) local u = c.units[unit]; return u ~= nil and u.tapped == true end
@@ -198,7 +200,8 @@ local function newClient(opt)
   if not opt.noThreat then
     env.UnitThreatSituation = function(who, unit)
       local u, w = c.units[unit], c.units[who]
-      if not (u and w and c.combat) or u.idle or u.others then return nil end
+      -- (opt.threatNil: a client whose threat list answers nothing for anybody)
+      if opt.threatNil or not (u and w and c.combat) or u.idle or u.others then return nil end
       return 1
     end
   end
@@ -2843,11 +2846,9 @@ scenario("three minutes, then you run out of combat with the mobs alive: nothing
   check(storedMobs(b) == "Bloodsail Mage x1; Bloodsail Swashbuckler x1" and b.mobEntry("n:Bloodsail Mage").abil[1].casts == 21,
     "names hidden in the fight, the mobs still there after it: named then, the 21 casts the mage's: " .. storedMobs(b))
   local d = run(false, false)
-  local key
-  for k in pairs(d.env.CuteCombatDB.mobs) do key = k end
-  local m = key and d.mobEntry(key)
-  check(m and m.unnamed and m.name == "Unnamed creatures, Raven Hill" and m.abil[1] and m.abil[1].casts == 21,
-    "names never readable: kept under the place, the 21 casts with it: " .. storedMobs(d))
+  local dg = d.env.CuteCombatDB.diag or {}
+  check(storedMobs(d) == "" and dg.learned == 0 and dg.noName == 2,
+    "names never readable, the mobs gone before the end: no made-up entry; the diag says two had no name: '" .. storedMobs(d) .. "', " .. tostring(dg.noName))
 end)
 
 scenario("a low mage whose every spell is resisted: the casts count, the card says resisted, the school is known", function()
@@ -2950,6 +2951,44 @@ scenario("nothing can keep a fight from being finished or the next from starting
   b.finish()
   noErrors(b)
   check(shown == true and b.mobEntry("n:Bloodsail Mage") ~= nil, "the next fight is its own, shown and learned")
+end)
+
+scenario("0.5.0 made 'Unnamed creatures' of mobs that plainly had a name: your target is in your fight whatever the game will or will not say", function()
+  for _, v in ipairs({ { "the threat list answers nothing", { threatNil = true } }, { "'in combat' is not answered", { combatHidden = true } },
+                       { "neither is", { threatNil = true, combatHidden = true } }, { "no threat call at all", { noThreat = true } } }) do
+    local opt = { meterOff = true }
+    for k, x in pairs(v[2]) do opt[k] = x end
+    local c = newClient(opt)
+    local swash = c.mob("Bloodsail Swashbuckler", { "target", "nameplate1" })
+    local raider = c.mob("Bloodsail Raider", { "nameplate2" })
+    local idle = c.mob("Bloodsail Deckhand", { "nameplate3" }, { idle = true })
+    for i = 1, 3 do c.fire("NAME_PLATE_UNIT_ADDED", "nameplate" .. i) end
+    c.fire("PLAYER_TARGET_CHANGED")
+    c.pull(30)
+    c.melee(swash, 1, 28, 2.0, "player", 80)
+    c.melee(raider, 1.5, 28, 2.4, "player", 60)
+    c.finish()
+    noErrors(c)
+    local got = storedMobs(c)
+    check(not got:find("Unnamed", 1, true) and got:find("Bloodsail Swashbuckler x1", 1, true), v[1] .. ": the mob you target has its card, nothing is 'unnamed': " .. got)
+    -- where the game does say who is in combat, the second mob is found too and the idle one is not
+    if not opt.combatHidden then
+      check(got == "Bloodsail Raider x1; Bloodsail Swashbuckler x1", v[1] .. ": both that fought, not the one standing by: " .. got)
+    end
+  end
+  -- nobody targeted and no clear answer: the ones the game was unsure about are taken rather than nobody
+  local c = newClient({ meterOff = true, threatNil = true })
+  local swash = c.mob("Bloodsail Swashbuckler", { "nameplate1" })
+  c.fire("NAME_PLATE_UNIT_ADDED", "nameplate1")
+  c.pull(30); c.melee(swash, 1, 28, 2.0, "player", 80); c.finish()
+  noErrors(c)
+  check(storedMobs(c) == "Bloodsail Swashbuckler x1", "no target, a threat list that says nothing: the mob in combat beside you is it: " .. storedMobs(c))
+  -- an entry 0.5.0 made is gone on load
+  local old = newClient()
+  old.env.CuteCombatDB = { settings = {}, mobs = { ["n:Unnamed creatures, Raven Hill"] = { key = "n:Unnamed creatures, Raven Hill", name = "Unnamed creatures, Raven Hill", unnamed = true, abil = {}, pulls = 3, secs = 90 },
+                                                  ["n:Real"] = { key = "n:Real", name = "Real", abil = {}, pulls = 1, secs = 10 } } }
+  local db = old.K.DB()
+  check(db.mobs["n:Real"] ~= nil and db.mobs["n:Unnamed creatures, Raven Hill"] == nil, "0.5.0's 'Unnamed creatures' entries are removed")
 end)
 
 print(("%d checks, %d failed"):format(checks, failures))

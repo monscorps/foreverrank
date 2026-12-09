@@ -333,6 +333,10 @@ local function finish(done, meter)
   -- (names the game would not give in the fight, asked once more now that it is over)
   local named, left = pcall(K.Watch.NameLate, done.casts, done.mobs)
   if named and type(left) == "number" then done.unnamed = left end
+  -- (nobody was certainly in this fight: those the game gave no clear answer about are, then)
+  if next(done.mobs) == nil and not done.encounter then
+    for name, info in pairs(K.Watch.maybe) do done.mobs[name] = info end
+  end
   local rel = { casts = {}, hits = {}, mobs = done.mobs, encounter = done.encounter, dur = done.dur,
                 zone = done.zone, sub = done.sub, biomes = done.biomes, when = done.when, unnamed = done.unnamed }
   for _, a in ipairs(done.avoids) do a.t = math.max(0, a.at - done.start) end

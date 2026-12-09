@@ -370,3 +370,15 @@ first and is kept as a scenario at the end of harness.lua.
   (PlayerIsSpellTarget, SetAlphaFromBoolean); chat lines stop for the session once the game blocks one.
 - The harness lays the window out (`layoutProblems`). The window itself is the same as 0.4.0 but for the overlaps:
   its redesign as one list is next. Parked: tools/cutecombat/parked/Signals.lua.
+
+### 0.5.1 (the same evening): no "Unnamed creatures"
+
+0.5.0 kept a fight in which nobody could be named under an entry "Unnamed creatures, <place>". On the owner's client
+that showed for mobs that plainly had names ("I dont get why creatures are unnamed, makes 0 sense"; "worked way
+better in v1 then we fetched all mob names no issues"): the sweep's "in your fight" test leaned on the game's combat
+flag and threat list, and when those did not answer as the documents say, nobody was registered and the made-up entry
+took the fight. Now: your target and focus are in your fight unless the game plainly says they are out of combat; a
+threat list that says "not yours" about your own target is not trusted for the others; a unit with no clear answer is
+a "maybe", taken when the fight ends with nobody else; there is no made-up entry (0.5.0's are removed on load), a
+fight with no nameable creature is left out as before 0.5.0 and counted in the diag, which now also says how often
+"in combat" and the threat list went unanswered.
