@@ -4,7 +4,7 @@
 -- This file: the namespace, the saved settings (CuteAurasDB), events, the guards for the client's secret values, the
 -- work kept for after a fight, and the slash commands. Each other file adds one part (see the toc's order).
 local ADDON, A = ...
-A.version = "0.2.4"
+A.version = "0.2.5"
 A.NAME = "Cute Auras"
 A.ADDON = ADDON
 CuteAuras = A -- (for /dump and for QuestBank's and Cute's step-aside, which ask C_AddOns first)
@@ -331,6 +331,8 @@ SlashCmdList.CUTEAURAS = A.Safe(function(msg)
   elseif msg == "grid" or msg == "blessings" then if A.Window then A.Window.Open("blessings") end
   elseif msg == "consumables" or msg == "consume" then if A.Window then A.Window.Open("consume") end
   elseif msg == "gear" then if A.Window then A.Window.Open("gear") end
+  elseif msg == "trinkets" or msg == "trinket" then if A.Window then A.Window.Open("trinkets") end
+  elseif msg == "reminders" or msg == "remind" then if A.Window then A.Window.Open("remind") end
   elseif msg == "diag" then if A.Diag then A.Diag() end
   elseif msg == "errors" then
     if #A.errors == 0 then A.Say("No errors.") end

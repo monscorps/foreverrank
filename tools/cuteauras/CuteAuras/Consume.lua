@@ -610,6 +610,8 @@ end
 local function candidate(id)
   local kind = Cn.KindOf(id)
   if kind == "weapon" then return false end
+  -- (an item with a reminder of your own for when it is missing, asked here: the reminder shows it, never both)
+  if A.Remind and A.Remind.Covers(id) then return false end
   if not (isHabit(id) or Cn.Counts(id) or (kind ~= nil and Cn.HasChoice(id))) then return false end
   return not unusable(id)
 end

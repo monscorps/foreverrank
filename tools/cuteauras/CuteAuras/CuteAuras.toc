@@ -1,8 +1,8 @@
 ## Interface: 16001
 ## Title: |cffff9ad5Cute Auras|r
-## Notes: Camp, buffs, blessings and biome gear on one bar; alerts for what to put back. /cauras
+## Notes: Camp, buffs, blessings, biome gear, trinkets and your own reminders on one bar; alerts for what to put back. /cauras
 ## Author: Mikal
-## Version: 0.2.4
+## Version: 0.2.5
 ## X-License: GPL-3.0-or-later
 ## IconTexture: Interface\AddOns\CuteAuras\art\logo.png
 ## AddonCompartmentFunc: CuteAuras_OnCompartment
@@ -20,7 +20,9 @@ Bar.lua
 Camp.lua
 Buffs.lua
 Consume.lua
+Remind.lua
 Gear.lua
+Trinkets.lua
 Alerts.lua
 Rebuff.lua
 Hands.lua

@@ -459,12 +459,24 @@ local function newClient(o)
     local root = {}
     function root:CreateButton(text, fn) entries[#entries + 1] = { kind = "button", text = text, fn = fn } end
     function root:CreateCheckbox(text, get, set) entries[#entries + 1] = { kind = "check", text = text, get = get, fn = set } end
+    function root:CreateRadio(text, get, set) entries[#entries + 1] = { kind = "radio", text = text, get = get, fn = set } end
     function root:CreateDivider() end
     function root:CreateTitle(text) entries[#entries + 1] = { kind = "title", text = text } end
     gen(owner, root)
     c.menus[#c.menus + 1] = entries
   end }
   env.Settings = { RegisterCanvasLayoutCategory = function() return { ID = 1 } end, RegisterAddOnCategory = function() end }
+  -- (0.2.5: an enemy's kind, the client's creature types, the cursor and the game's popups)
+  env.UnitCanAttack = function(_, u) local x = c.units[u]; return x ~= nil and x.enemy == true end
+  env.UnitIsPlayer = function(u) local x = c.units[u]; return x ~= nil and not x.enemy end
+  env.UnitCreatureType = function(u) local x = c.units[u]; if not x then return nil end return x.ctype, 1 end
+  local CTYPES = { "Beast", "Dragonkin", "Demon", "Elemental", "Giant", "Undead", "Humanoid", "Critter", "Mechanical", "Not specified" }
+  env.C_CreatureInfo = { GetCreatureTypeIDs = function() local t = {}; for i = 1, #CTYPES do t[i] = i end return t end,
+    GetCreatureTypeInfo = function(id) return CTYPES[id] and { name = CTYPES[id], creatureTypeID = id } or nil end }
+  env.GetCursorInfo = function() if c.cursor then return unpack(c.cursor) end end
+  env.ClearCursor = function() c.cursor = nil end
+  env.StaticPopupDialogs = {}
+  env.StaticPopup_Show = function(name) c.popups = c.popups or {}; c.popups[#c.popups + 1] = name end
   -- timers
   env.C_Timer = { After = function(s, fn) c.timers[#c.timers + 1] = { at = c.clock + s, fn = fn } end }
   -- units
@@ -8087,7 +8099,9 @@ do
     local at
     for i, l in ipairs(lines) do if l:find("^After ") then at = i end end
     assert(at and lines[at - 1]:find("^Comm sent "), "today's lines end with the fight's: " .. table.concat(lines, " / "))
-    assert(#lines == at + 6, "six new lines after today's: " .. (#lines - at))
+    -- (0.2.5: the trinkets' and the reminders' lines after those)
+    assert(#lines == at + 8, "six lines after today's, then 0.2.5's two: " .. (#lines - at))
+    assert(lines[at + 7]:find("^Trinkets: ") and lines[at + 8]:find("^Reminders: "), lines[at + 7] .. " / " .. lines[at + 8])
     local cons, pp, names, tgt, bar, al = lines[at + 1], lines[at + 2], lines[at + 3], lines[at + 4], lines[at + 5], lines[at + 6]
     -- (where you stand, the role and where it came from, habits; the spec's example)
     assert(cons == "Consumables on, habits inst; here 5-man; role tank (talents, spec 267); carried 6, fit 3, chosen 1, habits 2, quiet 0, cooling 1; asked 2; never 0, pull-only 0", cons)
@@ -8137,11 +8151,11 @@ do
     fight(c, false)
     -- (the first line names the version)
     -- (the rebuff's count says what it counts: alerts are icons now, not cards)
-    assert(lines[1]:find("^0%.2%.4, group true, members 4, running Cute Auras 2, duties %d+, rebuff slots 3, rebuffs shown %d+$"), lines[1])
+    assert(lines[1]:find("^0%.2%.5, group true, members 4, running Cute Auras 2, duties %d+, rebuff slots 3, rebuffs shown %d+$"), lines[1])
     noErrors(c); noErrors(g.c2)
   end)
 
-  test("the window's four tabs named alike everywhere: the minimap's menu lists them in order and each opens its page; its tooltip and the game's Settings page name them", function()
+  test("the window's six tabs named alike everywhere: the minimap's menu lists them in order and each opens its page; its tooltip and the game's Settings page name them", function()
     local c = client({ me = member({ name = "Tabby", class = "PRIEST", level = 60 }) })
     local canvas
     c.env.Settings.RegisterCanvasLayoutCategory = function(f) canvas = f; return { ID = 1 } end
@@ -8150,12 +8164,12 @@ do
     -- the window's tabs, left to right
     local tabs = {}
     for _, f in ipairs(c.frames) do
-      if f.__kind == "Button" and f.__parent == c.env.CuteAurasWindow and f.__w == 104 and f.text then tabs[#tabs + 1] = f end
+      if f.__kind == "Button" and f.__parent == c.env.CuteAurasWindow and f.__w == 98 and f.text then tabs[#tabs + 1] = f end
     end
     table.sort(tabs, function(a, b) return a.__points[1][4] < b.__points[1][4] end)
     local words = {}
     for i, t in ipairs(tabs) do words[i] = t.text.__text end
-    assert(table.concat(words, ", ") == "Settings, Consumables, Blessings, Biome gear", "the tabs: " .. table.concat(words, ", "))
+    assert(table.concat(words, ", ") == "Settings, Consumables, Blessings, Biome gear, Trinkets, Reminders", "the tabs: " .. table.concat(words, ", "))
     -- the minimap's right-click: the same tabs in the same order, each opening its page
     local mb = c.env.CuteAurasMinimapButton
     mb.__scripts.OnClick(mb, "RightButton")
@@ -8165,31 +8179,31 @@ do
     local names = {}
     for i = 1, #words do names[i] = entries[i] and entries[i].text end
     assert(table.concat(names, ", ") == table.concat(words, ", "), "the minimap's menu: " .. table.concat(names, ", "))
-    for i, key in ipairs({ "settings", "consume", "blessings", "gear" }) do
+    for i, key in ipairs({ "settings", "consume", "blessings", "gear", "trinkets", "remind" }) do
       entries[i].fn()
       assert(c.A.Window.pages[key]:IsShown(), words[i] .. " opens its page")
     end
     -- its tooltip and the game's Settings page name every tab
     c.hover(mb)
     local tip = c.env.GameTooltip.lines[2]
-    assert(tip == "Click: settings, consumables, blessings and biome gear. Right-click: menu. Drag: move.", tostring(tip))
+    assert(tip == "Click: settings, consumables, blessings, biome gear, trinkets and reminders. Right-click: menu. Drag: move.", tostring(tip))
     local note = canvas and canvas.note and canvas.note.__text
-    assert(note == "Its settings, consumables, blessings and biome gear live in its own window (/cauras).", tostring(note))
+    assert(note == "Its settings, consumables, blessings, biome gear, trinkets and reminders live in its own window (/cauras).", tostring(note))
     for _, w in ipairs(words) do
       assert(tip:find(w:lower(), 1, true) and note:find(w:lower(), 1, true), "named: " .. w)
     end
     noErrors(c)
   end)
 
-  test("the version: 0.2.4 in Core.lua and the toc; the toc loads the spec's files in the spec's order", function()
+  test("the version: 0.2.5 in Core.lua and the toc; the toc loads the spec's files in the spec's order", function()
     local c = client({ me = member({ name = "Verso", class = "MAGE", level = 60 }) })
     load(c)
-    assert(c.A.version == "0.2.4", c.A.version)
+    assert(c.A.version == "0.2.5", c.A.version)
     local toc = assert(io.open(DIR .. "CuteAuras.toc")):read("*a")
-    assert(toc:match("\n## Version: ([^\n]+)\n") == "0.2.4", "the toc's Version: " .. tostring(toc:match("\n## Version: ([^\n]+)\n")))
+    assert(toc:match("\n## Version: ([^\n]+)\n") == "0.2.5", "the toc's Version: " .. tostring(toc:match("\n## Version: ([^\n]+)\n")))
     local files = {}
     for f in toc:gmatch("\n([%w_]+)%.lua") do files[#files + 1] = f end
-    assert(table.concat(files, ", ") == "Core, Data, Look, Spells, Roster, Comm, PallySync, Assign, Bar, Camp, Buffs, Consume, Gear, Alerts, Rebuff, Hands, Window, Minimap",
+    assert(table.concat(files, ", ") == "Core, Data, Look, Spells, Roster, Comm, PallySync, Assign, Bar, Camp, Buffs, Consume, Remind, Gear, Trinkets, Alerts, Rebuff, Hands, Window, Minimap",
       table.concat(files, ", "))
     noErrors(c)
   end)
@@ -12725,6 +12739,358 @@ test("0.2.4 Earth Shield: yours asks it on you while your duty's tank is offline
   local r = find(shown(d, "group"), "duty:earthshield")
   assert(r and r.word == "Brindlemaw", "the duty names them: " .. tostring(r and r.word))
   noErrors(d)
+end)
+
+
+----------------------------------------------------------------------------
+-- 0.2.5: every trinket in three groups, a trinket against your target's kind on the bar; your own reminders (the
+-- owner, 2026-12-09: "how do i add my own spell ids and item ids", "why isnt trinkets showing", "all trinkets and
+-- then split on biome vs specific monsters")
+----------------------------------------------------------------------------
+local function trinketWorld(c)
+  c.items[249469] = { name = "Frozen Heart of the Mountain", equipLoc = "INVTYPE_TRINKET", spell = 1249110 }
+  c.tooltips[249469] = { { leftText = "Frozen Heart of the Mountain" }, { leftText = "Use: Absorbs 500 damage, doubled in Snowy areas. (2 Min Cooldown)" } }
+  c.items[7001] = { name = "Seal of the Dawn", equipLoc = "INVTYPE_TRINKET" }
+  c.tooltips[7001] = { { leftText = "Seal of the Dawn" }, { leftText = "Equip: Increases attack power by 81 when fighting Undead." },
+    { leftText = "\"Feared by Demons everywhere.\"", type = 37 } }
+  c.items[7002] = { name = "Mark of the Champion", equipLoc = "INVTYPE_TRINKET" }
+  c.tooltips[7002] = { { leftText = "Mark of the Champion" }, { leftText = "Equip: +150 Attack Power when fighting Undead and Demons." } }
+  c.items[7003] = { name = "Earthstrike", equipLoc = "INVTYPE_TRINKET", spell = 25891 }
+  c.tooltips[7003] = { { leftText = "Earthstrike" }, { leftText = "Use: Increases your attack power by 280 for 20 sec. (2 Min Cooldown)" } }
+  c.items[7004] = { name = "Blackhand's Breadth", equipLoc = "INVTYPE_TRINKET" }
+  c.tooltips[7004] = { { leftText = "Blackhand's Breadth" }, { leftText = "Equip: Improves your chance to get a critical strike by 2%." } }
+  c.items[7005] = { name = "Beastmaster's Whistle", equipLoc = "INVTYPE_TRINKET" }
+  c.tooltips[7005] = { { leftText = "Beastmaster's Whistle" }, { leftText = "Equip: Increases damage done to Beasts by 12." } }
+end
+local function target(c, mob)
+  c.units.target = mob
+  fire(c, "PLAYER_TARGET_CHANGED")
+  tick(c, 1)
+end
+local function gearKeys(c)
+  local t = {}
+  for _, r in ipairs(shown(c, "gear")) do t[#t + 1] = r.key end
+  return table.concat(t, " ")
+end
+
+test("0.2.5 trinkets: every trinket in its group; a creature type read from the piece's own line, the client's types, never the flavour text", function()
+  local me = member({ name = "Trinka", class = "WARRIOR", level = 60 })
+  local c = client({ me = me, zone = "Elwynn Forest" })
+  trinketWorld(c)
+  c.equipped[13], c.equipped[14] = 7003, 7004
+  c.bags = { { id = 249469, bag = 0, slot = 1 }, { id = 7001, bag = 0, slot = 2 }, { id = 7002, bag = 0, slot = 3 }, { id = 7005, bag = 0, slot = 4 } }
+  load(c); tick(c, 2)
+  local T = c.A.Trinkets
+  local by = {}
+  for _, p in ipairs(T.Scan()) do by[p.id] = p end
+  assert(by[249469].group == "biome" and by[7001].group == "type" and by[7002].group == "type" and by[7005].group == "type", "the groups")
+  assert(by[7003].group == "other" and by[7003].use and by[7004].group == "other" and not by[7004].use, "on use and passive are the rest")
+  assert(table.concat(by[7001].types, ",") == "Undead", "the Equip line's Undead alone, never the flavour text's Demons: " .. table.concat(by[7001].types, ","))
+  assert(table.concat(by[7002].types, ",") == "Demon,Undead", "two kinds, a plural too: " .. table.concat(by[7002].types, ","))
+  assert(table.concat(by[7005].types, ",") == "Beast", "Beasts is Beast")
+  assert(by[7003].where == "worn" and by[7003].inv == 13 and by[7001].where == "bag", "worn and carried")
+  -- the tab: headings and rows in order, chips only where the bar offers something
+  c.A.Window.Open("trinkets")
+  local p = c.A.Window.pages.trinkets
+  assert(p:IsShown() and p.heads.biome:IsShown() and p.heads.type:IsShown() and p.heads.other:IsShown(), "three headings")
+  local names = {}
+  for i, r in ipairs(p.rows) do if r:IsShown() then names[#names + 1] = r.name.__text end end
+  assert(table.concat(names, " | ") == "Frozen Heart of the Mountain | Seal of the Dawn | Mark of the Champion | Beastmaster's Whistle | Earthstrike | Blackhand's Breadth",
+    table.concat(names, " | "))
+  assert(p.rows[2].sub.__text == "In your bags, against Undead" and p.rows[5].sub.__text == "Worn, on use" and p.rows[6].sub.__text == "Worn, passive",
+    p.rows[2].sub.__text .. " / " .. p.rows[5].sub.__text .. " / " .. p.rows[6].sub.__text)
+  assert(p.rows[2].never:IsShown() and not p.rows[5].never:IsShown(), "no chips on a trinket the bar never offers")
+  assert(p.here.__text == "Target an enemy: its kind shows here.", p.here.__text)
+  for _, r in ipairs(p.rows) do if r:IsShown() then FITS(r.name, "a trinket's name"); FITS(r.state, "its state") end end
+  assert(c.A.Trinkets.DiagLine() == "Trinkets: biome 1, against a kind 3, other 2; target's kind none; creature types known 9; bar icons 0", c.A.Trinkets.DiagLine())
+  noErrors(c)
+end)
+
+test("0.2.5 trinkets on the bar: an Undead target offers the Undead trinket, a click swaps it, a Beast target offers the old one back; friends, no target and a fight change nothing", function()
+  local me = member({ name = "Swappa", class = "WARRIOR", level = 60 })
+  local c = client({ me = me, zone = "Elwynn Forest" })
+  trinketWorld(c)
+  c.equipped[13], c.equipped[14] = 7003, 7004
+  c.bags = { { id = 7001, bag = 0, slot = 1 } }
+  load(c); tick(c, 2)
+  assert(gearKeys(c) == "", "no target yet: nothing offered: " .. gearKeys(c))
+  local ghoul = { name = "Ghoul", guid = "Creature-0-0-0-0-1-1", enemy = true, ctype = "Undead", level = 58, auras = {} }
+  local wolf = { name = "Wolf", guid = "Creature-0-0-0-0-2-1", enemy = true, ctype = "Beast", level = 58, auras = {} }
+  local friend = member({ name = "Friend", class = "PRIEST", level = 60 })
+  target(c, ghoul)
+  local r = find(shown(c, "gear"), "trinket:in:14")
+  assert(r and r.item == 7001 and r.word == "Swap" and r.click.macro == "/equipslot 14 item:7001", "the Undead trinket for slot 14: " .. gearKeys(c))
+  assert(r.why == "Your target is Undead." and r.never == "gear:7001", r.why)
+  -- a friend, then no target: the kind stays
+  target(c, friend); target(c, nil)
+  assert(find(shown(c, "gear"), "trinket:in:14"), "a friend or no target keeps the last enemy's kind")
+  -- the click: the game equips, the passive charm it replaced is kept to go back to
+  r.p.used(r); c.equipNow(7001, 14)
+  fire(c, "PLAYER_EQUIPMENT_CHANGED", 14); fire(c, "BAG_UPDATE_DELAYED"); tick(c, 2)
+  assert(c.equipped[14] == 7001 and gearKeys(c) == "", "on, and nothing more to offer: " .. gearKeys(c))
+  assert(c.A.Char().trinketHome[14] == 7004, "what it replaced is remembered")
+  -- a fight: a target's kind read in one changes nothing
+  fight(c, true); target(c, wolf); fight(c, false)
+  tick(c, 3)
+  -- (after the fight the target is looked at again)
+  local back = find(shown(c, "gear"), "trinket:back:14")
+  assert(back and back.click.macro == "/equipslot 14 item:7004" and back.name == "Blackhand's Breadth back on", "a Beast now: the old one back: " .. gearKeys(c))
+  assert(back.why == "Your target is Beast, not Undead.", back.why)
+  back.p.used(back); c.equipNow(7004, 14)
+  fire(c, "PLAYER_EQUIPMENT_CHANGED", 14); fire(c, "BAG_UPDATE_DELAYED"); tick(c, 2)
+  assert(c.equipped[14] == 7004 and c.A.Char().trinketHome[14] == nil and gearKeys(c) == "", "back, its memory let go: " .. gearKeys(c))
+  -- a Beast trinket worn, an Undead target: the Undead one goes in over it, one icon for that slot, never a back too
+  c.bags[#c.bags + 1] = { id = 7005, bag = 0, slot = 5 }
+  fire(c, "BAG_UPDATE_DELAYED")
+  target(c, wolf)
+  local inB = find(shown(c, "gear"), "trinket:in:14")
+  assert(inB and inB.item == 7005, "the Beast trinket for the wolf: " .. gearKeys(c))
+  inB.p.used(inB); c.equipNow(7005, 14)
+  fire(c, "PLAYER_EQUIPMENT_CHANGED", 14); fire(c, "BAG_UPDATE_DELAYED"); tick(c, 2)
+  target(c, ghoul)
+  assert(gearKeys(c) == "trinket:in:14" and find(shown(c, "gear"), "trinket:in:14").item == 7001, "over the Beast one, one icon: " .. gearKeys(c))
+  local over = find(shown(c, "gear"), "trinket:in:14")
+  over.p.used(over); c.equipNow(7001, 14)
+  fire(c, "PLAYER_EQUIPMENT_CHANGED", 14); fire(c, "BAG_UPDATE_DELAYED"); tick(c, 2)
+  assert(c.A.Char().trinketHome[14] == 7004, "the plain charm is still the one to go back to")
+  c.equipNow(7004, 14)
+  fire(c, "PLAYER_EQUIPMENT_CHANGED", 14); fire(c, "BAG_UPDATE_DELAYED"); tick(c, 2)
+  -- Never is the piece's own, the biome pieces' key: set on the tab, gone from the bar
+  target(c, ghoul)
+  assert(find(shown(c, "gear"), "trinket:in:14"), "offered again for the ghoul")
+  c.A.Gear.SetNever(7001, true); tick(c, 1)
+  assert(gearKeys(c) == "", "Never: " .. gearKeys(c))
+  c.A.Gear.SetNever(7001, false)
+  -- a new zone lets the kind go
+  fire(c, "ZONE_CHANGED_NEW_AREA"); tick(c, 2)
+  assert(c.A.Trinkets.Kind() == nil and gearKeys(c) == "", "a new zone: no kind")
+  noErrors(c)
+end)
+
+test("0.2.5 trinkets never take a biome piece's slot that works here, never offer one not bound or one you can't wear, and stop with Biome gear off", function()
+  local me = member({ name = "Keepa", class = "WARRIOR", level = 60 })
+  local c = client({ me = me, zone = "Winterspring" })
+  trinketWorld(c)
+  c.items[7001].minLevel = 0
+  c.equipped[13], c.equipped[14] = 7004, 249469
+  c.bags = { { id = 7001, bag = 0, slot = 1 } }
+  load(c); tick(c, 2)
+  local ghoul = { name = "Ghoul", guid = "Creature-0-0-0-0-1-1", enemy = true, ctype = "Undead", level = 58, auras = {} }
+  target(c, ghoul)
+  local r = find(shown(c, "gear"), "trinket:in:13")
+  assert(r and not find(shown(c, "gear"), "trinket:in:14"), "slot 13: the Snowy trinket in 14 works here and stays: " .. gearKeys(c))
+  -- not bound: left to you
+  c.bags[1].boe = true
+  fire(c, "BAG_UPDATE_DELAYED"); tick(c, 2)
+  assert(gearKeys(c) == "", "a trinket not bound is never offered: " .. gearKeys(c))
+  c.bags[1].boe = nil
+  fire(c, "BAG_UPDATE_DELAYED"); tick(c, 2)
+  assert(find(shown(c, "gear"), "trinket:in:13"), "bound again: offered")
+  c.A.Gear.Settings().on = false
+  c.A.Bar.Dirty("gear"); tick(c, 2)
+  assert(gearKeys(c) == "", "Biome gear on the bar off: the trinkets too: " .. gearKeys(c))
+  noErrors(c)
+end)
+
+local function remindKeys(c)
+  local t = {}
+  for _, part in ipairs({ "mine", "pull" }) do
+    for _, r in ipairs(shown(c, part)) do if r.rem then t[#t + 1] = r.key end end
+  end
+  return table.concat(t, " ")
+end
+local function remindWorld(c)
+  SPELL_NAMES[17538] = "Elixir of the Mongoose"
+  c.items[13452] = { name = "Elixir of the Mongoose", spell = 17538, classID = 0, subID = 2 }
+  c.items[13446] = { name = "Major Healing Potion", spell = 17534, classID = 0, subID = 1 }
+  SPELL_NAMES[17534] = "Healing Potion"
+  c.items[21177] = { name = "Symbol of Kings", classID = 15 }
+  SPELL_NAMES[10157] = "Arcane Intellect"
+end
+
+test("0.2.5 reminders: a spell by its id shows while its buff is missing and casts on you; an item with fewer than you asked; places, Off and Remove", function()
+  local me = member({ name = "Minder", class = "MAGE", level = 60 })
+  local c = client({ me = me, zone = "Elwynn Forest" })
+  remindWorld(c)
+  c.known[10157] = true
+  c.bags = { { id = 13446, bag = 0, slot = 1, count = 2 } }
+  load(c); tick(c, 2)
+  local Rm = c.A.Remind
+  assert(remindKeys(c) == "" and #Rm.List() == 0, "none until you add one")
+  -- a spell: the guess is Missing
+  local e = assert(Rm.Add("spell", 10157))
+  tick(c, 1)
+  assert(e.when == "missing" and e.solo and e.dungeon and e.raid and e.pvp == false, "a spell: missing; World, 5-man and Raid")
+  local r = find(shown(c, "mine"), "rem:s10157:missing")
+  assert(r and r.word == "Buff" and r.click.type == "spell" and r.click.spell == "Arcane Intellect" and r.click.unit == "player", "on the bar, a click casts it on you: " .. remindKeys(c))
+  assert(r.why == "Missing." and r.name == "Arcane Intellect", r.name)
+  auraOn(c, me, 10157)
+  assert(remindKeys(c) == "", "on you: gone: " .. remindKeys(c))
+  auraOff(c, me, 10157)
+  assert(remindKeys(c) == "rem:s10157:missing", "ran out: back: " .. remindKeys(c))
+  -- an item with no lasting buff: fewer than 3; 2 carried
+  local p = assert(Rm.Add("item", 13446))
+  tick(c, 1)
+  assert(p.when == "fewer" and p.at == 3, "a potion: fewer than 3")
+  local low = find(shown(c, "mine"), "rem:i13446:fewer")
+  assert(low and low.word == "Low" and low.count == 2 and low.click == nil and low.why == "2 in your bags. You asked for 3.", "Low, no click: " .. tostring(low and low.why))
+  c.bags[1].count = 5
+  fire(c, "BAG_UPDATE_DELAYED"); tick(c, 2)
+  assert(not find(shown(c, "mine"), "rem:i13446:fewer"), "enough: gone")
+  c.bags = {}
+  fire(c, "BAG_UPDATE_DELAYED"); tick(c, 2)
+  low = find(shown(c, "mine"), "rem:i13446:fewer")
+  assert(low and low.word == "None" and low.status == "bad" and low.why == "None in your bags.", "none left")
+  -- the same pair twice is refused; a potion can't be Missing's twin (no lasting buff is no bar to it: it has a use)
+  local again, why = Rm.Add("spell", 10157)
+  assert(again == nil and why == "Already here with that when.", tostring(why))
+  -- places: not in the open world
+  e.solo = false
+  c.A.Bar.Dirty("remind"); tick(c, 1)
+  assert(not find(shown(c, "mine"), "rem:s10157:missing"), "not asked in the open world")
+  e.solo = true
+  -- Off is the bar's Never, one switch
+  c.A.Bar.SetNever(Rm.Key(e), "Arcane Intellect", true); tick(c, 1)
+  assert(not find(shown(c, "mine"), "rem:s10157:missing"), "Never: off the bar")
+  c.A.Window.Open("remind")
+  local page = c.A.Window.pages.remind
+  assert(page.rows[1].state.__text == "Off" and page.rows[1].never.on, "the tab says Off: " .. page.rows[1].state.__text)
+  page.rows[1].never.__scripts.OnClick(page.rows[1].never)
+  tick(c, 1)
+  assert(find(shown(c, "mine"), "rem:s10157:missing") and page.rows[1].state.__text == "Missing", "on again from the tab")
+  -- a fight: nothing asked; in town: a missing buff waits, fewer still shows
+  c.resting = true
+  fire(c, "PLAYER_UPDATE_RESTING"); tick(c, 2)
+  assert(remindKeys(c) == "rem:i13446:fewer", "in town: " .. remindKeys(c))
+  c.resting = false
+  fire(c, "PLAYER_UPDATE_RESTING"); tick(c, 2)
+  -- Remove
+  Rm.Remove(p); tick(c, 1)
+  assert(#Rm.List() == 1 and remindKeys(c) == "rem:s10157:missing", "removed: " .. remindKeys(c))
+  assert(Rm.DiagLine() == "Reminders: 1 (missing 1, fewer 0); on the bar 1", Rm.DiagLine())
+  noErrors(c)
+end)
+
+test("0.2.5 reminders: an elixir of your own shows Use while its buff is off, and the consumables leave it to the reminder; its menu changes the when and the places", function()
+  local me = member({ name = "Elixa", class = "ROGUE", level = 60 })
+  local c = client({ me = me, zone = "Elwynn Forest" })
+  remindWorld(c)
+  c.bags = { { id = 13452, bag = 0, slot = 1, count = 4 } }
+  load(c); tick(c, 2)
+  local Rm = c.A.Remind
+  local e = assert(Rm.Add("item", 13452))
+  -- (an item whose text is not known to leave a buff starts as Fewer; the menu makes it Missing)
+  if e.when ~= "missing" then assert(Rm.SetWhen(e, "missing")) end
+  tick(c, 1)
+  local r = find(shown(c, "mine"), "rem:i13452:missing")
+  assert(r and r.word == "Use" and r.count == 4 and r.click.type == "item" and r.click.item == 13452, "Use, 4 carried: " .. remindKeys(c))
+  assert(Rm.Covers(13452), "the consumables leave it to the reminder")
+  for _, x in ipairs(shown(c, "mine")) do assert(not (x.key ~= r.key and x.item == 13452), "never twice on the bar: " .. x.key) end
+  auraOn(c, me, 17538)
+  assert(remindKeys(c) == "", "drunk: gone")
+  c.A.Window.Open("remind")
+  local page = c.A.Window.pages.remind
+  assert(page.rows[1].state.__text:find("^On you %d+:%d%d$") and page.rows[1].sub.__text == "In World, 5-man, Raid. 4 in your bags", page.rows[1].state.__text .. " / " .. page.rows[1].sub.__text)
+  FITS(page.rows[1].sub, "a reminder's places"); FITS(page.rows[1].name, "its name")
+  -- the menu, from the row's button
+  page.rows[1].when.__scripts.OnClick(page.rows[1].when)
+  local m = c.menus[#c.menus]
+  local texts = {}
+  for _, x in ipairs(m) do texts[#texts + 1] = x.text end
+  assert(table.concat(texts, " | ") == "Show it when | It is missing | None left in bags | Fewer than 3 in bags | Fewer than 5 in bags | Fewer than 10 in bags | Fewer than 20 in bags | Show it in | World | PvP | 5-man | Raid | Remove",
+    table.concat(texts, " | "))
+  for _, x in ipairs(m) do if x.text == "Fewer than 5 in bags" then x.fn() end end
+  tick(c, 1)
+  assert(e.when == "fewer" and e.at == 5 and page.rows[1].when.text.__text == "Fewer than 5", "the when changed: " .. page.rows[1].when.text.__text)
+  assert(find(shown(c, "mine"), "rem:i13452:fewer"), "4 of 5: Low on the bar")
+  for _, x in ipairs(m) do if x.text == "PvP" then x.fn() end end
+  assert(e.pvp == true, "PvP ticked")
+  for _, x in ipairs(m) do if x.text == "Remove" then x.fn() end end
+  tick(c, 1)
+  assert(#Rm.List() == 0 and not page.rows[1]:IsShown(), "removed from the menu")
+  noErrors(c)
+end)
+
+test("0.2.5 reminders, adding: a drop from the bags or the spellbook, a typed id, link or name; a number that is both asks which; wrong ones say why; twelve at most", function()
+  local me = member({ name = "Adda", class = "PALADIN", level = 60 })
+  local c = client({ me = me, zone = "Elwynn Forest" })
+  remindWorld(c)
+  SPELL_NAMES[21177] = "Some Spell"
+  c.known[10157] = true
+  -- (the game answers nothing for an id that is no item; the mock's other tests ask only for items they made)
+  local instant = c.env.C_Item.GetItemInfoInstant
+  c.env.C_Item.GetItemInfoInstant = function(id) if type(id) ~= "number" or not c.items[id] then return nil end return instant(id) end
+  load(c); tick(c, 2)
+  local Rm = c.A.Remind
+  c.A.Window.Open("remind")
+  local page = c.A.Window.pages.remind
+  local slot = c.env.CuteAurasRemindSlot
+  assert(page.line.__text == "Drop an item or spell on the slot, or click it to type an id or a name.", page.line.__text)
+  -- a drop: an item
+  c.cursor = { "item", 13446, "|cffffffff|Hitem:13446|h[Major Healing Potion]|h|r" }
+  slot.__scripts.OnReceiveDrag(slot)
+  assert(c.cursor == nil and #Rm.List() == 1 and Rm.List()[1].item == 13446, "the cursor's item added, the cursor emptied")
+  assert(page.rows[1]:IsShown() and page.rows[1].name.__text == "Major Healing Potion" and page.rows[1].when.text.__text == "Fewer than 3", page.rows[1].when.text.__text)
+  -- a click while the cursor holds a spell: its id the third answer
+  c.cursor = { "spell", 4, "spell", 10157 }
+  slot.__scripts.OnClick(slot, "LeftButton")
+  assert(#Rm.List() == 2 and Rm.List()[2].spell == 10157, "the cursor's spell added")
+  -- something else on the cursor
+  c.cursor = { "money", 100 }
+  slot.__scripts.OnClick(slot, "LeftButton")
+  assert(#Rm.List() == 2 and page.line.__text == "Only an item or a spell.", page.line.__text)
+  -- an empty cursor: the game's popup to type in
+  slot.__scripts.OnClick(slot, "LeftButton")
+  assert(c.popups and c.popups[#c.popups] == "CUTEAURAS_REMIND", "a click with nothing held asks for a name")
+  -- typed
+  assert(select(1, Rm.Parse("|cffffffff|Hitem:13452::::|h[Elixir of the Mongoose]|h|r")) == "item" and select(2, Rm.Parse("|Hspell:10157|h[x]|h")) == 10157, "links")
+  assert(select(1, Rm.Parse("item 21177")) == "item" and select(1, Rm.Parse("Spell 21177")) == "spell", "item N, spell N")
+  assert(select(1, Rm.Parse("21177")) == "both", "a number that is an item and a spell")
+  assert(select(1, Rm.Parse("13452")) == "item" and select(1, Rm.Parse("10157")) == "spell", "a number that is one of them")
+  local none, why = Rm.Parse("999999")
+  assert(none == nil and why == "No item or spell 999999.", tostring(why))
+  Rm.Typed("21177")
+  local m = c.menus[#c.menus]
+  assert(m[1].text == "Which one?" and m[2].text == "Item: Symbol of Kings" and m[3].text == "Spell: Some Spell", m[2].text .. " / " .. m[3].text)
+  m[2].fn()
+  assert(#Rm.List() == 3 and Rm.List()[3].item == 21177 and Rm.List()[3].when == "fewer", "the item chosen: a reagent, fewer than 3")
+  Rm.Typed("999999")
+  assert(page.line.__text == "No item or spell 999999.", page.line.__text)
+  tick(c, 7)
+  assert(page.line.__text == "Drop an item or spell on the slot, or click it to type an id or a name.", "the message goes after 6 s")
+  -- twelve at most
+  for i = 1, 9 do c.items[8000 + i] = { name = "Thing " .. i }; assert(Rm.Add("item", 8000 + i)) end
+  local over, full = Rm.Add("item", 13452)
+  assert(over == nil and full == "12 of 12: remove one first.", tostring(full))
+  -- a save with a broken entry: dropped, the rest kept
+  local list = c.A.Char().reminders
+  list[1] = { item = 13446, when = "health", at = 35 }
+  list[2].when = nil
+  assert(#Rm.List() == 10, "two it can't read are dropped: " .. #Rm.List())
+  noErrors(c)
+end)
+
+test("0.2.5 reminders at a ready check join Before the pull; in a fight nothing is asked", function()
+  local me = member({ name = "Pulla", class = "MAGE", level = 60 })
+  local mate = member({ name = "Mate", class = "WARRIOR", level = 60 })
+  local c = client({ me = me, group = { me, mate }, zone = "Elwynn Forest" })
+  remindWorld(c)
+  c.known[10157] = true
+  load(c); tick(c, 2)
+  local Rm = c.A.Remind
+  assert(Rm.Add("spell", 10157))
+  tick(c, 1)
+  assert(find(shown(c, "mine"), "rem:s10157:missing"), "in yours")
+  c.A.Bar.StartPull(30); tick(c, 1)
+  assert(find(shown(c, "pull"), "rem:s10157:missing") and not find(shown(c, "mine"), "rem:s10157:missing"), "a ready check: in Before the pull")
+  c.A.Bar.PullEnd(); tick(c, 1)
+  fight(c, true); tick(c, 1)
+  local ctx = { where = "solo", t = c.clock, town = false }
+  local names, ids, hidden = c.A.Camp.Mine()
+  local show, word = Rm.State(Rm.List()[1], ctx, names, ids, hidden)
+  assert(show == nil and word == "In a fight", tostring(word))
+  fight(c, false); tick(c, 3)
+  noErrors(c)
 end)
 
 print(string.format("OK (%d scenarios)", passed))

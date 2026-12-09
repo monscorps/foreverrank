@@ -939,7 +939,8 @@ end
 ----------------------------------------------------------------------------
 -- the frame
 ----------------------------------------------------------------------------
-local TABS = { { "settings", "Settings" }, { "consume", "Consumables" }, { "blessings", "Blessings" }, { "gear", "Biome gear" } }
+local TABS = { { "settings", "Settings" }, { "consume", "Consumables" }, { "blessings", "Blessings" }, { "gear", "Biome gear" },
+  { "trinkets", "Trinkets" }, { "remind", "Reminders" } }
 local function build()
   if frame then return frame end
   frame = CreateFrame("Frame", "CuteAurasWindow", UIParent)
@@ -962,8 +963,8 @@ local function build()
   frame.close:SetScript("OnClick", function() frame:Hide() end)
   for i, t in ipairs(TABS) do
     local b = CreateFrame("Button", nil, frame)
-    b:SetSize(104, 24)
-    b:SetPoint("TOPLEFT", frame, "TOPLEFT", 14 + (i - 1) * 108, -32)
+    b:SetSize(98, 24)
+    b:SetPoint("TOPLEFT", frame, "TOPLEFT", 14 + (i - 1) * 102, -32)
     b.bg = L.Fill(b, "BACKGROUND", C.PANEL2, 1); b.bg:SetAllPoints()
     b.line = b:CreateTexture(nil, "BORDER"); b.line:SetPoint("BOTTOMLEFT"); b.line:SetPoint("BOTTOMRIGHT"); b.line:SetHeight(2)
     b.text = L.Label(b, 12, C.DIM, "CENTER"); b.text:SetPoint("CENTER"); b.text:SetText(t[2])
@@ -976,6 +977,10 @@ local function build()
   consumePage(pages.consume)
   blessingsPage(pages.blessings)
   gearPage(pages.gear)
+  -- (the two tabs that live in their own files, built with this window's controls)
+  local kit = { button = button, chip = chip, check = check, head = head, CTX = A.Consume.PLACES }
+  A.Trinkets.Page(pages.trinkets, kit)
+  A.Remind.Page(pages.remind, kit)
   if type(UISpecialFrames) == "table" then table.insert(UISpecialFrames, "CuteAurasWindow") end
   frame:Hide()
   Wn.frame = frame
@@ -1084,7 +1089,7 @@ local function gameSettings()
   if not (Settings and Settings.RegisterCanvasLayoutCategory) then return end
   local f = CreateFrame("Frame")
   f.title = L.Label(f, 16, C.WHITE); f.title:SetPoint("TOPLEFT", 16, -16); f.title:SetText("Cute Auras")
-  f.note = L.Label(f, 12, C.INK); f.note:SetPoint("TOPLEFT", f.title, "BOTTOMLEFT", 0, -8); f.note:SetText("Its settings, consumables, blessings and biome gear live in its own window (/cauras).")
+  f.note = L.Label(f, 12, C.INK); f.note:SetPoint("TOPLEFT", f.title, "BOTTOMLEFT", 0, -8); f.note:SetText("Its settings, consumables, blessings, biome gear, trinkets and reminders live in its own window (/cauras).")
   button(f, 16, -64, "Open Cute Auras", function() if SettingsPanel and SettingsPanel.Hide then SettingsPanel:Hide() end; Wn.Open("settings") end, 140)
   local ok, cat = pcall(Settings.RegisterCanvasLayoutCategory, f, "Cute Auras")
   if ok and cat and Settings.RegisterAddOnCategory then pcall(Settings.RegisterAddOnCategory, cat) end
@@ -1124,6 +1129,9 @@ function A.Diag()
   A.Say(A.Bar.DiagLine())
   -- (the alerts: their look, what shows, where the overlay sits on this screen)
   A.Say(A.Alerts.DiagLine())
+  -- (your trinkets by group and your target's kind; your own reminders)
+  A.Say(A.Trinkets.DiagLine())
+  A.Say(A.Remind.DiagLine())
 end
 
 local itemWait = false
@@ -1138,7 +1146,8 @@ function Wn:Init()
   -- (a fight's start and end too: the Consumables tab's In a fight, and its words back after it)
   -- (and your rest: an inn's rest area reaches past its subzone, so In town comes and goes with no zone event)
   for _, ev in ipairs({ "GROUP_ROSTER_UPDATE", "PLAYER_EQUIPMENT_CHANGED", "BAG_UPDATE_DELAYED", "ZONE_CHANGED", "ZONE_CHANGED_NEW_AREA",
-                        "ZONE_CHANGED_INDOORS", "PLAYER_UPDATE_RESTING", "PLAYER_REGEN_DISABLED", "PLAYER_REGEN_ENABLED" }) do
+                        "ZONE_CHANGED_INDOORS", "PLAYER_UPDATE_RESTING", "PLAYER_REGEN_DISABLED", "PLAYER_REGEN_ENABLED",
+                        "PLAYER_TARGET_CHANGED", "SPELLS_CHANGED" }) do
     A.On(ev, function() A.After(0.5, Wn.Refresh, "window") end)
   end
   -- (your auras changed with no other event: Well Fed lands seconds after the food left your bags, or from a feast; and
@@ -1146,7 +1155,7 @@ function Wn:Init()
   -- The Consumables tab read again, one a half second, after the bar's own read of them)
   local tabWait = false
   local function tabSoon()
-    if tabWait or current ~= "consume" or not (frame and frame:IsShown()) then return end
+    if tabWait or (current ~= "consume" and current ~= "remind") or not (frame and frame:IsShown()) then return end
     tabWait = true
     A.After(0.5, function() tabWait = false; Wn.Refresh() end, "window: the Consumables tab")
   end
