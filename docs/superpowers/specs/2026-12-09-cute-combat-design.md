@@ -409,3 +409,165 @@ work with for when im making my timeliens".
   Its redesign as one list (four designs judged: "one list, the call on each line, a cog for the rare things"), the
   resizable frame and the icon picker are next; Signals stay parked.
 
+## 0.7.0 (2026-12-09, late night): the window rebuilt in Cute's look; a marker on a call; the Tactic; debuffs
+
+The owner, in their words: "the menus are almost now confusing to understand how to work"; "the timeline building
+makes 0 sense and is in no way built intuitive and heck even buttons overlap"; "let me resize the 'pokedex' abit too
+and option to choose from icons"; "lets modernize it we dont need these old dirty classic ui, we can make it
+minimalistic like cute design colors"; "use the icons too in case we wanna mark people with names and or place
+markers on ground or mobs"; "i dont want addon to put them but if we put them down addon might tell u 'move green'
+with the marker icon showing"; "we need to fully gather from our pokedex and make it easy for the raid leader to
+compile the boss tactic from that"; "how can we start taking note of curses etc? and diseases debuffs u say we cant
+but in some way surley we can utilize them after combat?"
+
+- **The window is one list** (Window.lua; the design four designers proposed and three judges chose is kept at
+  `tools/cutecombat/parked/window-redesign/final/spec.md`). The chosen mob's right side is a single list in the order
+  of the fight: a line is an ability the game learned or a reminder of your own; bars cut it into stretches ("From
+  the pull", then a bar a phase). A line has ONE button, its call ("Add a call" until it has one). Everything else
+  about a line is behind its cog and is changed where the line stands (the line grows): your name for it, whom it is
+  for (a role, a member, or several in turn), its marker, its icon (a box for a spell id or "item 123", or a pick
+  from pictures), a note, on or off the timeline; a reminder's time, "counted from", "then every"; a phase's name and
+  how it begins. A bar carries "Add a reminder" (the bar you press is the stretch it counts from); "Add a phase" is
+  one menu pick. What belongs to the whole timeline is one band under the list (Warn me, how early, "Say calls in
+  raid chat" for the fight, "Send timeline" to those of the group who take timelines). The old Abilities / Timeline
+  split, the three places to edit one thing and the separate editor are gone. A cast the game named only on its cast
+  bar is drawn under that name, says "name it in its cog to say it in chat", and shows the game's name beside the box
+  when its line is open: the addon can draw that name but never say it.
+- **Cute's look** (Look.lua: the kit; the colours and pieces are tools/cute's): flat near-black panels, one-pixel
+  edges, hairlines, the client's narrow face; white for what a thing is, grey for what is known of it, pink for what
+  is yours (reminders, a call still to choose, the open line), teal for whom. No frame art of the game's. The menus
+  that open from a button with an arrow are still the game's own. The window resizes by its corner (720 x 480 at
+  least; the size is kept) and every text that wraps is measured by the game (FontString:GetStringHeight), so rows
+  are as tall as their words.
+- **A marker is a word of a call** (Plan.lua `P.MARKS`, `s.mark` on an ability's settings, `ev.mark` on a reminder,
+  1 to 8). Chosen in the open line from the raid's eight; drawn in the line's button beside its call ("Move" and the
+  green triangle), in the warning on screen, in the next-overlay, and in chat as `{rt4}`, which the game turns into
+  the icon for every reader. It travels with a sent timeline (a thirteenth field of an ability's record, an eighth
+  of a reminder's; older versions skip them). **The addon places no marker and marks nobody**: the harness checks no
+  file names the calls that would (`SetRaidTarget`, `PlaceRaidMarker`); both are restricted for addons in the
+  client's documents anyway. The leader puts the markers down; the tactic names them.
+- **The Tactic** (Pages.lua, a third view beside Timeline and Last pull): the list compiled into plain words, stretch
+  by stretch: every reminder and every line that has a call, a marker, someone it is for or a note
+  ("0:22 Flame Wave, every 19 s: Move {green} · for Tanks"). A call is said again under each later phase its
+  ability comes again in, at its time and rhythm there; a phase is worded for the raid ("begins when the leader
+  calls it", never a slash command). What has no call yet is named in one last line of the view only, so nothing
+  learned is lost when the tactic is written. **Post to raid chat** (shown only to who can: the group's leader, a
+  raid's assistants) says it a line each 0.35 s, 24 lines at most, all in the channel it began in, never in a fight
+  (`Warn.Line`; the game takes no chat from an addon there); a line longer than a chat line goes out as two whole
+  ones. **Copy** opens it as text, the markers as words ("(green triangle)"), in a box that scrolls.
+- **Debuffs** (Auras.lua, Learn.Auras). The owner's own uploads settled that they can be read: QuestBank's probe
+  read the first harmful aura on the player and the party at UNIT_AURA 512,227 times over 6,741 fights and 579 boss
+  pulls, and its name, spell id, caster and type never came back secret. So in a fight every debuff that lands on a
+  group member (only what the event says was just added; never a scan; nothing at all out of a fight) is noted with
+  its time, type as the game names it (Curse, Disease, Magic, Poison), length, caster and how many of you it hit;
+  the same spell landing on several of you within a second and a half is one note. A player's own (Forbearance,
+  Sated) is left out. After the fight a note goes to the cast that put it there (one that ended up to 0.7 s before,
+  an instant within 0.4 s, a channel during its span): the ability gains "applies Curse of Blood (Curse, 30 s) to
+  3", and **a cast the meter never named takes the debuff's name**. A debuff with no cast is an ability of its own
+  (kind "aura"), timed like an instant, so it can be on the timeline with a call (Dispel) and its countdown runs. A
+  landing two casts could explain waits for the rest of the fight and is given to neither if nothing settles it.
+  Nothing is invented: a note with no mob it can belong to is dropped and counted. Caps: 400 notes a fight, 40 of
+  one spell. Every field is still read through `K.Plain` (the documents mark aura reads secret when restricted);
+  `/ccombat diag` prints what was kept, hidden, without a caster, a player's, or let go.
+- **How it was checked**: the harness (675 checks at 0.7.0, 722 at 0.7.1) with every view of the window laid out at its least and a larger
+  size with long names (0 overlaps, 0 cut captions); pictures of every view drawn from the addon's own rectangles
+  (`tools/cutecombat/window_pics.py`: the page's picture is made the same way); the debuff work built in its own
+  copy, gone over by three reviewers (7 findings, all held, all fixed) and merged; then five reviewers on the whole
+  change (use and words, logic and state, secrets, cost, the client's API), each finding challenged by a skeptic
+  before it counted: 26 findings, none refuted, all fixed and kept as scenarios. Among them: a line left open when a
+  fight's end chose another mob wrote its text into that mob; the Tactic dropped a call in later phases; removing a
+  phase took its reminders without asking; a pull over its line cap lost the fight's end to debuff lines (now what
+  there is most of thins, debuffs first: `Runs.Fit`, and a thinned ability's timing is not rebuilt from half its
+  lines); a run's page made a frame for every line of every pull (now one pull is open at a time); every key in the
+  search box rebuilt the whole right side; Esc in a box threw the whole line away.
+- **Not seen in the game yet** (the mock is the only client it ran on): the flat widgets on the real client (the
+  kit follows Cute's, which is live); `GetStringHeight` as the measure of a wrapped text; the UNIT_AURA payload's
+  fields beyond the four the probe read (`isHarmful`, `isFromPlayerOrPlayerPet`, `duration`, `applications`); debuffs
+  on raid members beyond the party; chat turning `{rt4}` into the icon on this client.
+
+### 0.7.1 (2026-12-10): what the owner met in 0.7.0
+
+The owner, in their words: "I need to be able to add my own spell id and triggers on a boss in case addons miss it
+not just edit existing ones"; "all diseases and shit can't see em now in this version could in first".
+
+- **The disease report, reproduced on the shipped versions first.** One fight (a hound whose bite leaves a disease
+  that ticks; the meter lists the two spells with totals 122 and 154) run through the harnesses of 0.1.0, 0.2.0,
+  0.6.0 and 0.7.0. 0.1.0 showed three rows, each named "Infected Bite or Festering Rot". 0.2.0 to 0.7.0 showed those
+  and two more with only a total ("Festering Rot ~154 a fight · no cast seen"): five rows for two spells, none plainly
+  the disease. Cause: Join named a group only when its best spell was within 0.15 and the next beyond 0.35 (log of
+  the damage ratio), so two spells within about 40% of each other never came apart, and since 0.2.0 every meter spell
+  also has a row of its own. Fix (Join.lua): hits that add up to one spell's total within 3%, on as many members,
+  with no other spell within 0.12, are that spell. Now two rows: "Infected Bite · applies Festering Rot (Disease,
+  18 s)" and "Festering Rot · 14 · every 3 s · Nature". Kept as a scenario.
+- **Debuffs are read a second way** (Auras.lua `look`). 0.7.0 took only what UNIT_AURA's own list says was added;
+  whether this client sends that list in a fight was never seen (the owner's uploads proved the other read:
+  `C_UnitAuras.GetAuraDataByIndex(unit, i, "HARMFUL")`, plain 512,227 times). So when the event lists nothing (no
+  update info, a full update, a hidden list) the member's harmful auras are looked through with that proven call and
+  the ones not there at the last look are new: at most four looks a second a member, a trailing look when one was
+  too soon, the first look taking only what began in the fight, nothing at all out of a fight. `/ccombat diag` says
+  how many were found which way.
+- **A call is said the moment its line is seen** when it could not be said beforehand (Plan `P.Unsaid`, `P.Began`;
+  Fight `F.Began`, `sayNow`). Until now a call was only ever said N seconds before a time the addon had learned: a
+  line with no steady rhythm, or seen for the first time, never spoke. Now an instant or a debuff with a call is
+  said as it happens ("Dispel: Searing Brand now"), and a cast or channel as it BEGINS when it can only be that
+  ability (the one such cast the mob has, else the one the timeline expects within three seconds; which spell a
+  cast is, the game hides, so with several candidates nothing is said). One use is said once: the same key as the
+  warning said beforehand. Only a line with a call or a marker speaks, only by the timeline that runs (a follower's
+  game says the leader's).
+- **A spell of your own, by its id** ("Add a spell" beside "Add a phase"; `Learn.AddSpell`). For what the addon
+  missed: the id's name and icon come from the game, the line takes a call, whom it is for and a marker like any
+  other and stands first in the list until it is seen. A debuff that lands with that spell is the line at once (and
+  its call is said as it lands); a cast the game's meter names with that spell after a fight becomes the line, timed
+  by its casts. One never seen can be removed again; what the game showed is not removed line by line. With these
+  two, a "trigger" is a line with a call: the addon says it before its time when that is known, else when it sees it.
+- **Not seen in the game yet**: which of the two debuff reads this client needs; a cast's start as the moment for
+  its call; the rest of 0.7.0's list.
+
+### 0.7.2 (2026-12-10): the review of 0.7.1
+
+Five reviewers went over 0.7.1's four changes, a skeptic challenged every finding: 22 held, none was refuted. Each is
+fixed and kept as a scenario (801 checks). 0.7.1 was handed over as a zip and never published; 0.7.2 replaces it.
+
+- **Naming a bite and its disease** (Join.lua, Group.lua). 0.7.1's rule (hits that add up to one spell's total
+  within 3%) named the bite the disease when a tick landed with one bite: Group put the tick on the bite and the bite
+  among the swings, and the bite's group, one bite short, then added up to the disease. Now:
+  - Group: a physical hit that is no swing by its size, beside another school's hit on the same member in that
+    moment, is the cast's own blow; the other is damage that was ticking already and goes back to the damage with
+    no cast.
+  - Join names by sums only when they leave no other reading: no other open group adds up to that spell too, and
+    every other spell the group could be has a group of its own that adds up to it. The result no longer depends on
+    which group is listed first. A stray part of a spell another group took stays "A or B" (unless that group is of
+    another damage school).
+  - Join also uses what the game showed: damage with no cast, one of whose candidate spells (only one) was read as
+    a debuff on the group this fight, none of it before that debuff first landed, is that debuff ticking. So a bite
+    and its disease come apart even when the sums are off, as long as the debuff was seen. `J.Run(groups, spells,
+    hasHits, auras)`.
+- **The debuff reader** (Auras.lua).
+  - One debuff is one note: what an event's list told is remembered by the game's number for it (`cur.noted`), so a
+    full update or a look never takes it for new (0.7.1 noted it again, and said its call again in raid chat).
+  - `A.Begin` looks at every member as the fight starts: what is on them then is not this fight's. After that a
+    look is a plain difference, so a debuff with no length, or one whose length the game hides, is noted like any
+    other (0.7.1 dropped it on a member's first look).
+  - Which debuffs a member has: the game's own list of their numbers (`GetUnitAuraInstanceIDs`), one small list a
+    look, and only a new one is read (`GetAuraDataByAuraInstanceID`). That list is NOT proven on the live client:
+    where it is missing, refused, hidden, says "none" when a read by place finds one, or lists what reads hidden,
+    the proven read by place is used for the rest of the session and `/ccombat diag` says why (`A.noIds`).
+  - Read by place: up to 64 (was 24); a look that could not read them all notes nothing, nor does the next; one
+    that cannot be read is passed over, not the end of the look.
+  - A look put off for the gap is taken at the fight's end (`A.Flush`). A look makes nothing of its own: a
+    member's two sets are used in turn (3,000 looks over 40 members: 0 KB, was 780 KB).
+  - The diag counts the events that did not say what was added (`auraNoList`) apart from the looks.
+- **Calls as a line is seen** (Watch.lua, Fight.lua, Warn.lua). A channel whose "succeeded" comes before its start
+  is said as it begins. A cast whose spell is plain and another's is not taken for the one known cast; a call said
+  for a cast that ends as another ability is given back, so the real next use is not silent. A planned warning held
+  back by the chat gap after a line said the moment it was seen is said once the gap is over, with the time left
+  (two planned lines inside the gap are as before: the later one is left out).
+- **A spell of your own** (Learn.lua). Adding the id of damage the list already has with no cast (a disease
+  ticking) makes it a debuff's line of its own, with a call. A debuff's line is timed by where it lands, never by
+  its ticks. A debuff you added that a cast puts on is counted on your line, not given to the cast. A cast you
+  added that is first learned as "A or B" keeps every pull's timing. Under Not timed, damage that one of the mob's
+  abilities puts on you says so ("put on by Infected Bite"): that line is where its call goes.
+- **The window.** A line that opens is brought into view wherever the list was scrolled to (`Look.Scroll`'s
+  `Reveal`). The list's last line and the id box say what the code does; an added line never seen, on a mob with a
+  line the game never named, says where its id goes.
+- **Not seen in the game yet**: everything in 0.7.0's and 0.7.1's lists, and the game's list of debuff numbers.

@@ -6,7 +6,8 @@
 -- Saved as CuteCombatDB.runs, newest run first:
 --   run  = { id, key, name, kind = "party" | "raid" | "scenario" | "world", diff, started, last, pulls = { pull } }
 --   pull = { when, dur, boss, enc, kill, mobs = { { key, name } }, lines = { line }, deaths }
---   line = { t, m = index into pull.mobs, k = that mob's ability number, n = how many at once }
+--   line = { t, m = index into pull.mobs, k = that mob's ability number, n = how many at once } (a cast's, or a
+--          debuff that landed with no cast seen: an ability too)
 --        | { t, dead = name } | { t, mark = name } | { t, phase = name } | { t, adds = n | true } | { t, frames = true }
 local _, K = ...
 local R = K.Part("Runs", {})
@@ -17,6 +18,48 @@ R.MAX_PULLS = 80    -- pulls of one dungeon or raid run
 R.WORLD_PULLS = 12  -- fights kept for a zone out in the world
 R.MAX_LINES = 200   -- lines of one pull
 R.SAME_RUN = 4 * 3600 -- back in the same instance within this long: the same run goes on
+
+-- a pull's lines over their cap. What there is most of gives way, a debuff's landings before a cast's: the busiest
+-- such ability keeps every second of its lines, again until the list fits. Deaths, marks, phases, adds and damage
+-- with no cast always stay, and the fight's end is never what goes. isAura(line): the line is a debuff's landing.
+-- Returns the lines and the abilities thinned ({ [key] = true }, key = the line's k, or m * 1000 + k with an m), or nil
+function R.Fit(lines, cap, isAura)
+  if #lines <= cap then return lines, nil end
+  local function keyOf(l)
+    if l.k and not (l.dead or l.mark or l.phase or l.adds or l.frames or l.wide) then return (l.m or 0) * 1000 + l.k end
+  end
+  local thin = {}
+  for _ = 1, 16 do
+    if #lines <= cap then break end
+    local count, aura = {}, {}
+    for _, l in ipairs(lines) do
+      local key = keyOf(l)
+      if key then
+        count[key] = (count[key] or 0) + 1
+        if isAura and isAura(l) then aura[key] = true end
+      end
+    end
+    local pick, most
+    for pass = 1, 2 do
+      for key, n in pairs(count) do
+        if n > 2 and (pass == 2 or aura[key]) and (not most or n > most or (n == most and key < pick)) then pick, most = key, n end
+      end
+      if pick then break end
+    end
+    if not pick then break end
+    thin[pick] = true
+    local out, i = {}, 0
+    for _, l in ipairs(lines) do
+      local mine = keyOf(l) == pick
+      if mine then i = i + 1 end
+      if not mine or i % 2 == 1 then out[#out + 1] = l end
+    end
+    lines = out
+  end
+  -- (more kinds of thing than the cap holds: only then does the end go)
+  while #lines > cap do table.remove(lines) end
+  return lines, next(thin) and thin or nil
+end
 
 function R.DB()
   local db = K.DB()
@@ -84,9 +127,11 @@ function R.Add(done, groups, res, where)
     end
   end
   local lines = pull.lines
+  local aura = {}
   for _, g in ipairs(groups or {}) do
     local mi = g.mobKey and index[g.mobKey]
-    if mi and g.abilK and (g.kind == "cast" or g.kind == "channel" or g.kind == "instant") then
+    if mi and g.abilK and g.kind == "aura" then aura[mi * 1000 + g.abilK] = true end
+    if mi and g.abilK and (g.kind == "cast" or g.kind == "channel" or g.kind == "instant" or g.kind == "aura") then
       local last
       for _, t in ipairs(g.times) do
         -- (a crowd casting the same thing within a second and a half is one line with a count)
@@ -102,7 +147,7 @@ function R.Add(done, groups, res, where)
     if x.adds then lines[#lines + 1] = { t = x.t, adds = x.adds } elseif x.frames then lines[#lines + 1] = { t = x.t, frames = true } end
   end
   table.sort(lines, function(a, b) return a.t < b.t end)
-  while #lines > R.MAX_LINES do table.remove(lines) end
+  pull.lines = R.Fit(lines, R.MAX_LINES, function(l) return aura[(l.m or 0) * 1000 + l.k] == true end)
   pull.deaths = #(done.deaths or {})
   run.pulls[#run.pulls + 1] = pull
   local cap = where.kind == "world" and R.WORLD_PULLS or R.MAX_PULLS

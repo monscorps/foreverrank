@@ -203,6 +203,8 @@ local function begin(unit, kind, spellID, bar, at)
   if info then K.Fight.Mob(info) end
   K.Fight.Cast(rec)
   if kind ~= "instant" then K.Warn.Cast(rec, unit, spellID) end
+  -- (a cast or a channel beginning now: the timeline may have its call to say as it begins)
+  if kind ~= "instant" and not at and K.Fight.Began then K.Fight.Began(rec) end
   -- (one told late is over: the overlay has no use for it)
   if K.Strip and not at then K.Strip.Cast(rec, unit, spellID) end
   -- (a channel's "succeeded" may come a moment before its start, in the same frame: the fight is told of an instant
@@ -280,6 +282,8 @@ function W:Init()
         r.kind, r.atEnd, r.how = "channel", nil, nil
         W.open[unit] = r
         K.Warn.Cast(r, unit, spellID)
+        -- (a channel beginning now, as one whose start came first is: the timeline may have its call to say)
+        if K.Fight.Began then K.Fight.Began(r) end
         if K.Strip then K.Strip.Cast(r, unit, spellID) end
         return
       end

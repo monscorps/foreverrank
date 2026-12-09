@@ -144,13 +144,25 @@ local function attach(casts, waves, avoids)
       if best then w.cast = best; best.waves[#best.waves + 1] = w end
     end
   end
-  -- physical hits beside a cast that has hits of another school are melee swings that landed then
+  -- physical hits beside a cast that has hits of another school are melee swings that landed then. Unless the
+  -- physical hit is no swing by its size and the other school's hit is on the same member in that moment: then the
+  -- blow is the cast's own, and the other is damage that was ticking on them already (a bite, and a tick of the
+  -- disease from the bite before), which goes back to the damage with no cast
   for _, c in ipairs(casts) do
     local own = false
     for _, w in ipairs(c.waves) do if not physical(w) then own = true end end
     if own then
+      local blow = false
+      for _, w in ipairs(c.waves) do
+        if physical(w) and not likeSwing(w) then
+          for _, x in ipairs(c.waves) do
+            if not physical(x) then for who in pairs(w.who) do if x.who[who] then blow = true end end end
+          end
+        end
+      end
       for i = #c.waves, 1, -1 do
-        if physical(c.waves[i]) then c.waves[i].cast = nil; table.remove(c.waves, i) end
+        local w = c.waves[i]
+        if (blow and not physical(w)) or (not blow and physical(w)) then w.cast, w.tight = nil, nil; table.remove(c.waves, i) end
       end
     end
   end
@@ -311,6 +323,7 @@ function G.Build(fight)
       end
       g.n = g.n + 1
       g.times[#g.times + 1] = c.t
+      c.group = g -- (the debuff a cast put on you is learned onto its group's ability: Learn.Auras)
       if c.len and not g.len then g.len = c.kind == "instant" and 0 or bucket(c.len) end
       if c.kind == "instant" then g.len = 0 end
       if c.nointr ~= nil and g.nointr == nil then g.nointr = c.nointr end

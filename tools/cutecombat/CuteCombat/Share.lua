@@ -31,7 +31,12 @@ function Sh.Pack(m, author)
   -- the abilities: those on the timeline, and one a phase begins with even if it is off it
   local needed, index, n = {}, {}, 0
   for _, ph in ipairs(p.phases) do if ph.how == "ability" and ph.k then needed[ph.k] = true end end
-  for _, a in ipairs(m.abil) do
+  -- (debuffs of their own go last: a reader from before 0.7 refuses that kind, and the abilities it does take keep
+  -- the numbers the phases and phase timers name them by)
+  local list = {}
+  for _, a in ipairs(m.abil) do if a.kind ~= "aura" then list[#list + 1] = a end end
+  for _, a in ipairs(m.abil) do if a.kind == "aura" then list[#list + 1] = a end end
+  for _, a in ipairs(list) do
     local on = P.AbilityOn(m, a)
     if P.CanTime(a) and (on or needed[a.k]) then
       n = n + 1
@@ -42,7 +47,7 @@ function Sh.Pack(m, author)
       local first = a.first and (a.first.n >= 2 or m.boss) and a.first.max - a.first.min <= 6 and (a.first.min + a.first.max) / 2 or nil
       out[#out + 1] = table.concat({ "A", a.id and tostring(a.id) or "", a.kind, num(a.len), num(first), num(tm and tm.regular and tm.mid or nil),
         s and s.act or "", clean((s and s.label) or (not a.id and K.Learn.Label(a)) or ""), on and "" or "1", clean(a.src or ""),
-        clean(s and s.aim or ""), s and s.icon and tostring(s.icon) or "" }, "^")
+        clean(s and s.aim or ""), s and s.icon and tostring(s.icon) or "", s and P.Mark(s.mark) and tostring(s.mark) or "" }, "^")
     end
   end
   local phaseAt = {}
@@ -67,7 +72,8 @@ function Sh.Pack(m, author)
     end
   end
   for _, ev in ipairs(p.events) do
-    out[#out + 1] = table.concat({ "E", num(ev.at), num(ev.every), ev.act or "", tostring(phaseAt[ev.phase] or 0), clean(ev.name), clean(ev.aim or "") }, "^")
+    out[#out + 1] = table.concat({ "E", num(ev.at), num(ev.every), ev.act or "", tostring(phaseAt[ev.phase] or 0), clean(ev.name), clean(ev.aim or ""),
+      P.Mark(ev.mark) and tostring(ev.mark) or "" }, "^")
   end
   return table.concat(out, "\n")
 end
@@ -83,9 +89,13 @@ end
 function Sh.Unpack(text)
   local m
   local phases = {}
+  -- (the abilities by their place among the sender's A lines: a kind this version refuses leaves its place empty, so
+  -- the phases and phase timers after it still name the right ones)
+  local byLine, nA = {}, 0
   for line in tostring(text):gmatch("[^\n]+") do
     local f = {}
     for field in (line .. "^"):gmatch("(.-)%^") do f[#f + 1] = (field:gsub("[%c|~]", " ")) end
+    if f[1] == "A" then nA = nA + 1 end
     if f[1] == "H" and f[2] == "1" and f[3] and f[3] ~= "" then
       m = { key = f[3]:sub(1, 80), name = (f[4] or "?"):sub(1, 80), abil = {}, shared = true, ver = wire(f[6], 1, 2 ^ 31) or 1,
             author = f[7] and f[7] ~= "" and f[7]:sub(1, 60) or nil, edited = wire(f[8], 1, 2 ^ 40),
@@ -93,8 +103,9 @@ function Sh.Unpack(text)
       m.boss = wire(f[3]:match("^e:(%d+)$"), 1, 2 ^ 31)
     elseif m and f[1] == "A" and #m.abil < 40 then
       local kind = f[3]
-      if kind == "cast" or kind == "channel" or kind == "instant" then
+      if kind == "cast" or kind == "channel" or kind == "instant" or kind == "aura" then
         local k = #m.abil + 1
+        byLine[nA] = k
         local first, every = wire(f[5], 0, 7200), wire(f[6], 2, 7200)
         local a = { k = k, id = wire(f[2], 1, 2 ^ 31), kind = kind, len = wire(f[4], 0, 600), casts = 0, cut = 0, pulls = 0, fps = {}, lives = {},
                     hitN = 0, hitSum = 0, targets = 0, total = 0, estN = 0, gaps = {}, src = f[10] and f[10] ~= "" and f[10]:sub(1, 60) or nil }
@@ -107,13 +118,16 @@ function Sh.Unpack(text)
         if f[8] and f[8] ~= "" then s.label = f[8]:sub(1, 60) end
         if f[9] == "1" then s.off = true end
         if f[11] and f[11] ~= "" and #f[11] <= 120 and P.AimWord(f[11]) then s.aim = f[11] end
-        if f[12] and f[12] ~= "" then s.icon = wire(f[12], 1, 2 ^ 31) or (#f[12] <= 16 and f[12]:match("^i:%d+$") and f[12]) or nil end
+        if f[12] and f[12] ~= "" then s.icon = wire(f[12], 1, 2 ^ 31) or (#f[12] <= 16 and f[12]:match("^i:%d+$") and f[12])
+          or (#f[12] <= 90 and f[12]:match("^f:Interface\\[%w_\\%-]+$") and f[12]) or nil end
+        s.mark = P.Mark(wire(f[13], 1, 8))
         if next(s) then m.plan.abil[k] = s end
       end
     elseif m and f[1] == "F" then
       local how = f[3]
       if how ~= "time" and how ~= "ability" and how ~= "manual" and how ~= "adds" and how ~= "frames" then how = "manual" end
       local at, k = wire(f[4], 0, 7200), wire(f[5], 1, 80)
+      k = k and byLine[k]
       if how == "time" and not (at and at > 0) then how = "manual" end
       if how == "ability" and not (k and m.abil[k]) then how = "manual" end
       m.plan.nextId = m.plan.nextId + 1
@@ -121,7 +135,7 @@ function Sh.Unpack(text)
       phases[wire(f[2], 0, 40) or 0] = ph
       if #m.plan.phases < 8 then m.plan.phases[#m.plan.phases + 1] = ph end
     elseif m and f[1] == "T" then
-      local a, ph = m.abil[wire(f[2], 1, 80) or 0], phases[wire(f[3], 0, 40) or 0]
+      local a, ph = m.abil[byLine[wire(f[2], 1, 80) or 0] or 0], phases[wire(f[3], 0, 40) or 0]
       local first, every = wire(f[4], 0, 7200), wire(f[5], 2, 7200)
       if a and ph then
         a.ph = a.ph or {}
@@ -135,7 +149,7 @@ function Sh.Unpack(text)
         local ph = phases[wire(f[5], 0, 40) or 0]
         m.plan.events[#m.plan.events + 1] = { id = m.plan.nextId, at = at, every = wire(f[3], 2, 7200),
           act = f[4] ~= "" and P.ActionWord(f[4]) and f[4] or nil, phase = ph and ph.id or nil, name = name:sub(1, 60),
-          aim = (f[7] and f[7] ~= "" and #f[7] <= 120 and P.AimWord(f[7])) and f[7] or nil }
+          aim = (f[7] and f[7] ~= "" and #f[7] <= 120 and P.AimWord(f[7])) and f[7] or nil, mark = P.Mark(wire(f[8], 1, 8)) }
       end
     end
   end
@@ -146,7 +160,8 @@ end
 function Sh.Match(m, rec)
   local found
   for _, a in ipairs(m.abil) do
-    if rec.id and a.id == rec.id then return a end
+    -- (a debuff on its own is matched by its landing, Learn.AuraOf, never by a cast)
+    if rec.id and a.id == rec.id and a.kind ~= "aura" then return a end
     -- (a cast that was cut short has no length: it fits by its kind)
     local fits = a.kind == rec.kind and (rec.kind == "instant" or (rec.how == "cut" and not rec.len and a.nointr ~= true)
         or (a.len and rec.len and math.abs(a.len - rec.len) <= 0.3))

@@ -388,7 +388,9 @@ local function lookAhead(cur, now, s)
       local spell = (it.a and it.a.id) or it.spell
       -- (an ability with no name of its own: what the game's cast bar called it, drawn)
       local look = it.a and not it.label and not it.a.id and not it.a.cands and K.LookOf(m, it.a) or nil
-      S.next[i] = { eta = it.eta, act = K.Plan.ShortWord(it.act), mine = K.Plan.ForMe(it.aim, K.Me()), look = look,
+      local word, mark = K.Plan.ShortWord(it.act), K.Plan.MarkIcon(it.mark, 0)
+      S.next[i] = { eta = it.eta, act = (word or mark ~= "") and ((word or "") .. (word and mark ~= "" and " " or "") .. mark) or nil,
+                    mine = K.Plan.ForMe(it.aim, K.Me()), look = look,
                     label = it.label or (it.a and K.Learn.Name(it.a)) or (spell and C_Spell and K.Ask(C_Spell.GetSpellName, spell)) or "?",
                     tex = (it.icon and K.Window and K.Window.IconOf(it.icon)) or (spell and C_Spell and K.Ask(C_Spell.GetSpellTexture, spell)) or nil }
     end

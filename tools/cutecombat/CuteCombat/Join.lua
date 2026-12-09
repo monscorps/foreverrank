@@ -49,10 +49,19 @@ local function name(g, s)
 end
 
 -- names what it can; returns the spells no group explains (damage with no cast seen)
-function J.Run(groups, spells, hasHits)
+-- auras: the debuffs the game showed on the group this fight (Auras.lua's notes, { t, id }), when it showed any
+function J.Run(groups, spells, hasHits, auras)
   local byId, idTotal = {}, {}
   for _, s in ipairs(spells) do byId[s.id] = s; s.used = nil; idTotal[s.id] = (idTotal[s.id] or 0) + (s.total or 0) end
   for _, s in ipairs(spells) do s.sameId = idTotal[s.id] end
+  -- (when each debuff first landed on one of you)
+  local landed
+  for _, x in ipairs(auras or {}) do
+    if type(x.id) == "number" and type(x.t) == "number" then
+      landed = landed or {}
+      if not landed[x.id] or x.t < landed[x.id] then landed[x.id] = x.t end
+    end
+  end
   local open = {}
   for _, g in ipairs(groups) do
     if g.id and byId[g.id] then
@@ -78,6 +87,40 @@ function J.Run(groups, spells, hasHits)
       open[#open + 1] = g
     end
   end
+  local function take(g, s)
+    s.taken, s.takenSchool = true, g.school
+    name(g, s); g._c = nil
+  end
+  -- Damage with no cast seen, and one of the spells it could be, only one, was seen on you as a debuff this fight: it
+  -- is that debuff ticking. (A bite and the disease it leaves have like totals, and the sums alone leave them "A or
+  -- B"; which of the two ticks is no guess once the game showed the debuff.) Only when none of it came before the
+  -- debuff first landed, and it is not far from that spell's total
+  if landed then
+    for _, g in ipairs(open) do
+      local c = g._c
+      if c and #c > 1 and g.kind == "nocast" then
+        local d, many
+        for _, s in ipairs(c) do
+          if landed[s.id] then
+            if d then many = true end
+            d = d or s
+          end
+        end
+        local first
+        for _, t in ipairs(g.times or {}) do if not first or t < first then first = t end end
+        if d and not many and first and first >= landed[d.id] - 0.5 and score(g, d) < 0.35 then take(g, d) end
+      end
+    end
+  end
+  -- (another group still open whose hits add up to this spell, on as many members)
+  local function exact(g, s)
+    for _, o in ipairs(open) do
+      if o ~= g and o._c and score(o, s) < 0.03 then
+        for _, x in ipairs(o._c) do if x == s then return true end end
+      end
+    end
+    return false
+  end
   for _ = 1, 6 do
     local changed = false
     for _, g in ipairs(open) do
@@ -85,15 +128,41 @@ function J.Run(groups, spells, hasHits)
       if c then
         -- a spell another group took for itself alone is no longer this group's, unless it is this group's only one
         if #c > 1 then
-          for i = #c, 1, -1 do if c[i].taken and #c > 1 then table.remove(c, i); changed = true end end
+          local left = {}
+          for _, s in ipairs(c) do if not s.taken then left[#left + 1] = s end end
+          if #left == 0 then left[1] = c[1] end
+          if #left < #c then
+            -- (one spell left that this group's damage does not bear out, and a taken one fits it better: a stray
+            -- part of that taken spell, a hit of it seen apart, which stays "A or B" and is not named the other.
+            -- Not when the group that took it is of another damage school: then it is not this group's spell)
+            local stray = false
+            if #left == 1 and score(g, left[1]) > 0.35 then
+              for _, s in ipairs(c) do
+                if s.taken and score(g, s) < score(g, left[1]) and not (g.school and s.takenSchool and g.school ~= s.takenSchool) then
+                  stray = true
+                end
+              end
+            end
+            if not stray then c = left; g._c = c; changed = true end
+          end
         end
         if #c == 1 then
-          if not c[1].taken then c[1].taken = true; changed = true end
+          if not c[1].taken then c[1].taken, c[1].takenSchool = true, g.school; changed = true end
           name(g, c[1]); g._c = nil
         elseif #c > 1 and hasHits and score(g, c[1]) < 0.15 and score(g, c[2]) > 0.35 then
-          c[1].taken = true
-          name(g, c[1]); g._c = nil
+          take(g, c[1])
           changed = true
+        elseif #c > 1 and hasHits and score(g, c[1]) < 0.03 and score(g, c[2]) - score(g, c[1]) > 0.12 and not exact(g, c[1]) then
+          -- (its hits add up to one spell's total, on as many members, and to no other's within a tenth; no other
+          -- group adds up to that spell too; and each other spell it could be has a group of its own that adds up to
+          -- it. Then it is that spell: a bite and the disease it leaves, each seen whole. A group that is only part
+          -- of one spell and happens to add up to another is not named by this)
+          local whole = true
+          for i = 2, #c do if not exact(g, c[i]) then whole = false break end end
+          if whole then
+            take(g, c[1])
+            changed = true
+          end
         end
       end
     end
@@ -150,7 +219,7 @@ function J.Run(groups, spells, hasHits)
   local left = {}
   for _, s in ipairs(spells) do
     if not s.used and not s.maybe then left[#left + 1] = s end
-    s.taken, s.maybe = nil, nil
+    s.taken, s.takenSchool, s.maybe = nil, nil, nil
   end
   return left
 end

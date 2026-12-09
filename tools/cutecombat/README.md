@@ -12,8 +12,10 @@ The version lives in CuteCombat.toc and Core.lua's K.version (build.py checks th
 
 The harness lays the window out (`layoutProblems`): controls on one another, cut texts, anything outside the window.
 A report from a player is first reproduced against the shipped code, then kept as a scenario (the last sections of
-harness.lua). `parked/` holds work that is not loaded (Signals.lua: debuffs, boss emotes, tank swaps as triggers).
+harness.lua). `parked/` holds work that is not loaded (Signals.lua: boss emotes and tank swaps as triggers) and the
+window's design (window-redesign/: four designs, the judges, the chosen spec).
 
+| `python3 -I tools/cutecombat/window_pics.py [dir]` | pictures of every view of the window, drawn from its real layout (the harness's rectangles); `--page` also writes the window into mock.html |
 | `python3 -I tools/cutecombat/render.py` | the page's picture, mock.html to addons/cute/img/combat.webp (headless Chrome) |
 | `python3 tools/cutecombat/make_logo.py` | its emblem, Cute's girl on a storm-violet aura, from Cute's art (not with -I: Pillow, numpy, scipy) |
 
@@ -25,6 +27,11 @@ the fight; both also as key bindings, Bindings.xml), `/ccombat diag`, `/ccombat 
 
 Files: Group, Join, Learn, Melee and Plan hold no client calls (the engine). Runs keeps the log of pulls (a dungeon
 or raid run's Pull 1, 2, 3, a zone's last fights). Watch times enemy casts, Hits records
-UNIT_COMBAT, Meter reads C_DamageMeter after a fight, Fight runs a pull from start to join and the timeline's clock,
-Warn shows and says a timeline's warnings. Strip (the overlay), Window (the log, timelines, options), Minimap and Diag
-are what shows.
+UNIT_COMBAT, Auras the debuffs that land on the group (what UNIT_AURA says was just added, else a look at what the member has; in a fight only), Meter reads
+C_DamageMeter after a fight, Fight runs a pull from start to join and the timeline's clock, Warn shows and says a
+timeline's warnings. What shows: Strip (the two overlays), Look (the flat kit: Cute's colours, buttons, ticks, boxes,
+lists), Window (the one list, the line opened in place, the last pull), Pages (the Tactic, a run's pulls, Options),
+Minimap and Diag.
+
+A window change is looked at before it ships: `window_pics.py` draws every view from the rectangles the addon itself
+set, and the layout scenario must report nothing on anything else and no caption cut.

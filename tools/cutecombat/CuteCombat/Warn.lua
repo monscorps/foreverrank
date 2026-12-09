@@ -137,7 +137,7 @@ function W.Say(text)
   local s = K.Settings()
   if K.Now() - W.lastSay < (s.chatGap or 3) then
     W.stats.thinned = W.stats.thinned + 1
-    return false
+    return false, "gap"
   end
   local CI = C_ChatInfo
   if CI and type(CI.InChatMessagingLockdown) == "function" and K.Ask(CI.InChatMessagingLockdown) == true then
@@ -162,6 +162,41 @@ function W.Say(text)
   end
   W.stats.blocked = W.stats.blocked + 1
   return false
+end
+
+-- (the gap since the last line is over: one held back for it can go now)
+function W.Free() return K.Now() - W.lastSay >= (K.Settings().chatGap or 3) end
+
+-- one line of a tactic, posted before a pull to the raid or the party by its leader (a raid's assistants too), never in
+-- a fight: the game takes no chat from an addon there. chan: "RAID" or "PARTY", the one the post began in (a group
+-- that changed kind since is refused). true; or false and why
+function W.Line(text, chan)
+  if not K.InGroup() then return false, "You are in no group." end
+  if not K.Leads() then return false, K.InRaid() and "Only the raid's leader and assistants post a tactic." or "Only the party's leader posts a tactic." end
+  if (InCombatLockdown and InCombatLockdown()) or (K.Fight and K.Fight.cur) then return false, "Not in a fight: the game takes no chat from an addon then." end
+  if W.chatOff then return false, "The game blocked an addon's chat here this session." end
+  local CI = C_ChatInfo
+  if CI and type(CI.InChatMessagingLockdown) == "function" and K.Ask(CI.InChatMessagingLockdown) == true then
+    return false, "The game takes no chat from an addon right now."
+  end
+  local send = CI and CI.SendChatMessage or SendChatMessage
+  if type(send) ~= "function" then return false, "This client sends no chat for an addon." end
+  local now = K.InRaid() and "RAID" or "PARTY"
+  if chan and chan ~= now then return false, "The group changed while it was being posted." end
+  text = tostring(text):gsub("|", "/")
+  if #text > 250 then
+    -- (cut between characters, never inside one: a byte 128-191 continues the character before it)
+    local n = 250
+    while n > 1 and (text:byte(n + 1) or 0) >= 128 and (text:byte(n + 1) or 0) < 192 do n = n - 1 end
+    text = text:sub(1, n)
+  end
+  W.triedAt = K.Now()
+  W.sending = true
+  local sent = pcall(send, text, now)
+  W.sending = nil
+  if W.chatOff or not sent then return false, "The game refused the line." end
+  W.stats.said = W.stats.said + 1
+  return true
 end
 
 function W:Init()

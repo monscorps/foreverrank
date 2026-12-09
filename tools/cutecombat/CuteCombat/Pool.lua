@@ -14,11 +14,12 @@ local L, P = K.Learn, K.Plan
 local MAX_TIMES = 24
 
 local function num(v) return tostring(math.floor(v * 10 + 0.5) / 10) end
--- this pull as text: P^1^key, then C^spell^kind^len^t,t,t for each ability cast, N^adds|frames^t^count for the notes
+-- this pull as text: P^1^key, then C^spell^kind^len^t,t,t for each ability cast (or debuff landed with no cast seen,
+-- kind "aura"), N^adds|frames^t^count for the notes
 function Po.Pack(key, groups, auto)
   local out = { "P^1^" .. key }
   for _, g in ipairs(groups) do
-    if (g.kind == "cast" or g.kind == "channel" or g.kind == "instant") and #g.times > 0 and not g.shared then
+    if (g.kind == "cast" or g.kind == "channel" or g.kind == "instant" or g.kind == "aura") and #g.times > 0 and not g.shared then
       local times = {}
       for i = 1, math.min(#g.times, MAX_TIMES) do times[i] = num(g.times[i]) end
       out[#out + 1] = table.concat({ "C", g.id and tostring(g.id) or "", g.kind, g.len and num(g.len) or "", table.concat(times, ",") }, "^")
@@ -62,7 +63,18 @@ function Po.Began(key)
 end
 local function abilityFor(m, id, kind, len)
   if id then
-    for _, a in ipairs(m.abil) do if a.id == id then return a end end
+    -- (a row of the same sort first: a debuff of its own, or a cast; else the one that has the spell, never a second
+    -- row for it)
+    local any
+    for _, a in ipairs(m.abil) do
+      if a.id == id then
+        if (a.kind == "aura") == (kind == "aura") then return a end
+        any = any or a
+      end
+    end
+    if any then return any end
+  elseif kind == "aura" then
+    return nil -- (a debuff is known by its spell)
   else
     -- (no spell known: the one ability of that kind and length, when there is exactly one without a spell of its own)
     local found
@@ -122,14 +134,15 @@ function Po.Receive(sender, text)
   for line in text:gmatch("[^\n]+") do
     local f = {}
     for field in (line .. "^"):gmatch("(.-)%^") do f[#f + 1] = field end
-    if f[1] == "C" and (f[3] == "cast" or f[3] == "channel" or f[3] == "instant") then
+    if f[1] == "C" and (f[3] == "cast" or f[3] == "channel" or f[3] == "instant" or f[3] == "aura") then
       local id, len = tonumber(f[2]), tonumber(f[4])
       -- (somebody else's numbers: kept only inside their range, which lets no nan or inf through)
       if id and not (id >= 1 and id < 2 ^ 31) then id = nil end
       if len and not (len >= 0 and len <= 600) then len = nil end
       local a = abilityFor(m, id, f[3], len)
       if a then
-        if a.kind == "nocast" then a.kind = f[3] end
+        -- (known from the meter alone, or as a debuff of its own: their game saw how it is cast)
+        if a.kind == "nocast" or (a.kind == "aura" and f[3] ~= "aura") then a.kind = f[3] end
         a.len = a.len or len
         local n = 0
         for ts in (f[5] or ""):gmatch("[^,]+") do

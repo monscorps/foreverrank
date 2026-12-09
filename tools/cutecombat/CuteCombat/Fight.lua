@@ -42,14 +42,18 @@ local function start(encounter)
           end
           return out
         end
-        cur.casts, cur.hits, cur.avoids = recent(cur.casts, true), recent(cur.hits), recent(cur.avoids)
+        cur.casts, cur.hits, cur.avoids, cur.auras = recent(cur.casts, true), recent(cur.hits), recent(cur.avoids), recent(cur.auras)
+        for _, x in ipairs(cur.auras) do x.t = x.at - now end
         cur.start, cur.state, cur.sentState, cur.deathAt = now, K.Plan.NewState(), nil, nil
         cur.marks, cur.deaths, cur.began, cur.auto, cur.sig = {}, {}, {}, {}, {}
         -- (who stood in the earlier fight is let go too: who is in this one is asked afresh, now and each second)
         cur.mobs, cur.casters, cur.sweepAt = {}, {}, nil
         local ok, n, packs, bosses = pcall(K.Watch.Sweep, true)
         if ok then cur.unnamed, cur.packs, cur.bosses = n, packs, bosses end
+        -- (what was seen in the moments before is told to the new clock, and said by nobody: it is over)
+        cur.replay = true
         for _, c in ipairs(cur.casts) do if c.wasSeen then F.Seen(c) end end
+        cur.replay = nil
       end
       if K.Pool and K.Pool.Began then K.Pool.Began("e:" .. encounter.id) end
       if K.Strip then K.Strip.Recheck() end
@@ -60,7 +64,7 @@ local function start(encounter)
   if encounter and K.Pool and K.Pool.Began then K.Pool.Began("e:" .. encounter.id) end
   local now = K.Now()
   cur = { start = now, casts = {}, hits = {}, mobs = {}, casters = {}, encounter = encounter, state = K.Plan.NewState(),
-          marks = {}, deaths = {}, dead = {}, began = {}, auto = {}, sig = {}, avoids = {} }
+          marks = {}, deaths = {}, dead = {}, began = {}, auto = {}, sig = {}, avoids = {}, auras = {} }
   local e = F.early
   for _, c in ipairs(e.casts) do if now - c.at <= EARLY then cur.casts[#cur.casts + 1] = c; if not encounter then cur.start = math.min(cur.start, c.at) end end end
   for _, h in ipairs(e.hits) do if now - h.at <= EARLY then cur.hits[#cur.hits + 1] = h end end
@@ -71,6 +75,11 @@ local function start(encounter)
   local ok, n, packs, bosses = pcall(K.Watch.Sweep, true)
   if ok then cur.unnamed, cur.packs, cur.bosses = n, packs, bosses else K.Err("who is in the fight", n) end
   if K.Strip then K.Strip.Start() end
+  -- (what each member has on them as it begins: a debuff from before the pull is not this fight's)
+  if K.Auras and K.Auras.Begin then
+    local good, err = pcall(K.Auras.Begin, cur)
+    if not good then K.Err("the debuffs at the pull", err) end
+  end
 end
 
 function F.Cast(rec)
@@ -87,6 +96,29 @@ end
 function F.Avoid(a)
   local cur = F.cur
   if cur and #cur.avoids < 4000 then cur.avoids[#cur.avoids + 1] = a end
+end
+-- a debuff an enemy put on the group (Auras.lua): { t, id, name, kind, src, dur, n, icon }, kept for after the fight.
+-- One that is an ability of its own on the running timeline counts as that ability seen now, as a cast does
+local sayNow -- (defined below, with the words of a warning)
+function F.Aura(note)
+  local cur = F.cur
+  if not cur or #cur.auras >= 400 then return false end
+  note.at = cur.start + note.t
+  cur.auras[#cur.auras + 1] = note
+  local now = K.Now() - cur.start
+  local sent = K.Share and K.Share.For(F.Key()) or nil
+  if sent then
+    local a = K.Learn.AuraOf(sent, note)
+    if a then
+      cur.sentState = cur.sentState or K.Plan.NewState()
+      sayNow(sent, K.Plan.Seen(sent, cur.sentState, a, note.t, now))
+    end
+  end
+  local m = F.Known()
+  local a = m and K.Learn.AuraOf(m, note)
+  -- (a debuff of a line with a call: said the moment it lands, when it could not be said beforehand)
+  if a then sayNow(m, K.Plan.Seen(m, cur.state, a, note.t, now)) end
+  return true
 end
 -- swept: it was seen standing in the fight (Watch.Sweep), not casting
 function F.Mob(info, swept)
@@ -164,6 +196,68 @@ function F.Running()
   return nil
 end
 -- a cast ended (or an instant happened): the known abilities it can be were last seen now
+-- a line's warning: on your screen (when it is for you) and, where the timeline says so and you chose it, as words
+-- for the group's chat (returned, so lines due together can go as one). left: seconds until it comes, 0 = now
+local function announce(m, it, left)
+  local p = type(m.plan) == "table" and m.plan or nil
+  if not p or not (p.warn or p.chat) then return nil end
+  local name = (it.a and K.Learn.Name(it.a)) or (it.spell and C_Spell and K.Ask(C_Spell.GetSpellName, it.spell)) or nil
+  local text = K.Plan.Text(it, name, left)
+  -- (a line aimed at a role or a player warns only them; everyone sees it on the overlay)
+  if p.warn and K.Plan.ForMe(it.aim, K.Me()) then K.Warn.Show(text) end
+  -- (to chat only what you chose: lines with an action, or your own events, or all)
+  local what = K.Settings().chatWhat
+  local pass = what == "all" or (what == "mine" and it.ev ~= nil) or (what ~= "mine" and what ~= "all" and it.act ~= nil)
+  if p.chat and pass then return (it.aim or it.mark) and K.Plan.Text(it, name, left, it.aim ~= nil, true) or text end
+  return nil
+end
+-- (a line of the timeline that runs is seen and nothing was said for it beforehand: said now)
+function sayNow(m, it)
+  if not it or (F.cur and F.cur.replay) then return end
+  if F.Running() ~= m then return end
+  local said = announce(m, it, 0)
+  -- (when it went to chat: a planned line the gap after it holds back is owed, F.Tick)
+  if said and K.Warn.Say(said) and F.cur then F.cur.nowSaid = K.Warn.lastSay end
+end
+-- A cast or a channel begins. When it can only be one ability of the timeline that runs (the one such cast this mob
+-- has; else the one the timeline expects about now), that line's call is said now, unless it was said beforehand: a
+-- cast with no steady rhythm still gets its call, as it begins. (Which spell a cast is, the game hides: with several
+-- casts it could be, nothing is said)
+function F.Began(rec)
+  local cur = F.cur
+  if not cur or rec.kind == "instant" or rec.part then return end
+  local m, state = F.Running()
+  if not m or type(m.plan) ~= "table" then return end
+  local t = rec.at - cur.start
+  local function could(x)
+    return x.kind == rec.kind and not (x.src and rec.src and x.src ~= rec.src)
+      and not (rec.nointr ~= nil and x.nointr ~= nil and x.nointr ~= rec.nointr)
+      and not (rec.id and x.id and rec.id ~= x.id)
+  end
+  local a, many
+  for _, x in ipairs(m.abil) do
+    if could(x) then
+      if a then many = true end
+      a = x
+    end
+  end
+  if many then
+    a = nil
+    for _, it in ipairs(K.Plan.Next(m, state, t, 3)) do
+      local x = it.a
+      if x and could(x) then
+        if a and a ~= x then a = nil break end
+        a = x
+      end
+    end
+  end
+  if a then
+    local it = K.Plan.Began(m, state, a, t)
+    -- (which line was said for this cast: if it ends as another ability, that line's next use is not silenced)
+    if it then rec.saidKey, rec.saidState, rec.saidA = it.key, state, a end
+    sayNow(m, it)
+  end
+end
 function F.Seen(rec)
   local cur, m = F.cur, F.Known()
   if not cur or rec.how == "lost" then return end
@@ -175,7 +269,7 @@ function F.Seen(rec)
   if sent then
     cur.sentState = cur.sentState or K.Plan.NewState()
     local a = K.Share.Match(sent, rec)
-    if a then K.Plan.Seen(sent, cur.sentState, a, t, K.Now() - cur.start) end
+    if a then sayNow(sent, K.Plan.Seen(sent, cur.sentState, a, t, K.Now() - cur.start)) end
   end
   if not m then return end
   local list = K.Learn.Match(m, K.Group.Live(rec))
@@ -195,7 +289,14 @@ function F.Seen(rec)
     end
     list[1] = a
   end
-  for _, a in ipairs(list) do K.Plan.Seen(m, cur.state, a, t, K.Now() - cur.start) end
+  local was = rec.saidA
+  for _, a in ipairs(list) do
+    if a == was then was = nil end
+    sayNow(m, K.Plan.Seen(m, cur.state, a, t, K.Now() - cur.start))
+  end
+  -- (a line said as this cast began, and the cast was another ability after all: that line has not been used)
+  if was and rec.saidKey and rec.saidState == cur.state then cur.state.fired[rec.saidKey] = nil end
+  rec.saidKey, rec.saidState, rec.saidA = nil, nil, nil
 end
 
 -- what the game shows without a cast bar, noted by itself for the Last pull view, and the start of a phase that
@@ -309,21 +410,37 @@ function F.Tick()
   local p = type(m.plan) == "table" and m.plan or nil
   -- (no timeline of your own and warnings never asked for: nothing is due)
   if not p or not (p.warn or p.chat) then return end
-  local what = K.Settings().chatWhat
-  local toChat
+  -- (lines due together are one line of chat)
+  local toChat, held
   for _, it in ipairs(K.Plan.Due(m, state, t)) do
-    local name = (it.a and K.Learn.Name(it.a)) or (it.spell and C_Spell and K.Ask(C_Spell.GetSpellName, it.spell)) or nil
-    local text = K.Plan.Text(it, name, it.eta - t)
-    -- (a line aimed at a role or a player warns only them; everyone sees it on the overlay)
-    if p.warn and K.Plan.ForMe(it.aim, K.Me()) then K.Warn.Show(text) end
-    -- (to chat only what you chose: lines with an action, or your own events, or all; lines due together are one line)
-    local pass = what == "all" or (what == "mine" and it.ev ~= nil) or (what ~= "mine" and what ~= "all" and it.act ~= nil)
-    if p.chat and pass then
-      local said = it.aim and K.Plan.Text(it, name, it.eta - t, true) or text
+    local said = announce(m, it, it.eta - t)
+    if said then
       toChat = toChat and (toChat .. " / " .. said) or said
+      held = held or {}
+      held[#held + 1] = it
     end
   end
-  if toChat then K.Warn.Say(toChat) end
+  if toChat then
+    local sent, why = K.Warn.Say(toChat)
+    -- (held back for the gap after a line said the moment it was seen: owed, and said once the gap is over. Two
+    -- planned lines inside the gap are as before: the later one is left out)
+    if not sent and why == "gap" and cur.nowSaid == K.Warn.lastSay then
+      cur.owed = cur.owed or {}
+      for _, it in ipairs(held) do cur.owed[#cur.owed + 1] = it end
+    end
+  elseif cur.owed and K.Warn.Free() then
+    local owed
+    for _, it in ipairs(cur.owed) do
+      -- (only what is still ahead: a line whose moment has passed is not said late)
+      if it.eta - t >= 1 then
+        local name = (it.a and K.Learn.Name(it.a)) or (it.spell and C_Spell and K.Ask(C_Spell.GetSpellName, it.spell)) or nil
+        local said = K.Plan.Text(it, name, it.eta - t, it.aim ~= nil, true)
+        owed = owed and (owed .. " / " .. said) or said
+      end
+    end
+    cur.owed = nil
+    if owed then K.Warn.Say(owed) end
+  end
 end
 -- /ccombat phase: the next phase that begins by hand
 function F.NextPhase()
@@ -361,6 +478,8 @@ local function finish(done, meter)
     h.t = math.max(0, h.at - done.start)
     rel.hits[#rel.hits + 1] = h
   end
+  for _, x in ipairs(done.auras or {}) do x.t = math.max(0, x.at - done.start) end
+  rel.auras = done.auras
   -- (where your own timeline's phases began this pull: each stretch is learned on its own)
   rel.cuts = {}
   for _, b in ipairs(done.began) do if b.id then rel.cuts[#rel.cuts + 1] = { t = b.t, id = b.id } end end
@@ -369,7 +488,7 @@ local function finish(done, meter)
   local groups = K.Group.Build(rel)
   local hasHits = #rel.hits > 0
   local spells = meter and meter.ok and meter.spells or {}
-  local left = K.Join.Run(groups, spells, hasHits)
+  local left = K.Join.Run(groups, spells, hasHits, rel.auras)
   -- (whose swing was it: by who was hit, checked against the meter. What a cast took as its own outcome, a resist, a
   -- miss beside it, is no swing)
   local avoids = {}
@@ -407,6 +526,14 @@ local function finish(done, meter)
     if type(done.packs) == "table" and (done.packs[name] or 1) > 1 then d.gaps = {} end
   end
   local res = K.Learn.Fight(K.DB(), rel, groups, left, spells)
+  -- what follows the learning, each step on its own: one that fails is noted and the rest still run
+  local function step(what, fn)
+    local ok, err = pcall(fn)
+    if not ok then K.Err("after the fight: " .. what, err) end
+  end
+  -- (the debuffs the enemies put on you: onto the cast that put each there, or an ability of their own, whose lines
+  -- join the casts' below)
+  step("debuffs", function() K.Learn.Auras(K.DB(), rel, groups, res) end)
   F.last = { fight = rel, groups = groups, left = left, res = res, meter = meter, hasHits = hasHits }
   -- (what the game showed for each cast the meter gave no name: drawn in place of "2.5 s cast" for this session.
   -- An entry can be several spells cast the same way, and two secret names cannot be compared: the name an entry was
@@ -460,7 +587,7 @@ local function finish(done, meter)
       end
     end
     for _, x in ipairs(done.marks) do lines[#lines + 1] = { t = x.t, mark = x.name or "Mark" } end
-    for _, x in ipairs(done.began) do lines[#lines + 1] = { t = x.t, phase = x.name } end
+    for _, x in ipairs(done.began) do lines[#lines + 1] = { t = x.t, phase = x.name, id = x.id } end
     -- (who died, and the hit that did it: the last one they took in the three seconds before)
     for _, x in ipairs(done.deaths) do
       local last
@@ -493,13 +620,13 @@ local function finish(done, meter)
     end
     for _, x in ipairs(done.auto) do lines[#lines + 1] = x end
     table.sort(lines, function(a, b) return a.t < b.t end)
+    -- (over its cap the list thins what there is most of, debuffs first, never the fight's end: Runs.Fit. The
+    -- abilities thinned are named, so learning the pull again leaves their timing alone)
+    local kinds, thin = {}, nil
+    for _, a in ipairs(m.abil) do kinds[a.k] = a.kind end
+    if K.Runs then lines, thin = K.Runs.Fit(lines, 250, function(l) return kinds[l.k] == "aura" end) end
     while #lines > 250 do table.remove(lines) end
-    m.lastPull = { when = done.when, dur = done.dur, kill = done.kill, lines = lines }
-  end
-  -- what follows the learning, each step on its own: one that fails is noted and the rest still run
-  local function step(what, fn)
-    local ok, err = pcall(fn)
-    if not ok then K.Err("after the fight: " .. what, err) end
+    m.lastPull = { when = done.when, dur = done.dur, kill = done.kill, lines = lines, thin = thin }
   end
   -- (a boss pull, in a group: what your game saw goes to the leaders, if you chose that)
   step("pooling", function()
@@ -530,7 +657,7 @@ local function finish(done, meter)
     end
   end
   -- (the raw records are done with: thousands of small tables in a long pull, let go now and not at the next fight)
-  F.last.groups, rel.casts, rel.hits, done.casts, done.hits = nil, nil, nil, nil, nil
+  F.last.groups, rel.casts, rel.hits, done.casts, done.hits, rel.auras, done.auras = nil, nil, nil, nil, nil, nil, nil
 end
 
 -- the meter is secret for a moment after a fight: asked up to five times, a second apart; a new pull ends the wait
@@ -567,6 +694,8 @@ end
 local function stop()
   local cur = F.cur
   if not cur then return end
+  -- (a look at a member's debuffs that was put off a moment: taken now, while the fight is still here)
+  if K.Auras and K.Auras.Flush then pcall(K.Auras.Flush, cur) end
   F.cur = nil
   if K.Strip then K.Strip.Refresh() end
   K.Watch.Flush()
@@ -574,7 +703,7 @@ local function stop()
   cur.dur = K.Now() - cur.start
   cur.when = K.Time()
   cur.zone, cur.sub, cur.biomes = place()
-  if #cur.casts == 0 and #cur.hits == 0 then
+  if #cur.casts == 0 and #cur.hits == 0 and #cur.auras == 0 then
     if K.Strip then K.Strip.Done(nil) end
     return
   end

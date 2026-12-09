@@ -3,9 +3,12 @@
 <head>
 <meta charset="utf-8">
 <title>Cute Combat mock</title>
-<!-- The picture on Cute's page (addons/cute/img/combat.webp), 0.3.0, drawn at the game's sizes from Strip.lua, Warn.lua
-     and Window.lua: render it with python3 -I tools/cutecombat/render.py. Icons from Wowhead's image CDN, as the
-     site's. The window's frame is the game's own (BasicFrameTemplateWithInset), drawn here by hand. Every name is made up. -->
+<!-- The picture on Cute's page (addons/cute/img/combat.webp), 0.7.0: render it with python3 -I tools/cutecombat/render.py.
+     Left, a fight: the warning, the timeline overlay (the next three, counting down) and the casts overlay, drawn at the
+     game's sizes from Strip.lua and Warn.lua. Right, the window: NOT drawn by hand. Between the @window markers stands
+     what python3 -I tools/cutecombat/window_pics.py --page wrote: every widget of the real window at the rectangle the
+     addon gave it (the harness's mock client lays it out), shown at 8/9 of its size. Icons from Wowhead's image CDN, as
+     the site's. Every name is made up. -->
 <style>
   * { box-sizing: border-box; }
   html, body { margin: 0; background: #000; }
@@ -15,102 +18,176 @@
     radial-gradient(circle at 16% 82%, rgba(255,120,50,.20), transparent 24%),
     linear-gradient(180deg, rgba(140,140,200,.10), transparent 40%); }
   .o { text-shadow: 1px -1px 0 #000, -1px 1px 0 #000, 1px 1px 0 #000, -1px -1px 0 #000; }
-  /* the warning: one line near the top */
-  .warn { position: absolute; left: 0; width: 300px; top: 52px; text-align: center; font-size: 22px; color: #ff99d6; }
-  /* the overlay: 220 wide, a 16 px head, 20 px rows: two "next" lines in pink, then the casts */
-  .strip { position: absolute; left: 40px; top: 118px; width: 220px; background: rgba(0,0,0,.35); padding-bottom: 1px; }
+  /* the warning: one line near the top; a call's marker follows its word */
+  .warn { position: absolute; left: 0; width: 300px; top: 44px; text-align: center; font-size: 22px; color: #ff99d6; }
+  .tri { display: inline-block; width: 18px; height: 18px; vertical-align: -2px; background: #3fd24a; clip-path: polygon(50% 4%, 100% 96%, 0 96%); }
+  .tri.s { width: 11px; height: 11px; vertical-align: -1px; }
+  /* the two overlays: 220 wide, a 16 px head, 20 px rows */
+  .strip { position: absolute; left: 40px; width: 220px; background: rgba(0,0,0,.35); padding-bottom: 1px; }
+  .strip.next { top: 100px; } .strip.casts { top: 212px; }
   .head { height: 16px; display: flex; justify-content: space-between; padding: 3px 3px 0; font-size: 10px; color: #ff99d6; }
   .head .clock { color: #f5f5f5; }
+  .casts .head { color: #f5f5f5; }
   .r { position: relative; height: 20px; display: flex; align-items: center; font-size: 11px; color: #f5f5f5; }
   .r img { width: 16px; height: 16px; margin-left: 2px; margin-right: 4px; }
   .r .nm { flex: 1; white-space: nowrap; overflow: hidden; }
   .r .ct { width: 24px; text-align: right; font-size: 10px; color: #b3b3b3; }
   .r .tm { width: 36px; text-align: right; font-size: 10px; padding-right: 3px; }
   .r .bar { position: absolute; left: 22px; bottom: 0; height: 2px; background: #ffd100; }
-  .r.next { color: #ff99d6; } .r.next .bar { background: #ff99d6; }
+  .r.nx { color: #ff99d6; } .r.nx .bar { background: #ff99d6; }
   .r.chan .bar { background: #4fd1c4; }
   .r.cut { color: #e05c54; opacity: .7; } .r.cut .bar { background: #e05c54; }
-  .cap { position: absolute; left: 40px; top: 284px; width: 230px; font: 11px/1.35 -apple-system, "Segoe UI", sans-serif; color: #9a94ad; }
-  /* the window: 720 x 480 in the game, drawn at 640 x 427 here */
-  .win { position: absolute; left: 318px; top: 22px; width: 640px; height: 427px; background: #14110f; border: 2px solid #6b5a3a; border-radius: 4px;
-    box-shadow: 0 6px 30px rgba(0,0,0,.6); font-size: 11px; color: #f5f5f5; }
-  .title { height: 20px; background: linear-gradient(#3a2d1c, #241b10); border-bottom: 1px solid #6b5a3a; text-align: center; line-height: 19px; color: #ffd100; font-size: 12px; }
-  .x { position: absolute; right: 4px; top: 2px; width: 16px; height: 16px; background: #7a1d14; border: 1px solid #c9a35a; border-radius: 2px; }
-  .btn { display: inline-block; height: 20px; line-height: 18px; padding: 0 8px; background: linear-gradient(#7a1410, #4e0c09); border: 1px solid #c9a35a; border-radius: 3px; color: #ffd100; font-size: 10.5px; white-space: nowrap; }
-  .btn.on { background: linear-gradient(#a8201a, #6e120e); color: #fff; }
-  .left { position: absolute; left: 10px; top: 28px; width: 178px; }
-  .filters { display: flex; gap: 2px; }
-  .filters .btn { padding: 0 5px; }
-  .search { margin-top: 5px; height: 18px; border: 1px solid #5a5a5a; border-radius: 9px; background: #0b0b0b; color: #777; padding: 0 10px; line-height: 16px; font-size: 10px; }
-  .mob { margin-top: 3px; padding: 3px 4px; height: 29px; }
-  .mob.sel { background: rgba(255,153,214,.18); }
-  .mob b { display: block; color: #ffd100; font-weight: normal; font-size: 10.5px; }
-  .mob i { display: block; font-style: normal; color: #808080; font-size: 9.5px; margin-top: 1px; }
-  .right { position: absolute; left: 202px; top: 28px; right: 14px; }
-  .right h3 { margin: 0; font-size: 15px; font-weight: normal; color: #ffd100; }
-  .who { margin-top: 3px; font-size: 10px; } .where { margin-top: 2px; font-size: 9.5px; color: #808080; }
-  .views { margin-top: 8px; display: flex; gap: 4px; } .views .sp { flex: 1; }
-  .opts { margin-top: 8px; display: flex; align-items: center; gap: 6px; font-size: 10px; }
-  .cb { width: 13px; height: 13px; border: 1px solid #8a7a52; background: #1c1a16; display: inline-block; text-align: center; line-height: 11px; color: #ffd100; font-size: 11px; }
-  .opts .sp { flex: 1; }
-  .note { margin-top: 6px; font-size: 9.5px; color: #808080; display: flex; align-items: center; gap: 8px; }
-  .tl { margin-top: 6px; }
-  .tl .h { height: 21px; line-height: 21px; color: #ffd100; font-size: 11px; display: flex; }
-  .tl .h span { flex: 1; }
-  .tl .e { height: 21px; display: flex; align-items: center; font-size: 11px; }
-  .tl .at { width: 40px; text-align: right; margin-right: 10px; }
-  .tl .nm { flex: 1; white-space: nowrap; overflow: hidden; } .tl .mine { color: #ff99d6; }
-  .tl .ev { width: 82px; text-align: right; color: #808080; font-size: 9.5px; margin-right: 6px; }
-  .tl .btn { height: 18px; line-height: 16px; padding: 0 6px; font-size: 9.5px; margin-left: 2px; }
-  .tl .gap { width: 84px; }
+  .cap { position: absolute; left: 40px; width: 240px; font: 11px/1.35 -apple-system, "Segoe UI", sans-serif; color: #9a94ad; }
+  /* the window: 720 x 480 in the game, shown at 8/9 */
+  .win { position: absolute; left: 320px; top: 20px; transform: scale(.8889); transform-origin: top left; box-shadow: 0 8px 34px rgba(0,0,0,.7); }
 </style>
 </head>
 <body>
 <div class="scene">
-  <div class="warn o">Move: Flame Wave in 5 s</div>
+  <div class="warn o">Move <span class="tri"></span>: Flame Wave in 5 s</div>
 
-  <div class="strip">
-    <div class="head o"><span>Phase 2</span><span class="clock">2:14</span></div>
-    <div class="r next o"><img src="https://wow.zamimg.com/images/wow/icons/medium/spell_fire_selfdestruct.jpg" alt=""><span class="nm">Move: Flame Wave</span><span class="ct"></span><span class="tm">5</span><div class="bar" style="width:146px"></div></div>
-    <div class="r next o"><img src="https://wow.zamimg.com/images/wow/icons/medium/inv_misc_questionmark.jpg" alt=""><span class="nm">Adds: Adds spawn</span><span class="ct"></span><span class="tm">16</span><div class="bar" style="width:39px"></div></div>
-    <div class="r o"><img src="https://wow.zamimg.com/images/wow/icons/medium/spell_shadow_shadowbolt.jpg" alt=""><span class="nm">Shadow Bolt Volley</span><span class="ct"></span><span class="tm">1.2</span><div class="bar" style="width:101px"></div></div>
+  <div class="strip next">
+    <div class="head o"><span>Phase 2</span><span class="clock"></span></div>
+    <div class="r nx o"><img src="https://wow.zamimg.com/images/wow/icons/medium/spell_fire_selfdestruct.jpg" alt=""><span class="nm">Move <span class="tri s"></span>: Flame Wave</span><span class="ct"></span><span class="tm">5</span><div class="bar" style="width:181px"></div></div>
+    <div class="r nx o"><img src="https://wow.zamimg.com/images/wow/icons/medium/inv_misc_note_01.jpg" alt=""><span class="nm">Spread: Embers</span><span class="ct"></span><span class="tm">12</span><div class="bar" style="width:158px"></div></div>
+    <div class="r nx o"><img src="https://wow.zamimg.com/images/wow/icons/medium/spell_fire_soulburn.jpg" alt=""><span class="nm">Dispel: Searing Brand</span><span class="ct"></span><span class="tm">1:13</span><div class="bar" style="width:0"></div></div>
+  </div>
+  <div class="cap" style="top:182px">Next on your timeline, counting down.</div>
+
+  <div class="strip casts">
+    <div class="head o"><span>Pyrelord Vexa</span><span class="clock">2:14</span></div>
+    <div class="r o"><img src="https://wow.zamimg.com/images/wow/icons/medium/spell_shadow_shadowbolt.jpg" alt=""><span class="nm">Shadow Volley</span><span class="ct"></span><span class="tm">1.2</span><div class="bar" style="width:101px"></div></div>
     <div class="r o"><img src="https://wow.zamimg.com/images/wow/icons/medium/spell_fire_flamebolt.jpg" alt=""><span class="nm">Fireball</span><span class="ct">x12</span><span class="tm">0.6</span><div class="bar" style="width:136px"></div></div>
     <div class="r chan o"><img src="https://wow.zamimg.com/images/wow/icons/medium/spell_shadow_lifedrain02.jpg" alt=""><span class="nm">Drain Life</span><span class="ct"></span><span class="tm">3.4</span><div class="bar" style="width:62px"></div></div>
     <div class="r cut o"><img src="https://wow.zamimg.com/images/wow/icons/medium/spell_holy_heal.jpg" alt=""><span class="nm">Dark Mending</span><span class="ct"></span><span class="tm">cut</span><div class="bar" style="width:195px"></div></div>
   </div>
-  <div class="cap">In a fight: what comes next, then what is being cast now. Twelve of the pack casting Fireball are one row.</div>
+  <div class="cap" style="top:314px">What is being cast around you now. Twelve of the pack casting Fireball are one row.</div>
 
   <div class="win">
-    <div class="title">Cute Combat</div><div class="x"></div>
-    <div class="left">
-      <div class="filters"><span class="btn">All</span><span class="btn on">Bosses</span><span class="btn">Elites</span><span class="btn">Mine</span></div>
-      <div class="search">Search</div>
-      <div class="mob sel"><b>Pyrelord Vexa</b><i>Boss, 6 pulls, your timeline</i></div>
-      <div class="mob"><b>Warden Halrik</b><i>Boss, 3 pulls</i></div>
-      <div class="mob"><b>The Drowned Choir</b><i>Timeline from Orren</i></div>
-      <div class="mob"><b>Gravemaw</b><i>Boss, 1 pull</i></div>
-    </div>
-    <div class="right">
-      <h3>Pyrelord Vexa</h3>
-      <div class="who">Boss, Elemental &nbsp;<span style="color:#808080">·</span>&nbsp; 6 pulls, 24:10 watched</div>
-      <div class="where">Emberdeep, The Cinder Hall &nbsp;·&nbsp; Volcanic</div>
-      <div class="views"><span class="btn">Abilities</span><span class="btn on">Timeline</span><span class="btn">Last pull</span><span class="btn">Forget this one</span><span class="sp"></span><span class="btn">Options</span></div>
-      <div class="opts"><span class="cb">✓</span>Warn me <span class="cb" style="margin-left:10px">✓</span>Tell my group's chat <span class="btn">5 s before</span><span class="sp"></span><span class="btn">Add event</span><span class="btn">Add phase</span></div>
-      <div class="note"><span class="btn">Send to group</span><span class="cb">✓</span><span style="color:#f5f5f5;font-size:10px">By itself</span></div>
-      <div class="note" style="margin-top:4px">Version 4 went out 0:12 ago.</div>
-      <div class="tl">
-        <div class="h"><span>From the pull</span></div>
-        <div class="e"><span class="at">0:10</span><span class="nm mine">Potion: Pre-pot</span><span class="ev">once</span><span class="btn">Edit</span><span class="btn">Remove</span></div>
-        <div class="e"><span class="at">0:45</span><span class="nm mine">Adds: Adds spawn</span><span class="ev">every 60 s</span><span class="btn">Edit</span><span class="btn">Remove</span></div>
-        <div class="e"><span class="at">1:02</span><span class="nm">Move: Flame Wave</span><span class="ev">every 19 s</span><span class="gap"></span><span class="btn">Remove</span></div>
-        <div class="e"><span class="at">1:30</span><span class="nm">Interrupt: Dark Mending</span><span class="ev">every 32 s</span><span class="gap"></span><span class="btn">Remove</span></div>
-        <div class="e"><span class="at">?</span><span class="nm">Molten Spit</span><span class="ev">no steady timer</span><span class="gap"></span><span class="btn">Remove</span></div>
-        <div class="h"><span>Phase 2: begins when Cinder Shell is cast</span><span class="btn" style="height:18px;line-height:16px;font-size:9.5px;flex:none">Remove</span></div>
-        <div class="e"><span class="at">+0:00</span><span class="nm mine">Stop casting: Shell is up</span><span class="ev">once</span><span class="btn">Edit</span><span class="btn">Remove</span></div>
-        <div class="e"><span class="at">+0:12</span><span class="nm mine">Spread: Embers</span><span class="ev">every 20 s</span><span class="btn">Edit</span><span class="btn">Remove</span></div>
-        <div class="h"><span>Burn: begins by hand: /ccombat phase</span><span class="btn" style="height:18px;line-height:16px;font-size:9.5px;flex:none">Remove</span></div>
-      </div>
-    </div>
+<!--@window-->
+<div style="position:relative;width:720px;height:480px;background:#090909;border:1px solid #000;overflow:hidden;font-family:'Arial Narrow','Helvetica Neue Condensed','Roboto Condensed',Arial,sans-serif;font-stretch:condensed">
+<div style="position:absolute;left:10.0px;top:38.0px;width:100.0px;height:20.0px;background:rgba(18,18,18,1.00);border:1px solid rgba(107,107,107,1.00);box-sizing:border-box;overflow:hidden"><div style="color:#f5f5f5;font-size:12px;line-height:18px;padding:0 5px;white-space:pre;overflow:hidden"></div></div>
+<div style="position:absolute;left:116.0px;top:37.0px;width:76.0px;height:22.0px;background:rgba(28,28,28,1.00);border:1px solid rgba(0,0,0,1.00);box-sizing:border-box;overflow:hidden"></div>
+<div style="position:absolute;left:10.0px;top:448.0px;width:62.0px;height:22.0px;background:rgba(28,28,28,1.00);border:1px solid rgba(0,0,0,1.00);box-sizing:border-box;overflow:hidden"></div>
+<div style="position:absolute;left:76.0px;top:448.0px;width:116.0px;height:22.0px;background:rgba(28,28,28,1.00);border:1px solid rgba(0,0,0,1.00);box-sizing:border-box;overflow:hidden"></div>
+<div style="position:absolute;left:600.0px;top:80.0px;width:100.0px;height:22.0px;background:rgba(28,28,28,1.00);border:1px solid rgba(0,0,0,1.00);box-sizing:border-box;overflow:hidden"></div>
+<div style="position:absolute;left:502.0px;top:80.0px;width:92.0px;height:22.0px;background:rgba(28,28,28,1.00);border:1px solid rgba(0,0,0,1.00);box-sizing:border-box;overflow:hidden"></div>
+<div style="position:absolute;left:1.0px;top:1.0px;width:718.0px;height:29.0px;background:rgba(18,18,18,1.00)"></div>
+<div style="position:absolute;left:1.0px;top:29.0px;width:718.0px;height:1.0px;background:rgba(51,51,51,1.00)"></div>
+<div style="position:absolute;left:208.0px;top:30.0px;width:1.0px;height:450.0px;background:rgba(51,51,51,1.00)"></div>
+<div style="position:absolute;left:226.0px;top:103.0px;width:474.0px;height:1.0px;background:rgba(51,51,51,1.00)"></div>
+<img src="CuteCombat/art/logo.png" alt="" style="position:absolute;left:9.0px;top:5.5px;width:20.0px;height:20.0px;border-radius:50%">
+<div style="position:absolute;left:705.0px;top:465.0px;width:14.0px;height:14.0px;color:#555;font-size:11px;line-height:14px">&#9698;</div>
+<div style="position:absolute;left:35.0px;top:7.5px;width:84.7px;height:16.0px;color:rgba(245,245,245,1.00);font-size:14px;line-height:16px;text-align:left;white-space:nowrap;overflow:hidden;">Cute Combat</div>
+<div style="position:absolute;left:226.0px;top:38.0px;width:474.0px;height:18.0px;color:rgba(245,245,245,1.00);font-size:16px;line-height:18px;text-align:left;white-space:nowrap;overflow:hidden;">Pyrelord Vexa</div>
+<div style="position:absolute;left:226.0px;top:61.0px;width:474.0px;height:13.0px;color:rgba(148,148,148,1.00);font-size:11px;line-height:13px;text-align:left;white-space:nowrap;overflow:hidden;">Boss  ·  3 pulls, 7:30 watched  ·  Emberdeep, The Cinder Hall</div>
+<div style="position:absolute;left:226.0px;top:451.0px;width:16.0px;height:16.0px;background:rgba(28,28,28,1.00);border:1px solid rgba(107,107,107,1.00);box-sizing:border-box;overflow:hidden"></div>
+<div style="position:absolute;left:308.0px;top:448.0px;width:100.0px;height:22.0px;background:rgba(28,28,28,1.00);border:1px solid rgba(0,0,0,1.00);box-sizing:border-box;overflow:hidden"></div>
+<div style="position:absolute;left:420.0px;top:451.0px;width:16.0px;height:16.0px;background:rgba(28,28,28,1.00);border:1px solid rgba(107,107,107,1.00);box-sizing:border-box;overflow:hidden"></div>
+<div style="position:absolute;left:596.0px;top:448.0px;width:104.0px;height:22.0px;background:rgba(28,28,28,1.00);border:1px solid rgba(0,0,0,1.00);box-sizing:border-box;overflow:hidden"></div>
+<div style="position:absolute;left:226.0px;top:100.0px;width:66.0px;height:2.0px;background:rgba(255,153,214,1.00)"></div>
+<div style="position:absolute;left:706.0px;top:108.0px;width:6.0px;height:314.0px;background:rgba(28,28,28,1.00)"></div>
+<div style="position:absolute;left:706.0px;top:108.0px;width:6.0px;height:36.0px;background:rgba(148,148,148,1.00)"></div>
+<div style="position:absolute;left:226.0px;top:426.0px;width:474.0px;height:1.0px;background:rgba(51,51,51,1.00)"></div>
+<div style="position:absolute;left:178.0px;top:44.0px;width:8.0px;height:8.0px;color:#949494;font-size:8px;line-height:8px;text-align:center">&#9662;</div>
+<div style="position:absolute;left:700.7px;top:7.5px;width:6.6px;height:14.0px;color:rgba(148,148,148,1.00);font-size:12px;line-height:14px;text-align:center;white-space:nowrap;overflow:hidden;">x</div>
+<div style="position:absolute;left:16.0px;top:41.5px;width:36.3px;height:13.0px;color:rgba(148,148,148,1.00);font-size:11px;line-height:13px;text-align:left;white-space:nowrap;overflow:hidden;">Search</div>
+<div style="position:absolute;left:124.0px;top:41.0px;width:50.0px;height:14.0px;color:rgba(219,219,219,1.00);font-size:12px;line-height:14px;text-align:left;white-space:nowrap;overflow:hidden;">All</div>
+<div style="position:absolute;left:16.0px;top:452.0px;width:50.0px;height:14.0px;color:rgba(219,219,219,1.00);font-size:12px;line-height:14px;text-align:center;white-space:nowrap;overflow:hidden;">Options</div>
+<div style="position:absolute;left:82.0px;top:452.0px;width:104.0px;height:14.0px;color:rgba(219,219,219,1.00);font-size:12px;line-height:14px;text-align:center;white-space:nowrap;overflow:hidden;">Forget this one</div>
+<div style="position:absolute;left:228.0px;top:83.0px;width:62.0px;height:14.0px;color:rgba(245,245,245,1.00);font-size:12px;line-height:14px;text-align:center;white-space:nowrap;overflow:hidden;">Timeline</div>
+<div style="position:absolute;left:298.0px;top:83.0px;width:62.0px;height:14.0px;color:rgba(148,148,148,1.00);font-size:12px;line-height:14px;text-align:center;white-space:nowrap;overflow:hidden;">Last pull</div>
+<div style="position:absolute;left:368.0px;top:83.0px;width:52.0px;height:14.0px;color:rgba(148,148,148,1.00);font-size:12px;line-height:14px;text-align:center;white-space:nowrap;overflow:hidden;">Tactic</div>
+<div style="position:absolute;left:606.0px;top:84.0px;width:88.0px;height:14.0px;color:rgba(219,219,219,1.00);font-size:12px;line-height:14px;text-align:center;white-space:nowrap;overflow:hidden;">Add a phase</div>
+<div style="position:absolute;left:508.0px;top:84.0px;width:80.0px;height:14.0px;color:rgba(219,219,219,1.00);font-size:12px;line-height:14px;text-align:center;white-space:nowrap;overflow:hidden;">Add a spell</div>
+<div style="position:absolute;left:234.0px;top:431.0px;width:466.0px;height:13.0px;color:rgba(148,148,148,1.00);font-size:11px;line-height:13px;text-align:right;white-space:nowrap;overflow:hidden;">Not sent yet</div>
+<div style="position:absolute;left:248.0px;top:452.5px;width:42.4px;height:13.0px;color:rgba(219,219,219,1.00);font-size:11px;line-height:13px;text-align:left;white-space:nowrap;overflow:hidden;">Warn me</div>
+<div style="position:absolute;left:442.0px;top:452.5px;width:133.1px;height:13.0px;color:rgba(219,219,219,1.00);font-size:11px;line-height:13px;text-align:left;white-space:nowrap;overflow:hidden;">Say calls in raid chat</div>
+<div style="position:absolute;left:230.0px;top:455.0px;width:8.0px;height:8.0px;background:rgba(245,245,245,1.00)"></div>
+<div style="position:absolute;left:394.0px;top:455.0px;width:8.0px;height:8.0px;color:#949494;font-size:8px;line-height:8px;text-align:center">&#9662;</div>
+<div style="position:absolute;left:316.0px;top:452.0px;width:74.0px;height:14.0px;color:rgba(219,219,219,1.00);font-size:12px;line-height:14px;text-align:left;white-space:nowrap;overflow:hidden;">5 s before</div>
+<div style="position:absolute;left:602.0px;top:452.0px;width:92.0px;height:14.0px;color:rgba(219,219,219,1.00);font-size:12px;line-height:14px;text-align:center;white-space:nowrap;overflow:hidden;">Send timeline</div>
+<div style="position:absolute;left:524.0px;top:115.0px;width:150.0px;height:22.0px;background:rgba(28,28,28,1.00);border:1px solid rgba(0,0,0,1.00);box-sizing:border-box;overflow:hidden"></div>
+<div style="position:absolute;left:524.0px;top:143.0px;width:150.0px;height:22.0px;background:rgba(28,28,28,1.00);border:1px solid rgba(0,0,0,1.00);box-sizing:border-box;overflow:hidden"></div>
+<div style="position:absolute;left:524.0px;top:184.0px;width:150.0px;height:22.0px;background:rgba(28,28,28,1.00);border:1px solid rgba(0,0,0,1.00);box-sizing:border-box;overflow:hidden"></div>
+<div style="position:absolute;left:524.0px;top:225.0px;width:150.0px;height:22.0px;background:rgba(28,28,28,1.00);border:1px solid rgba(0,0,0,1.00);box-sizing:border-box;overflow:hidden"></div>
+<div style="position:absolute;left:524.0px;top:279.0px;width:150.0px;height:22.0px;background:rgba(28,28,28,1.00);border:1px solid rgba(0,0,0,1.00);box-sizing:border-box;overflow:hidden"></div>
+<div style="position:absolute;left:524.0px;top:320.0px;width:150.0px;height:22.0px;background:rgba(28,28,28,1.00);border:1px solid rgba(0,0,0,1.00);box-sizing:border-box;overflow:hidden"></div>
+<div style="position:absolute;left:524.0px;top:374.0px;width:150.0px;height:22.0px;background:rgba(28,28,28,1.00);border:1px solid rgba(0,0,0,1.00);box-sizing:border-box;overflow:hidden"></div>
+<div style="position:absolute;left:524.0px;top:422.0px;width:150.0px;height:22.0px;clip-path:inset(0.0px 0.0px 22.0px 0.0px);background:rgba(28,28,28,1.00);border:1px solid rgba(0,0,0,1.00);box-sizing:border-box;overflow:hidden"></div>
+<div style="position:absolute;left:10.0px;top:100.0px;width:172.0px;height:32.0px;background:rgba(255,255,255,0.06)"></div>
+<div style="position:absolute;left:10.0px;top:100.0px;width:2.0px;height:32.0px;background:rgba(255,153,214,1.00)"></div>
+<div style="position:absolute;left:226.0px;top:112.0px;width:474.0px;height:28.0px;background:rgba(18,18,18,1.00)"></div>
+<div style="position:absolute;left:226.0px;top:142.0px;width:474.0px;height:1.0px;background:rgba(51,51,51,0.60)"></div>
+<div style="position:absolute;left:226.0px;top:183.0px;width:474.0px;height:1.0px;background:rgba(51,51,51,0.60)"></div>
+<div style="position:absolute;left:276.0px;top:146.0px;width:20.0px;height:20.0px;background:rgba(0,0,0,1.00)"></div>
+<div style="position:absolute;left:226.0px;top:224.0px;width:474.0px;height:1.0px;background:rgba(51,51,51,0.60)"></div>
+<div style="position:absolute;left:273.0px;top:189.0px;width:26.0px;height:26.0px;background:rgba(0,0,0,1.00)"></div>
+<div style="position:absolute;left:226.0px;top:278.0px;width:474.0px;height:1.0px;background:rgba(51,51,51,0.60)"></div>
+<div style="position:absolute;left:273.0px;top:230.0px;width:26.0px;height:26.0px;background:rgba(0,0,0,1.00)"></div>
+<div style="position:absolute;left:226.0px;top:319.0px;width:474.0px;height:1.0px;background:rgba(51,51,51,0.60)"></div>
+<div style="position:absolute;left:273.0px;top:284.0px;width:26.0px;height:26.0px;background:rgba(0,0,0,1.00)"></div>
+<div style="position:absolute;left:226.0px;top:373.0px;width:474.0px;height:1.0px;background:rgba(51,51,51,0.60)"></div>
+<div style="position:absolute;left:273.0px;top:325.0px;width:26.0px;height:26.0px;background:rgba(0,0,0,1.00)"></div>
+<div style="position:absolute;left:226.0px;top:414.0px;width:474.0px;height:1.0px;background:rgba(51,51,51,0.60)"></div>
+<div style="position:absolute;left:276.0px;top:377.0px;width:20.0px;height:20.0px;background:rgba(0,0,0,1.00)"></div>
+<div style="position:absolute;left:226.0px;top:419.0px;width:474.0px;height:28.0px;clip-path:inset(0.0px 0.0px 25.0px 0.0px);background:rgba(18,18,18,1.00)"></div>
+<img src="https://wow.zamimg.com/images/wow/icons/medium/inv_misc_note_01.jpg" alt="" style="position:absolute;left:277.0px;top:147.0px;width:18.0px;height:18.0px;object-fit:cover">
+<img src="https://wow.zamimg.com/images/wow/icons/medium/spell_fire_soulburn.jpg" alt="" style="position:absolute;left:274.0px;top:190.0px;width:24.0px;height:24.0px;object-fit:cover">
+<img src="https://wow.zamimg.com/images/wow/icons/medium/spell_fire_fireball02.jpg" alt="" style="position:absolute;left:274.0px;top:231.0px;width:24.0px;height:24.0px;object-fit:cover">
+<img src="https://wow.zamimg.com/images/wow/icons/medium/spell_fire_selfdestruct.jpg" alt="" style="position:absolute;left:274.0px;top:285.0px;width:24.0px;height:24.0px;object-fit:cover">
+<img src="https://wow.zamimg.com/images/wow/icons/medium/spell_shadow_shadowbolt.jpg" alt="" style="position:absolute;left:274.0px;top:326.0px;width:24.0px;height:24.0px;object-fit:cover">
+<img src="https://wow.zamimg.com/images/wow/icons/medium/inv_misc_note_01.jpg" alt="" style="position:absolute;left:277.0px;top:378.0px;width:18.0px;height:18.0px;object-fit:cover">
+<div style="position:absolute;left:18.0px;top:69.0px;width:160.0px;height:14.0px;color:rgba(245,245,245,1.00);font-size:12px;line-height:14px;text-align:left;white-space:nowrap;overflow:hidden;">Pulls: Emberdeep (Normal)</div>
+<div style="position:absolute;left:18.0px;top:84.0px;width:160.0px;height:13.0px;color:rgba(148,148,148,1.00);font-size:11px;line-height:13px;text-align:left;white-space:nowrap;overflow:hidden;">3 pulls</div>
+<div style="position:absolute;left:18.0px;top:103.0px;width:160.0px;height:14.0px;color:rgba(245,245,245,1.00);font-size:12px;line-height:14px;text-align:left;white-space:nowrap;overflow:hidden;">Pyrelord Vexa</div>
+<div style="position:absolute;left:18.0px;top:118.0px;width:160.0px;height:13.0px;color:rgba(148,148,148,1.00);font-size:11px;line-height:13px;text-align:left;white-space:nowrap;overflow:hidden;">Boss, 3 pulls, your timeline</div>
+<div style="position:absolute;left:234.0px;top:119.0px;width:85.8px;height:14.0px;color:rgba(245,245,245,1.00);font-size:12px;line-height:14px;text-align:left;white-space:nowrap;overflow:hidden;">From the pull</div>
+<div style="position:absolute;left:226.0px;top:148.0px;width:44.0px;height:14.0px;color:rgba(219,219,219,1.00);font-size:12px;line-height:14px;text-align:right;white-space:nowrap;overflow:hidden;">0:10</div>
+<div style="position:absolute;left:304.0px;top:148.0px;width:214.0px;height:14.0px;color:rgba(255,153,214,1.00);font-size:12px;line-height:14px;text-align:left;white-space:nowrap;overflow:hidden;">Pre-pot</div>
+<div style="position:absolute;left:304.0px;top:167.0px;width:396.0px;height:13.0px;color:rgba(148,148,148,1.00);font-size:11px;line-height:13px;text-align:left;white-space:nowrap;overflow:hidden;">once</div>
+<div style="position:absolute;left:226.0px;top:189.0px;width:44.0px;height:14.0px;color:rgba(219,219,219,1.00);font-size:12px;line-height:14px;text-align:right;white-space:nowrap;overflow:hidden;">0:12</div>
+<div style="position:absolute;left:304.0px;top:189.0px;width:214.0px;height:14.0px;color:rgba(245,245,245,1.00);font-size:12px;line-height:14px;text-align:left;white-space:nowrap;overflow:hidden;">Searing Brand</div>
+<div style="position:absolute;left:304.0px;top:208.0px;width:396.0px;height:13.0px;color:rgba(148,148,148,1.00);font-size:11px;line-height:13px;text-align:left;white-space:nowrap;overflow:hidden;"><span style="color:#4fd1c4">for Healers</span>  ·  Magic  ·  lasts 12 s  ·  on 2 of you  ·  every 40 s</div>
+<div style="position:absolute;left:226.0px;top:230.0px;width:44.0px;height:14.0px;color:rgba(219,219,219,1.00);font-size:12px;line-height:14px;text-align:right;white-space:nowrap;overflow:hidden;">0:15</div>
+<div style="position:absolute;left:304.0px;top:230.0px;width:214.0px;height:14.0px;color:rgba(245,245,245,1.00);font-size:12px;line-height:14px;text-align:left;white-space:nowrap;overflow:hidden;">Molten Spit</div>
+<div style="position:absolute;left:304.0px;top:249.0px;width:396.0px;height:26.0px;color:rgba(148,148,148,1.00);font-size:11px;line-height:13px;text-align:left;overflow:hidden;">1210-1230  ·  no steady timer (15-31 s)  ·  single target  ·  Fire  ·  1.5 s cast</div>
+<div style="position:absolute;left:226.0px;top:284.0px;width:44.0px;height:14.0px;color:rgba(219,219,219,1.00);font-size:12px;line-height:14px;text-align:right;white-space:nowrap;overflow:hidden;">0:22</div>
+<div style="position:absolute;left:304.0px;top:284.0px;width:214.0px;height:14.0px;color:rgba(245,245,245,1.00);font-size:12px;line-height:14px;text-align:left;white-space:nowrap;overflow:hidden;">Flame Wave</div>
+<div style="position:absolute;left:304.0px;top:303.0px;width:396.0px;height:13.0px;color:rgba(148,148,148,1.00);font-size:11px;line-height:13px;text-align:left;white-space:nowrap;overflow:hidden;">3100-3400  ·  every 19 s  ·  AoE (3 hit)  ·  Fire  ·  2 s cast</div>
+<div style="position:absolute;left:226.0px;top:325.0px;width:44.0px;height:14.0px;color:rgba(219,219,219,1.00);font-size:12px;line-height:14px;text-align:right;white-space:nowrap;overflow:hidden;">0:30</div>
+<div style="position:absolute;left:304.0px;top:325.0px;width:214.0px;height:14.0px;color:rgba(245,245,245,1.00);font-size:12px;line-height:14px;text-align:left;white-space:nowrap;overflow:hidden;">Shadow Volley</div>
+<div style="position:absolute;left:304.0px;top:344.0px;width:396.0px;height:26.0px;color:rgba(148,148,148,1.00);font-size:11px;line-height:13px;text-align:left;overflow:hidden;"><span style="color:#4fd1c4">for Orren &gt; Brann</span>  ·  2100-2180  ·  every 32 s  ·  AoE (2 hit)  ·  Shadow  ·  3 s cast</div>
+<div style="position:absolute;left:226.0px;top:379.0px;width:44.0px;height:14.0px;color:rgba(219,219,219,1.00);font-size:12px;line-height:14px;text-align:right;white-space:nowrap;overflow:hidden;">0:45</div>
+<div style="position:absolute;left:304.0px;top:379.0px;width:214.0px;height:14.0px;color:rgba(255,153,214,1.00);font-size:12px;line-height:14px;text-align:left;white-space:nowrap;overflow:hidden;">Adds spawn</div>
+<div style="position:absolute;left:304.0px;top:398.0px;width:396.0px;height:13.0px;color:rgba(148,148,148,1.00);font-size:11px;line-height:13px;text-align:left;white-space:nowrap;overflow:hidden;"><span style="color:#4fd1c4">for Tanks</span>  ·  every 60 s</div>
+<div style="position:absolute;left:18.0px;top:137.0px;width:160.0px;height:14.0px;color:rgba(245,245,245,1.00);font-size:12px;line-height:14px;text-align:left;white-space:nowrap;overflow:hidden;">Warden Halrik</div>
+<div style="position:absolute;left:18.0px;top:152.0px;width:160.0px;height:13.0px;color:rgba(148,148,148,1.00);font-size:11px;line-height:13px;text-align:left;white-space:nowrap;overflow:hidden;">Boss, 3 pulls</div>
+<div style="position:absolute;left:18.0px;top:171.0px;width:160.0px;height:14.0px;color:rgba(245,245,245,1.00);font-size:12px;line-height:14px;text-align:left;white-space:nowrap;overflow:hidden;">Gravemaw</div>
+<div style="position:absolute;left:18.0px;top:186.0px;width:160.0px;height:13.0px;color:rgba(148,148,148,1.00);font-size:11px;line-height:13px;text-align:left;white-space:nowrap;overflow:hidden;">Boss, 1 pull</div>
+<div style="position:absolute;left:660.0px;top:150.0px;width:8.0px;height:8.0px;color:#949494;font-size:8px;line-height:8px;text-align:center">&#9662;</div>
+<div style="position:absolute;left:681.0px;top:146.0px;width:16.0px;height:16.0px;color:#9a9a9a;font-size:14px;line-height:16px;text-align:center">&#9881;</div>
+<div style="position:absolute;left:660.0px;top:191.0px;width:8.0px;height:8.0px;color:#949494;font-size:8px;line-height:8px;text-align:center">&#9662;</div>
+<div style="position:absolute;left:681.0px;top:187.0px;width:16.0px;height:16.0px;color:#9a9a9a;font-size:14px;line-height:16px;text-align:center">&#9881;</div>
+<div style="position:absolute;left:660.0px;top:232.0px;width:8.0px;height:8.0px;color:#949494;font-size:8px;line-height:8px;text-align:center">&#9662;</div>
+<div style="position:absolute;left:681.0px;top:228.0px;width:16.0px;height:16.0px;color:#9a9a9a;font-size:14px;line-height:16px;text-align:center">&#9881;</div>
+<div style="position:absolute;left:660.0px;top:286.0px;width:8.0px;height:8.0px;color:#949494;font-size:8px;line-height:8px;text-align:center">&#9662;</div>
+<div style="position:absolute;left:640.0px;top:283.0px;width:14.0px;height:14.0px;background:#3fd24a;clip-path:polygon(50% 4%,100% 96%,0 96%)"></div>
+<div style="position:absolute;left:681.0px;top:282.0px;width:16.0px;height:16.0px;color:#9a9a9a;font-size:14px;line-height:16px;text-align:center">&#9881;</div>
+<div style="position:absolute;left:660.0px;top:327.0px;width:8.0px;height:8.0px;color:#949494;font-size:8px;line-height:8px;text-align:center">&#9662;</div>
+<div style="position:absolute;left:681.0px;top:323.0px;width:16.0px;height:16.0px;color:#9a9a9a;font-size:14px;line-height:16px;text-align:center">&#9881;</div>
+<div style="position:absolute;left:660.0px;top:381.0px;width:8.0px;height:8.0px;color:#949494;font-size:8px;line-height:8px;text-align:center">&#9662;</div>
+<div style="position:absolute;left:640.0px;top:378.0px;width:14.0px;height:14.0px;background:#f2f2f2;border-radius:45% 45% 30% 30%"></div>
+<div style="position:absolute;left:681.0px;top:377.0px;width:16.0px;height:16.0px;color:#9a9a9a;font-size:14px;line-height:16px;text-align:center">&#9881;</div>
+<div style="position:absolute;left:530.0px;top:119.0px;width:138.0px;height:14.0px;color:rgba(219,219,219,1.00);font-size:12px;line-height:14px;text-align:center;white-space:nowrap;overflow:hidden;">Add a reminder</div>
+<div style="position:absolute;left:532.0px;top:147.0px;width:124.0px;height:14.0px;color:rgba(219,219,219,1.00);font-size:12px;line-height:14px;text-align:left;white-space:nowrap;overflow:hidden;">Potion</div>
+<div style="position:absolute;left:532.0px;top:188.0px;width:124.0px;height:14.0px;color:rgba(219,219,219,1.00);font-size:12px;line-height:14px;text-align:left;white-space:nowrap;overflow:hidden;">Dispel</div>
+<div style="position:absolute;left:532.0px;top:229.0px;width:124.0px;height:14.0px;color:rgba(255,153,214,1.00);font-size:12px;line-height:14px;text-align:left;white-space:nowrap;overflow:hidden;">Add a call</div>
+<div style="position:absolute;left:532.0px;top:283.0px;width:106.0px;height:14.0px;color:rgba(219,219,219,1.00);font-size:12px;line-height:14px;text-align:left;white-space:nowrap;overflow:hidden;">Move</div>
+<div style="position:absolute;left:532.0px;top:324.0px;width:124.0px;height:14.0px;color:rgba(219,219,219,1.00);font-size:12px;line-height:14px;text-align:left;white-space:nowrap;overflow:hidden;">Interrupt</div>
+<div style="position:absolute;left:532.0px;top:378.0px;width:106.0px;height:14.0px;color:rgba(219,219,219,1.00);font-size:12px;line-height:14px;text-align:left;white-space:nowrap;overflow:hidden;">Adds</div>
+</div>
+<!--/@window-->
   </div>
 </div>
 </body>

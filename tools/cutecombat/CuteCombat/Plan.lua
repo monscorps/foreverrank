@@ -28,6 +28,15 @@ function P.ShortWord(key) return key and (SHORT[key] or WORD[key]) or nil end
 -- shown only to those it is for; the others see it dimmed on the overlay. A player whose role the game does not say
 -- (and who has not said it in Options) gets every role's
 P.AIMS = { { "tank", "Tanks" }, { "healer", "Healers" }, { "dps", "Damage dealers" } }
+-- a marker on a line: one of the raid's eight, by its number. It is a word of the call, never an action: the addon
+-- places no marker and marks nobody. "Move" with the green one reads "Move [green triangle]" on screen and in chat,
+-- where the game turns {rt4} into the icon for everyone, with the addon or without
+P.MARKS = { "Yellow star", "Orange circle", "Purple diamond", "Green triangle", "Silver moon", "Blue square", "Red cross", "White skull" }
+function P.Mark(v) return type(v) == "number" and v >= 1 and v <= 8 and v == math.floor(v) and v or nil end
+function P.MarkWord(v) return P.Mark(v) and P.MARKS[v] or nil end
+function P.MarkPath(v) return P.Mark(v) and ("Interface\\TargetingFrame\\UI-RaidTargetingIcon_" .. v) or nil end
+function P.MarkIcon(v, size) return P.Mark(v) and ("|T" .. P.MarkPath(v) .. ":" .. (size or 0) .. "|t") or "" end
+function P.MarkTag(v) return P.Mark(v) and ("{rt" .. v .. "}") or "" end
 local AIM_WORD = {}
 for _, a in ipairs(P.AIMS) do AIM_WORD[a[1]] = a[2] end
 -- A rotation is an aim too: "r:Brann,Orren,Tove" goes round those players, one a time the line comes (an event's
@@ -109,7 +118,8 @@ function P.Ability(m, a, make)
   if not s and make then s = {}; p.abil[a.k] = s end
   return s
 end
-function P.CanTime(a) return a.kind == "cast" or a.kind == "instant" or a.kind == "channel" end
+-- (a debuff that lands with no cast seen, "aura", is timed by its landing as an instant is by its use)
+function P.CanTime(a) return a.kind == "cast" or a.kind == "instant" or a.kind == "channel" or a.kind == "aura" end
 function P.AbilityOn(m, a)
   if not P.CanTime(a) then return false end
   local s = P.Ability(m, a)
@@ -128,7 +138,7 @@ function P.AddEvent(m, e)
   if type(e.at) ~= "number" or e.at < 0 or e.at > 7200 then return nil, "A time like 1:20 or 80." end
   if e.every ~= nil and (type(e.every) ~= "number" or e.every < 2) then return nil, "Every how many seconds? 2 or more, or leave it empty." end
   if #p.events >= 60 then return nil, "60 events at most." end
-  local ev = { id = nextId(p), name = e.name:sub(1, 60), at = e.at, every = e.every, phase = e.phase, act = e.act, aim = e.aim }
+  local ev = { id = nextId(p), name = e.name:sub(1, 60), at = e.at, every = e.every, phase = e.phase, act = e.act, aim = e.aim, mark = P.Mark(e.mark) }
   p.events[#p.events + 1] = ev
   P.Touch(m)
   return ev
@@ -141,7 +151,7 @@ function P.UpdateEvent(m, id, e)
   if e.every ~= nil and (type(e.every) ~= "number" or e.every < 2) then return false, "Every how many seconds? 2 or more, or leave it empty." end
   for _, ev in ipairs(p.events) do
     if ev.id == id then
-      ev.name, ev.at, ev.every, ev.phase, ev.act, ev.aim = e.name:sub(1, 60), e.at, e.every, e.phase, e.act, e.aim
+      ev.name, ev.at, ev.every, ev.phase, ev.act, ev.aim, ev.mark = e.name:sub(1, 60), e.at, e.every, e.phase, e.act, e.aim, P.Mark(e.mark)
       P.Touch(m)
       return true
     end
@@ -166,6 +176,24 @@ function P.AddPhase(m, ph)
   P.Touch(m)
   return out
 end
+-- change a phase in place: its name, or how it begins (f.how with f.k or f.at). What f leaves out stays as it was.
+-- The same checks as a new one. true, or false and why
+function P.UpdatePhase(m, id, f)
+  local ph = P.Phase(m, id)
+  if not ph then return false, "That phase is gone." end
+  local name = f.name == nil and ph.name or f.name
+  local how = f.how or ph.how
+  local at, k = ph.at, ph.k
+  if f.how then at, k = f.at, f.k elseif f.at ~= nil then at = f.at end
+  if type(name) ~= "string" or name:gsub("%s", "") == "" then return false, "Give it a name." end
+  if how == "time" and (type(at) ~= "number" or at <= 0 or at > 7200) then return false, "A time like 2:00." end
+  if how == "ability" and type(k) ~= "number" then return false, "Pick the ability that starts it." end
+  if how ~= "time" and how ~= "ability" and how ~= "manual" and how ~= "adds" and how ~= "frames" then return false, "How does it begin?" end
+  ph.name, ph.how = name:sub(1, 40), how
+  ph.at, ph.k = how == "time" and at or nil, how == "ability" and k or nil
+  P.Touch(m)
+  return true
+end
 -- (its events go with it)
 function P.RemovePhase(m, id)
   local p = P.Get(m)
@@ -182,11 +210,37 @@ end
 ----------------------------------------------------------------------------
 function P.NewState() return { last = {}, count = {}, phaseAt = {}, fired = {}, began = {} } end
 -- an ability of the mob was cast at t
-function P.Seen(m, state, a, t, now)
-  state.last[a] = t
-  state.count[a] = (state.count[a] or 0) + 1
+-- the phase the fight is in: the one that began last (nil: from the pull)
+local function phaseNow(p, state)
+  local id, at
+  for _, ph in ipairs(p and p.phases or {}) do
+    local x = state.phaseAt[ph.id]
+    if x and (not at or x >= at) then id, at = ph.id, x end
+  end
+  return id
+end
+-- A line that is seen with no warning said for this use of it: its time could not be known beforehand (no steady
+-- rhythm, the first time ever, one you added yourself), or it came early. What to say now, once; nil when it was
+-- said, or when the line has nothing to say (only one with a call or a marker speaks). n0: its uses before this one;
+-- phase0: the phase the fight was in before it
+function P.Unsaid(m, state, a, n0, phase0, t)
   local p = type(m.plan) == "table" and m.plan or nil
-  if not p then return end
+  local s = p and type(p.abil) == "table" and p.abil[a.k] or nil
+  if not s or s.off or not (s.act or P.Mark(s.mark)) then return nil end
+  local key = "a" .. a.k .. ":" .. (phase0 or 0) .. ":" .. n0
+  if state.fired[key] then return nil end
+  state.fired[key] = true
+  return { key = key, eta = t, a = a, act = s.act, label = s.label, icon = s.icon, mark = P.Mark(s.mark), aim = P.AimAt(s.aim, n0) }
+end
+-- an ability of the mob was seen at t. Returns what to say now for it (P.Unsaid), for one that is seen the moment it
+-- happens: an instant, a debuff landing. (A cast or a channel is seen here when it ends, too late for its call: that
+-- is said as it begins, P.Began)
+function P.Seen(m, state, a, t, now)
+  local p = type(m.plan) == "table" and m.plan or nil
+  local n0, phase0 = state.count[a] or 0, phaseNow(p, state)
+  state.last[a] = t
+  state.count[a] = n0 + 1
+  if not p then return nil end
   for _, ph in ipairs(p.phases or {}) do
     if ph.how == "ability" and ph.k == a.k and not state.phaseAt[ph.id] then
       state.phaseAt[ph.id] = t
@@ -195,6 +249,13 @@ function P.Seen(m, state, a, t, now)
       state.began[#state.began + 1] = ph
     end
   end
+  if a.kind == "instant" or a.kind == "aura" then return P.Unsaid(m, state, a, n0, phase0, t) end
+  return nil
+end
+-- a cast or a channel that can only be this ability begins: what to say now, if nothing was said for this use of it
+function P.Began(m, state, a, t)
+  local p = type(m.plan) == "table" and m.plan or nil
+  return P.Unsaid(m, state, a, state.count[a] or 0, phaseNow(p, state), t)
 end
 -- time went on: phases that begin at a time. Returns the phases that began since the last call (and empties the list)
 function P.Tick(m, state, t)
@@ -235,7 +296,7 @@ function P.Cuts(m, lines)
     else
       for _, line in ipairs(lines or {}) do
         local hit = (ph.how == "ability" and line.k == ph.k) or (ph.how == "adds" and line.adds) or (ph.how == "frames" and line.frames)
-          or (ph.how == "manual" and line.phase == ph.name)
+          or (ph.how == "manual" and line.phase ~= nil and ((line.id ~= nil and line.id == ph.id) or (line.id == nil and line.phase == ph.name)))
         if hit and not used[line] then
           t = line.t
           if ph.how == "adds" or ph.how == "frames" then used[line] = true end
@@ -304,7 +365,7 @@ function P.Next(m, state, t, horizon)
         end
         if eta and eta - t <= horizon and eta - t >= -2 then
           out[#out + 1] = { key = "a" .. a.k .. ":" .. (curId or 0) .. ":" .. (state.count[a] or 0), eta = eta, a = a,
-                            act = s and s.act or nil, label = s and s.label or nil, icon = s and s.icon or nil,
+                            act = s and s.act or nil, label = s and s.label or nil, icon = s and s.icon or nil, mark = s and P.Mark(s.mark) or nil,
                             aim = s and P.AimAt(s.aim, state.count[a] or 0) or nil }
         end
       end
@@ -322,7 +383,8 @@ function P.Next(m, state, t, horizon)
       local known = ev.phase and state.known and state.known[ev.phase]
       if n == 0 and known and eta < known then eta = known end
       if eta - t <= horizon and eta - t >= -2 then
-        out[#out + 1] = { key = "e" .. ev.id .. ":" .. n, eta = eta, ev = ev, act = ev.act, label = ev.name, spell = ev.spell, aim = P.AimAt(ev.aim, n) }
+        out[#out + 1] = { key = "e" .. ev.id .. ":" .. n, eta = eta, ev = ev, act = ev.act, label = ev.name, spell = ev.spell, aim = P.AimAt(ev.aim, n),
+                          mark = P.Mark(ev.mark) }
       end
     end
   end
@@ -344,10 +406,13 @@ function P.Due(m, state, t)
   return due
 end
 -- the words of a warning: "Move: Flame Wave in 5 s", "Adds spawn now"; for chat, who it is for leads:
--- "Tanks: Taunt: Crush in 5 s"
-function P.Text(it, name, left, withAim)
+-- "Tanks: Taunt: Crush in 5 s". A line's marker follows its call ("Move [green]: Flame Wave in 5 s"; with no call it
+-- leads): on screen the marker's picture, in chat (forChat) the tag the game turns into it
+function P.Text(it, name, left, withAim, forChat)
   local act = P.ActionWord(it.act)
   local when = left and left >= 1 and (" in " .. math.floor(left + 0.5) .. " s") or " now"
   local aim = withAim and P.AimWord(it.aim) or nil
-  return (aim and (aim .. ": ") or "") .. (act and (act .. ": ") or "") .. (it.label or name or "?") .. when
+  local mark = P.Mark(it.mark) and (forChat and P.MarkTag(it.mark) or P.MarkIcon(it.mark, 0)) or nil
+  local lead = act and (act .. (mark and (" " .. mark) or "") .. ": ") or (mark and (mark .. " ") or "")
+  return (aim and (aim .. ": ") or "") .. lead .. (it.label or name or "?") .. when
 end

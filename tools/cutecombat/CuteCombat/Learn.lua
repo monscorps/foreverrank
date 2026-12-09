@@ -210,7 +210,11 @@ local function addGroup(m, g, cuts)
   local isNew = not a
   if not a then a = newAbility(m, g.kind); m.abil[#m.abil + 1] = a end
   -- (known from the meter alone until now: how it is cast is known from here on)
-  if g.kind ~= "nocast" and (a.kind == "nocast" or (a.kind == "cast" and g.kind ~= "cast" and a.casts == 0)) then a.kind = g.kind end
+  if a.kind == "aura" and (g.kind == "cast" or g.kind == "channel" or g.kind == "instant") then
+    -- (a debuff of its own until now, and here is the cast of that spell: the row is the cast from here on, the
+    -- debuff on it, timed by its casts and not by where it landed)
+    a.kind, a.first, a.gaps, a.ph = g.kind, nil, {}, nil
+  elseif g.kind ~= "nocast" and (a.kind == "nocast" or (a.kind == "cast" and g.kind ~= "cast" and a.casts == 0)) then a.kind = g.kind end
   if g.id and a.id ~= g.id then
     -- (named now: any other entry that already holds this spell takes this one in)
     a.id, a.cands, a.amb = g.id, nil, nil
@@ -231,7 +235,8 @@ local function addGroup(m, g, cuts)
   a.cut = a.cut + g.cut
   if a.pullStamp ~= m.pulls then a.pullStamp = m.pulls; a.pulls = a.pulls + 1 end
   if g.kind == "nocast" then
-    if a.casts == 0 then L.Times(a, g.times, cuts) end
+    -- (a debuff's own line is timed by where it lands, never by its ticks: "every 3 s" would warn all fight long)
+    if a.casts == 0 and a.kind ~= "aura" then L.Times(a, g.times, cuts) end
   else
     if a.casts == g.n and (a.ticks or 0) > 0 then a.first, a.gaps, a.ph = nil, {}, nil end
     if g.kind == "melee" then L.Times(a, g.times, nil, true)
@@ -262,6 +267,8 @@ local function addGroup(m, g, cuts)
       -- (settled: if the mob already had this spell as its own entry, the two become one)
       for i, o in ipairs(m.abil) do
         if o ~= a and o.id == a.id then
+          -- (the entry it joins was a debuff's line until now, one you added: it is this cast from here on)
+          if o.kind == "aura" and a.kind ~= "aura" and a.kind ~= "nocast" then o.kind, o.len = a.kind, o.len or a.len end
           mergeAbility(o, a)
           rekey(m, a, o)
           moveTimes(a, o)
@@ -442,6 +449,225 @@ function L.Fight(db, fight, groups, left, spells)
   return result
 end
 
+-- the debuffs a fight put on the group, after L.Fight: fight.auras = notes { t, id, name, kind, src, dur, n, icon }
+-- (Auras.lua), fight.casts with each cast's group. A note is a mob's: its caster's; else, in a boss fight, the boss
+-- entry's; else the one mob of the pull's; else nobody's, and it is let go. Only a mob this fight touched (res.keys):
+-- never one made up.
+-- What put it there:
+--   an ability of that mob with the debuff's own spell; else a cast of it that ended up to 0.7 s before it, a channel
+--     of it going then (its first tick puts it on) or ended up to 0.7 s before, or an instant of it within 0.4 s (one such ability, or the one of them known to put this debuff on); else
+--     the ability already known to put it on. The debuff is that ability's (a.aura = { id, name, kind, dur, n = times
+--     seen, hit = most of you at once }), and names it when nothing else ever did
+--   none: an ability of its own, kind "aura", one a debuff spell and mob, counted and timed as an instant is. A spell
+--     the meter listed as damage with no cast is that debuff
+-- Its notes become groups ({ kind = "aura", abilK, mobKey, id, times }) added to groups, for the pull's lines and
+-- the pull log, as a cast's are. Returns how many notes were let go
+L.AURA_CAST, L.AURA_INSTANT, L.MAX_ABIL = 0.7, 0.4, 80
+local function auraOn(a, x)
+  local au = a.aura
+  if not au then au = { id = x.id, n = 0, hit = 0 }; a.aura = au end
+  au.name, au.kind, au.dur, au.icon = x.name or au.name, x.kind or au.kind, x.dur or au.dur, x.icon or au.icon
+  au.n = au.n + 1
+  au.hit = math.max(au.hit, x.n or 1)
+  if x.stacks then au.stacks = math.max(au.stacks or 0, x.stacks) end
+end
+local function fromSame(a, src) return not (a.src and src and a.src ~= src) end
+-- An ability you add yourself, by its spell, for one the addon has not learned: a row of that spell with nothing seen
+-- yet. A debuff that lands with this spell is it from then on (told to the timeline the moment it lands); a cast the
+-- game's meter names with this spell after a fight becomes it, timed by its casts. Returns it; or nil, why, and the
+-- row that already holds that spell
+function L.AddSpell(m, id)
+  if type(id) ~= "number" or id <= 0 or id ~= math.floor(id) then return nil, "A spell id like 12345." end
+  for _, a in ipairs(m.abil) do
+    if a.id == id then
+      -- (known so far only as damage with no cast, a disease ticking: asked for by its id, it is a debuff's line of
+      -- its own from here on, with a call, said the moment it lands and timed by where it lands)
+      if a.kind == "nocast" and a.casts == 0 then
+        a.kind, a.manual = "aura", true
+        a.first, a.gaps, a.ph = nil, {}, nil
+        return a, nil, a
+      end
+      return nil, "It is on the list already.", a
+    end
+  end
+  if #m.abil >= L.MAX_ABIL then return nil, "There is no room for more abilities here." end
+  local a = newAbility(m, "aura")
+  a.id, a.manual = id, true
+  m.abil[#m.abil + 1] = a
+  return a
+end
+-- (added by you and never seen: nothing is known of it but its spell)
+function L.Unseen(a)
+  return a.manual == true and a.casts == 0 and not a.aura and (a.total or 0) == 0 and (a.ticks or 0) == 0
+end
+-- one you added that was never seen, taken away again. What the game showed is not taken away line by line
+function L.RemoveSpell(m, a)
+  if not L.Unseen(a) then return false end
+  for i, x in ipairs(m.abil) do if x == a then table.remove(m.abil, i) break end end
+  if type(m.plan) == "table" then
+    if type(m.plan.abil) == "table" then m.plan.abil[a.k] = nil end
+    -- (a phase that began with it begins by hand from here on)
+    for _, ph in ipairs(m.plan.phases or {}) do if ph.how == "ability" and ph.k == a.k then ph.how, ph.k = "manual", nil end end
+  end
+  return true
+end
+-- the ability of a mob (or of a timeline you were sent) that is this debuff on its own
+function L.AuraOf(m, x)
+  for _, a in ipairs(m.abil) do
+    if a.kind == "aura" and a.id == x.id and fromSame(a, x.src) then return a end
+  end
+end
+function L.Auras(db, fight, groups, res)
+  local notes = fight.auras
+  if not (notes and #notes > 0 and res and res.keys) then return 0 end
+  local touched = {}
+  for _, key in ipairs(res.keys) do touched[key] = db.mobs[key] end
+  local enc = fight.encounter
+  local only, count = nil, 0
+  for name in pairs(fight.mobs or {}) do count = count + 1; only = name end
+  if count ~= 1 or (fight.unnamed or 0) > 0 then only = nil end
+  -- the moments a cast could have put one on: an instant's, a finished cast's end. In order of time. And the
+  -- channels, by their start: one could have put it on from its start until a moment after its end
+  local marks, chans = {}, {}
+  for _, c in ipairs(fight.casts or {}) do
+    local g = c.group
+    if g and g.abilK and g.mobKey then
+      if c.kind == "channel" then chans[#chans + 1] = c
+      else
+        local at = (c.kind == "instant" and c.t) or (c.how == "done" and c.tEnd) or nil
+        if at then marks[#marks + 1] = { at = at, c = c } end
+      end
+    end
+  end
+  table.sort(marks, function(x, y) return x.at < y.at end)
+  table.sort(chans, function(x, y) return x.t < y.t end)
+  -- (the longest channel: none that began longer ago than that, and a moment, can still be putting a debuff on)
+  local longest = 0
+  for _, c in ipairs(chans) do longest = math.max(longest, (c.tEnd or fight.dur or math.huge) - c.t) end
+  local byK = {}
+  local function ability(m, k)
+    local list = byK[m]
+    if not list then list = {}; for _, a in ipairs(m.abil) do list[a.k] = a end; byK[m] = list end
+    return list[k]
+  end
+  local dropped, own, order, later = 0, {}, {}, {}
+  -- (a note two casts could have put on waits until the rest of the fight's are placed: by then one of the two may be
+  -- known for it. final: the second look, where it is an ability of its own if still nothing says whose it is)
+  local function place(x, final)
+    local key = (enc and ("e:" .. enc.id)) or (x.src and ("n:" .. x.src)) or (only and ("n:" .. only)) or nil
+    local m = key and touched[key]
+    if not m then dropped = dropped + 1
+    else
+      local by
+      -- (a line you added for this very debuff is its own: no cast is given it, whatever cast put it there)
+      local mine = L.AuraOf(m, x)
+      local yours = mine ~= nil and mine.manual == true
+      if not yours then
+        for _, a in ipairs(m.abil) do
+          if a.id == x.id and a.kind ~= "aura" and a.kind ~= "nocast" and a.kind ~= "melee" and fromSame(a, x.src) then by = a break end
+        end
+      end
+      if not by and not yours then
+        local cands, lo, hi = {}, 1, #marks + 1
+        while lo < hi do
+          local mid = math.floor((lo + hi) / 2)
+          if marks[mid].at < x.t - L.AURA_CAST then lo = mid + 1 else hi = mid end
+        end
+        local function consider(c)
+          if c.group.mobKey == key and not (x.src and c.src and x.src ~= c.src) then
+            local a = ability(m, c.group.abilK)
+            if a and a.kind ~= "aura" and (not a.aura or a.aura.id == x.id) and not cands[a] then
+              cands[a] = true
+              cands[#cands + 1] = a
+            end
+          end
+        end
+        for i = lo, #marks do
+          local e = marks[i]
+          if e.at > x.t + L.AURA_INSTANT then break end
+          local c = e.c
+          if (c.kind == "instant" and math.abs(e.at - x.t) <= L.AURA_INSTANT) or (c.kind ~= "instant" and e.at <= x.t) then consider(c) end
+        end
+        -- (the channels that could: from the first that began no longer ago than the longest one lasts)
+        local from = x.t - longest - L.AURA_CAST
+        local clo, chi = 1, #chans + 1
+        while clo < chi do
+          local mid = math.floor((clo + chi) / 2)
+          if chans[mid].t < from then clo = mid + 1 else chi = mid end
+        end
+        for i = clo, #chans do
+          local c = chans[i]
+          if c.t > x.t then break end
+          if x.t <= (c.tEnd or math.huge) + L.AURA_CAST then consider(c) end
+        end
+        if #cands == 1 then by = cands[1]
+        else
+          -- (several could have: the one known to put this debuff on, when exactly one is; none: the one known)
+          local known
+          for _, a in ipairs(#cands > 1 and cands or m.abil) do
+            if a.kind ~= "aura" and a.aura and a.aura.id == x.id and fromSame(a, x.src) then
+              if known and #cands > 1 then known = nil break end
+              known = known or a
+            end
+          end
+          by = known
+          if not by and #cands > 1 and not final then later[#later + 1] = x return end
+        end
+      end
+      if by then
+        auraOn(by, x)
+        -- (a cast the game's meter never named is named by what it puts on you)
+        if not by.id and not by.cands and not by.name then by.name, by.named = x.name, "aura" end
+      else
+        local a = L.AuraOf(m, x)
+        if not a then
+          -- (damage the meter listed under this spell, with no cast seen: that was this debuff)
+          for _, o in ipairs(m.abil) do
+            if o.kind == "nocast" and o.id == x.id and fromSame(o, x.src) then
+              a = o
+              a.kind = "aura"
+              if a.casts == 0 then a.first, a.gaps, a.ph = nil, {}, nil end
+              break
+            end
+          end
+        end
+        if not a and #m.abil < L.MAX_ABIL then
+          a = newAbility(m, "aura")
+          a.id = x.id
+          m.abil[#m.abil + 1] = a
+          res.new = (res.new or 0) + 1
+          if byK[m] then byK[m][a.k] = a end
+        end
+        if a then
+          a.name = a.name or x.name
+          -- (out of a boss fight the mob is who cast it, as a cast's caster is)
+          a.src = a.src or x.src or (not enc and m.name) or nil
+          auraOn(a, x)
+          local o = own[a]
+          if not o then o = { m = m, times = {} }; own[a] = o; order[#order + 1] = a end
+          o.times[#o.times + 1] = x.t
+        else
+          dropped = dropped + 1
+        end
+      end
+    end
+  end
+  for _, x in ipairs(notes) do place(x, false) end
+  for _, x in ipairs(later) do place(x, true) end
+  -- each debuff of its own: its uses this pull, timed as an instant's are, and its lines
+  for _, a in ipairs(order) do
+    local o = own[a]
+    local m = o.m
+    table.sort(o.times)
+    a.casts = a.casts + #o.times
+    if a.pullStamp ~= m.pulls then a.pullStamp = m.pulls; a.pulls = a.pulls + 1 end
+    L.Times(a, o.times, m.key == fight.cutsKey and fight.cuts or nil)
+    groups[#groups + 1] = { kind = "aura", key = "aura|" .. a.id, abilK = a.k, mobKey = m.key, id = a.id, times = o.times, n = #o.times }
+  end
+  res.auraDropped = dropped
+  return dropped
+end
+
 -- the oldest mobs go first once there are too many; bosses stay
 function L.Trim(db)
   local list = {}
@@ -483,7 +709,7 @@ end
 function L.Predict(m, state, t)
   local out = {}
   for _, a in ipairs(m.abil) do
-    if a.kind == "cast" or a.kind == "instant" or a.kind == "channel" then
+    if a.kind == "cast" or a.kind == "instant" or a.kind == "channel" or a.kind == "aura" then
       local last = state.last[a]
       local eta, lo, hi
       if last then
@@ -562,17 +788,8 @@ function L.NoneWords(a)
   for i, e in ipairs(list) do if i <= 2 then out[#out + 1] = (NONE_WORD[e.how] or "avoided") .. " " .. e.n .. "x" end end
   return #out > 0 and table.concat(out, ", ") or nil
 end
-function L.Describe(a, m)
-  if a.kind == "melee" then return describeMelee(a, m) end
-  local parts = {}
-  local d = L.Damage(a)
-  local none = L.NoneWords(a)
-  if d then
-    if d.lo and d.hi and d.hi - d.lo >= 1 then parts[#parts + 1] = K.Amount(d.lo) .. "-" .. K.Amount(d.hi)
-    elseif d.avg then parts[#parts + 1] = (d.est and "~" or "") .. K.Amount(d.avg)
-    else parts[#parts + 1] = "~" .. K.Amount(d.per) .. " a fight" end
-  elseif none then parts[#parts + 1] = "never landed: " .. none; none = nil
-  else parts[#parts + 1] = "no damage seen" end
+-- how often and when first: an ability's rhythm in the card's words
+local function rhythm(parts, a, m)
   local tm = L.Timer(a)
   if tm then
     if not tm.regular then parts[#parts + 1] = "no steady timer (" .. K.Secs(tm.lo) .. "-" .. K.Secs(tm.hi) .. " s)"
@@ -585,6 +802,44 @@ function L.Describe(a, m)
     if a.first.max - a.first.min < 1 then parts[#parts + 1] = "first at " .. K.Clock(a.first.min)
     else parts[#parts + 1] = "first at " .. K.Clock(a.first.min) .. "-" .. K.Clock(a.first.max) end
   end
+end
+-- a debuff's own words: its type as the game names it, how long it lasts
+local function auraWords(au)
+  local w = {}
+  w[#w + 1] = au.kind
+  if au.dur then w[#w + 1] = K.Secs(au.dur) .. " s" end
+  return w
+end
+-- a debuff on its own: its type, how long, on how many of you, then its rhythm as an instant's
+local function describeAura(a, m)
+  local au = a.aura or {}
+  local parts = { au.kind or "debuff" }
+  if au.dur then parts[#parts + 1] = "lasts " .. K.Secs(au.dur) .. " s" end
+  if (au.hit or 0) > 1 then parts[#parts + 1] = "on " .. au.hit .. " of you" end
+  rhythm(parts, a, m)
+  return parts
+end
+function L.Describe(a, m)
+  if a.kind == "melee" then return describeMelee(a, m) end
+  if L.Unseen(a) then return { "added by you", "not seen yet" } end
+  if a.kind == "aura" then return describeAura(a, m) end
+  local parts = {}
+  local d = L.Damage(a)
+  local none = L.NoneWords(a)
+  if d then
+    if d.lo and d.hi and d.hi - d.lo >= 1 then parts[#parts + 1] = K.Amount(d.lo) .. "-" .. K.Amount(d.hi)
+    elseif d.avg then parts[#parts + 1] = (d.est and "~" or "") .. K.Amount(d.avg)
+    else parts[#parts + 1] = "~" .. K.Amount(d.per) .. " a fight" end
+  elseif none then parts[#parts + 1] = "never landed: " .. none; none = nil
+  else parts[#parts + 1] = "no damage seen" end
+  rhythm(parts, a, m)
+  -- (what it puts on you: "applies Curse of Blood (Curse, 30 s) to 3")
+  local au = a.aura
+  if au and au.name then
+    local w = auraWords(au)
+    parts[#parts + 1] = "applies " .. au.name .. (#w > 0 and (" (" .. table.concat(w, ", ") .. ")") or "")
+      .. ((au.hit or 0) > 1 and (" to " .. au.hit) or "")
+  end
   if a.kind ~= "melee" then
     parts[#parts + 1] = a.targets >= 2 and ("AoE (" .. a.targets .. " hit)") or a.targets == 1 and "single target" or nil
   end
@@ -593,7 +848,13 @@ function L.Describe(a, m)
   if a.kind == "cast" then how = a.len and (K.Secs(a.len) .. " s cast") or "cast"
   elseif a.kind == "channel" then how = a.len and (K.Secs(a.len) .. " s channel") or "channel"
   elseif a.kind == "instant" then how = "instant"
-  elseif a.kind == "nocast" then how = "no cast seen" end
+  elseif a.kind == "nocast" then
+    how = "no cast seen"
+    -- (a debuff one of its abilities puts on you: that line is where its call goes)
+    for _, o in ipairs(m and m.abil or {}) do
+      if o ~= a and a.id and o.aura and o.aura.id == a.id then how = "put on by " .. L.Name(o) break end
+    end
+  end
   if how and a.len2 then how = how .. " (also " .. K.Secs(a.len2) .. " s)" end
   parts[#parts + 1] = how
   if a.kind == "cast" or a.kind == "channel" then
@@ -609,6 +870,7 @@ end
 function L.Label(a)
   if a.kind == "melee" then return "Melee" end
   if a.name then return a.name end
+  if a.kind == "aura" then return "Debuff" end
   if a.kind == "cast" then return a.len and (K.Secs(a.len) .. " s cast") or "Cast" end
   if a.kind == "channel" then return "Channel" end
   if a.kind == "instant" then return "Instant" end
@@ -668,7 +930,8 @@ function L.Replay(m, cuts)
   for _, a in ipairs(m.abil) do
     local times = by[a.k]
     local cutIn = cuts and cuts[1] and times and times[#times] >= cuts[1].t
-    if times and a.kind ~= "melee" and (cutIn or a.ph) then
+    -- (an ability whose lines were thinned to fit the pull's cap keeps the timing it has: half its lines would lie)
+    if times and a.kind ~= "melee" and (cutIn or a.ph) and not (lp.thin and lp.thin[a.k]) then
       a.first, a.gaps, a.ph = nil, {}, nil
       L.Times(a, times, cuts)
     end
