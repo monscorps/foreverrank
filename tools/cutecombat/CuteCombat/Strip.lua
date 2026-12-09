@@ -202,6 +202,11 @@ local function trim(e)
   while #S.list > maxRows() do
     local drop
     for i = 1, #S.list do local x = S.list[i]; if (x.goAt or x.done) and x ~= e then drop = i break end end
+    -- (the new row is itself something that happened, a debuff, and every other row is a cast under way: it is the
+    -- one with no row, never a cast that is still being cast)
+    if not drop and e and (e.goAt or e.done) then
+      for i = 1, #S.list do if S.list[i] == e then drop = i break end end
+    end
     if not drop then
       for i = 1, #S.list do if S.list[i].weak and S.list[i] ~= e then drop = i break end end
     end
@@ -260,6 +265,7 @@ function S.Cast(rec, unit, spellID)
   -- frame, a cast that matters; or an instant that turned out to be a channel's start, another kind of row)
   if e and ((mine and (e.key or e.weak)) or (e.key and key and e.key ~= key)) then
     if e.recs and e.n > 1 then
+      e.peak = math.max(1, (e.peak or e.n) - 1)
       leave(e, rec)
       e = nil
     elseif mine then
@@ -545,6 +551,8 @@ function S.Paint()
       local e = S.list[i]
       -- (a cast whose end was never told is let go at last: no row stays for ever)
       if not e.goAt and not e.done and not e.demoEnd and e.rec and not e.rec.atEnd and now - e.rec.at > STALE then e.goAt = now end
+      -- ("Keep what happened" switched off in the middle of a fight: what had stayed goes, as it would have)
+      if e.done and not e.goAt and not keeps() then e.goAt = e.done + STAY end
       if e.goAt and now >= e.goAt then table.remove(S.list, i); gone = true end
     end
     -- (a row has gone: a cast still under way that had none may have it)

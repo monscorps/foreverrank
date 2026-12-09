@@ -639,3 +639,17 @@ The design they agreed to, in three steps:
   nothing but the warning line is drawn by hand any more.
 - 830 checks. Not run in the game.
 
+### 0.8.1 (2026-12-09, night): the review of step 1
+
+One reviewer over 0.8.0's change, with reproductions: four defects, each fixed and kept as a check that fails on
+0.8.0 (834 checks).
+
+- A debuff's row took the row of a cast still being cast when every row was one (`trim`): the new row, itself
+  something that happened, is now the one with no row.
+- The Last pull put a cast's end-of-cast debuff on the NEXT cast's line when the two were back to back (a line was
+  matched by time, with half a second of grace). `Learn.Auras` now tells which cast put it there (`ct`), and the
+  line is that cast's; only where no cast is known is it matched by time, and a cast that takes time cannot have
+  begun after what it left.
+- "Keep what happened" switched off in the middle of a fight left the kept rows up until the fight ended.
+- A crowd's finished row counted a cast that had left it for a row of its own.
+

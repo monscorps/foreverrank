@@ -568,7 +568,7 @@ function L.Auras(db, fight, groups, res)
     local m = key and touched[key]
     if not m then dropped = dropped + 1
     else
-      local by
+      local by, from
       -- (a line you added for this very debuff is its own: no cast is given it, whatever cast put it there)
       local mine = L.AuraOf(m, x)
       local yours = mine ~= nil and mine.manual == true
@@ -586,9 +586,10 @@ function L.Auras(db, fight, groups, res)
         local function consider(c)
           if c.group.mobKey == key and not (x.src and c.src and x.src ~= c.src) then
             local a = ability(m, c.group.abilK)
-            if a and a.kind ~= "aura" and (not a.aura or a.aura.id == x.id) and not cands[a] then
-              cands[a] = true
-              cands[#cands + 1] = a
+            if a and a.kind ~= "aura" and (not a.aura or a.aura.id == x.id) then
+              -- (the cast itself is kept with the ability: the latest of its casts that could have)
+              if not cands[a] then cands[#cands + 1] = a end
+              cands[a] = c
             end
           end
         end
@@ -610,7 +611,7 @@ function L.Auras(db, fight, groups, res)
           if c.t > x.t then break end
           if x.t <= (c.tEnd or math.huge) + L.AURA_CAST then consider(c) end
         end
-        if #cands == 1 then by = cands[1]
+        if #cands == 1 then by, from = cands[1], cands[cands[1]]
         else
           -- (several could have: the one known to put this debuff on, when exactly one is; none: the one known)
           local known
@@ -621,6 +622,7 @@ function L.Auras(db, fight, groups, res)
             end
           end
           by = known
+          from = known and cands[known] or nil
           if not by and #cands > 1 and not final then later[#later + 1] = x return end
         end
       end
@@ -629,7 +631,7 @@ function L.Auras(db, fight, groups, res)
         -- (a cast the game's meter never named is named by what it puts on you)
         if not by.id and not by.cands and not by.name then by.name, by.named = x.name, "aura" end
         -- (for the pull's lines: on whom it landed and how many times over, on the line of the cast that put it there)
-        onWhom[#onWhom + 1] = { mk = key, k = by.k, t = x.t, who = x.who, role = x.role, st = x.stacks, n = x.n, deb = x.name }
+        onWhom[#onWhom + 1] = { mk = key, k = by.k, t = x.t, ct = type(from) == "table" and from.t or nil, who = x.who, role = x.role, st = x.stacks, n = x.n, deb = x.name }
       else
         local a = L.AuraOf(m, x)
         if not a then
@@ -658,7 +660,7 @@ function L.Auras(db, fight, groups, res)
           local o = own[a]
           if not o then o = { m = m, times = {} }; own[a] = o; order[#order + 1] = a end
           o.times[#o.times + 1] = x.t
-          onWhom[#onWhom + 1] = { mk = key, k = a.k, t = x.t, who = x.who, role = x.role, st = x.stacks, n = x.n }
+          onWhom[#onWhom + 1] = { mk = key, k = a.k, t = x.t, ct = x.t, who = x.who, role = x.role, st = x.stacks, n = x.n }
         else
           dropped = dropped + 1
         end

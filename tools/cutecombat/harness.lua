@@ -5683,5 +5683,79 @@ scenario("the record says what a cast put on whom: a boss's wave that scorches t
   check(table.concat(rows, " | ") == "0:20 Flame Wave  ·  Scorch on tank Orren +1 | 0:40 Flame Wave  ·  Scorch on tank Orren +1", "the wave's lines: " .. table.concat(rows, " | "))
 end)
 
+
+----------------------------------------------------------------------------
+-- 0.8.1: what the review of 0.8.0 found
+----------------------------------------------------------------------------
+scenario("the fight so far, reviewed: a debuff never takes the row of a cast under way; the choice switched off in a fight clears what stayed; a crowd's finished row does not count a cast that left it; back-to-back casts each keep the debuff they left", function()
+  -- three casts under way fill the three rows; a debuff lands: it is the one with no row
+  local c = newClient({ party = 2 })
+  c.K.Settings().rows = 3
+  local bolt = c.spell(8602, "Shadow Bolt", 3, { school = 32 })
+  local sunder = c.spell(8603, "Sunder Armor", 0, { school = 1 })
+  local boss = c.mob("Warlord", { "target" }, { class = "elite" })
+  c.fire("PLAYER_TARGET_CHANGED")
+  local e1 = c.mob("Elite One", { "focus" }, { class = "elite" })
+  local e2 = c.mob("Elite Two", { "boss1" }, { class = "elite" })
+  local got
+  c.pull(30)
+  c.cast(10, boss, bolt, {}); c.cast(10.1, e1, bolt, {}); c.cast(10.2, e2, bolt, {})
+  c.debuff(11, "party1", sunder, { from = boss, dur = 30, stacks = 1 })
+  c.at(11.5, function() c.update(); got = stripSoFar(c) end)
+  c.finish()
+  noErrors(c)
+  check(select(2, tostring(got):gsub("Shadow Bolt", "")) == 3 and not tostring(got):find("Sunder", 1, true), "three casts under way keep their rows: " .. tostring(got))
+
+  -- "Keep what happened" switched off at 0:10: what had stayed is gone
+  local d = newClient({ party = 2 })
+  local wave = d.spell(8601, "Flame Wave", 2, { school = 4 })
+  local ds = d.spell(8603, "Sunder Armor", 0, { school = 1 })
+  local dm = d.mob("Warlord", { "target" }, { class = "elite" })
+  d.fire("PLAYER_TARGET_CHANGED")
+  local off
+  d.pull(40)
+  d.cast(5, dm, wave, {})
+  d.debuff(8, "party1", ds, { from = dm, dur = 30, stacks = 1 })
+  d.at(10, function() d.K.Settings().keep = false; d.K.Strip.Refresh() end)
+  d.at(20, function() d.update(); off = stripSoFar(d) end)
+  d.melee(dm, 1, 38, 2, "party1", 40)
+  d.finish()
+  noErrors(d)
+  check(off == "", "switched off in a fight: nothing of what happened stays: '" .. tostring(off) .. "'")
+
+  -- two imps cast as one row; one of them is your target from then on and has a row of its own
+  local e = newClient()
+  local fb = e.spell(911, "Fireball", 3, { school = 4 })
+  local m1 = e.mob("Imp", { "nameplate1" })
+  local m2 = e.mob("Imp", { "nameplate2", "nameplate3" })
+  for i = 1, 3 do e.fire("NAME_PLATE_UNIT_ADDED", "nameplate" .. i) end
+  local late
+  e.pull(30)
+  e.cast(2, m1, fb, {})
+  e.at(2.4, function() e.units.target = m2; m2.tokens = { "nameplate2", "target" }; e.fire("PLAYER_TARGET_CHANGED") end)
+  e.cast(2.5, m2, fb, {})
+  e.at(8, function() e.update(); late = stripSoFar(e) end)
+  e.finish()
+  noErrors(e)
+  check(late == "0:02 Fireball 3 | 0:03 Fireball 3", "each of the two casts counted once: " .. tostring(late))
+
+  -- a wave ends and the next begins a moment later: each line has the debuff its own wave left
+  local a, m, ab = leaderWithBoss({})
+  a.units.raid2.role = "TANK"
+  local scorch = a.spell(8604, "Scorch", 0, { school = 4 })
+  a.pull(60, ENC)
+  a.cast(20, ab, a.spells[2201], {})
+  a.debuff(22.05, "raid2", scorch, { from = ab, kind = "Magic", dur = 8 })
+  a.cast(22.3, ab, a.spells[2201], {})
+  a.debuff(24.35, "raid3", scorch, { from = ab, kind = "Magic", dur = 8 })
+  a.finish()
+  noErrors(a)
+  local W = a.K.Window
+  W.Open("e:9600", "last")
+  local rows = {}
+  for _, r in ipairs(winRows(W)) do if r.name:GetText():find("Flame Wave", 1, true) then rows[#rows + 1] = r.at:GetText() .. " " .. r.name:GetText() end end
+  check(table.concat(rows, " | ") == "0:20 Flame Wave  ·  Scorch on tank Orren | 0:22 Flame Wave  ·  Scorch on Brann", "each wave's own debuff: " .. table.concat(rows, " | "))
+end)
+
 print(("%d checks, %d failed"):format(checks, failures))
 if failures == 0 then print("OK") else os.exit(1) end

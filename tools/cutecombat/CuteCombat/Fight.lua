@@ -592,8 +592,10 @@ local function finish(done, meter)
         end
       end
     end
-    -- (the debuffs: on whom each landed and how many times over, on the line of what put it there: the latest line of
-    -- that ability that began before it, no longer ago than its cast lasts)
+    -- (the debuffs: on whom each landed and how many times over, on the line of what put it there. Where the cast
+    -- itself is known (ct, when it began), its line: the one at that time, or the crowd's line it was counted into.
+    -- Else the latest line of that ability that began before the debuff, no longer ago than its cast lasts; a cast
+    -- that takes time cannot have begun after what it left)
     if res and res.marks and #res.marks > 0 then
       local byK, lens = {}, {}
       for _, l in ipairs(lines) do
@@ -605,8 +607,12 @@ local function finish(done, meter)
       for _, x in ipairs(res.marks) do
         local best
         if x.mk == key then
+          local len = lens[x.k] or 0
           for _, l in ipairs(byK[x.k] or {}) do
-            if l.t <= x.t + 0.5 and x.t - l.t <= (lens[x.k] or 0) + 1.6 and (not best or l.t > best.t) then best = l end
+            local fits
+            if x.ct then fits = l.t <= x.ct + 0.01 and x.ct - l.t <= 1.5
+            else fits = l.t <= x.t + (len > 0 and 0.05 or 0.5) and x.t - l.t <= len + 1.6 end
+            if fits and (not best or l.t > best.t) then best = l end
           end
         end
         if best and not best.who and not best.on then
