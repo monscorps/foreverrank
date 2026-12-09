@@ -168,7 +168,7 @@ local function abilRow(i)
   r.name:SetWidth(RW - 38 - 150)
   r.main = label(r, "GameFontHighlightSmall")
   r.main:SetPoint("TOPLEFT", r.name, "BOTTOMLEFT", 0, -2)
-  r.main:SetWidth(RW - 38)
+  r.main:SetWidth(RW - 38 - 50)
   r.more = label(r, "GameFontDisableSmall")
   r.more:SetPoint("TOPLEFT", r.main, "BOTTOMLEFT", 0, -2)
   r.more:SetWidth(RW - 38 - 50)
@@ -257,6 +257,11 @@ local function paintAbilities(m)
       local mine = P.Ability(m, a)
       r.icon:SetTexture(abilityIcon(a, mine))
       r.name:SetText(mine and mine.label and (mine.label .. "  |cff808080(" .. W.AbilityName(a) .. ")|r") or W.AbilityName(a))
+      local look = not a.id and not a.cands and not (mine and (mine.label or mine.icon)) and a.kind ~= "melee" and K.LookOf(m, a) or nil
+      if look then
+        if K.Has(look.name) then pcall(r.name.SetText, r.name, look.name) end
+        if K.Has(look.tex) then pcall(r.icon.SetTexture, r.icon, look.tex) end
+      end
       local main, more = W.AbilityLines(a, m)
       r.main:SetText(main)
       -- (your note for it leads the small line)
@@ -350,19 +355,23 @@ local function timeRow(i)
   if r then return r end
   r = CreateFrame("Frame", nil, W.timeChild)
   r:SetSize(RW, 22)
-  r:SetPoint("TOPLEFT", 0, -(i - 1) * 24)
   r.at = label(r, "GameFontHighlight", "RIGHT")
-  r.at:SetPoint("LEFT", 0, 0)
+  r.at:SetPoint("TOPLEFT", 0, -5)
   r.at:SetWidth(44)
   r.name = label(r, "GameFontHighlight")
-  r.name:SetPoint("LEFT", 54, 0)
+  r.name:SetPoint("TOPLEFT", 54, -5)
   r.name:SetWidth(RW - 54 - 216)
   r.every = label(r, "GameFontDisableSmall", "RIGHT")
-  r.every:SetPoint("RIGHT", -122, 0)
+  r.every:SetPoint("TOPRIGHT", -122, -6)
   r.every:SetWidth(90)
   r.head = label(r, "GameFontNormal")
-  r.head:SetPoint("LEFT", 0, 0)
+  r.head:SetPoint("TOPLEFT", 0, -5)
   r.head:SetWidth(RW - 80)
+  -- (whom the line is for: a line of its own under the name, only where there is someone)
+  r.aim = label(r, "GameFontHighlightSmall")
+  r.aim:SetPoint("TOPLEFT", 54, -21)
+  r.aim:SetWidth(RW - 54 - 10)
+  r.aim:SetTextColor(0.5, 0.82, 0.78)
   r.remove = button(r, "Remove", 70, function()
     local m = mob()
     if not m then return end
@@ -371,7 +380,7 @@ local function timeRow(i)
     elseif r.line.a then P.SetAbility(m, r.line.a, "off", true) end
     W.Refresh()
   end, "timeline: remove")
-  r.remove:SetPoint("RIGHT", 0, 0)
+  r.remove:SetPoint("TOPRIGHT", 0, 0)
   r.edit = button(r, "Edit", 44, function()
     if r.line.ev then W.EditEvent(r.line.ev) elseif r.line.a then W.EditAbility(r.line.a) end
   end, "timeline: edit")
@@ -405,14 +414,24 @@ local function paintTimeline(m)
   elseif sends and sentAt and sentAt.state == "failed" then v.note:SetText("Version " .. sentAt.ver .. " did not go out: the game refused it. Send it again.")
   elseif sends and sentAt and sentAt.state == "sending" then
     v.note:SetText("Version " .. sentAt.ver .. (K.Share.waiting and " waits: the game takes no addon messages right now." or " is on its way."))
-  elseif sends and sentAt then v.note:SetText("Version " .. sentAt.ver .. " went out " .. K.Clock(K.Now() - sentAt.at) .. " ago.")
+  elseif sends and sentAt then v.note:SetText("Version " .. sentAt.ver .. " went out to your group.")
   elseif sends and K.Settings().autoSend then v.note:SetText("Goes out after a change, at a ready check and to newcomers.")
   else v.note:SetText("") end
+  -- (the list has the editor's room while the editor is shut)
+  W.timeScroll:SetPoint("BOTTOMRIGHT", -22, W.editor:IsShown() and 86 or 0)
   local lines = W.TimelineLines(m)
+  local y = 0
   for i, line in ipairs(lines) do
     local r = timeRow(i)
     r.line = line
     local head = line.head ~= nil
+    local aim = (not head) and P.AimWord(line.aim) or nil
+    r:ClearAllPoints()
+    r:SetPoint("TOPLEFT", 0, -y)
+    r:SetHeight(aim and 36 or 22)
+    y = y + (aim and 38 or 24)
+    r.aim:SetShown(aim ~= nil)
+    r.aim:SetText(aim and ("for " .. aim) or "")
     r.head:SetShown(head); r.at:SetShown(not head); r.name:SetShown(not head); r.every:SetShown(not head)
     local own = not m.shared
     r.remove:SetShown(own and (not head or line.phase ~= nil) and not line.learned)
@@ -422,15 +441,14 @@ local function paintTimeline(m)
     else
       r.at:SetText(line.at and ((line.inPhase and "+" or "") .. K.Clock(line.at)) or "?")
       local act = P.ActionWord(line.act)
-      local aim = P.AimWord(line.aim)
-      r.name:SetText((aim and ("|cff80d0c8" .. aim .. "|r  ") or "") .. (act and (act .. ": ") or "") .. line.name)
+      r.name:SetText((act and (act .. ": ") or "") .. line.name)
       if line.ev then r.name:SetTextColor(1, 0.6, 0.84) else r.name:SetTextColor(1, 1, 1) end
       r.every:SetText(line.every and ("every " .. K.Secs(line.every) .. " s") or (line.loose and "no steady timer" or (line.a and not line.at and "not timed yet" or "once")))
     end
     r:Show()
   end
   for i = #lines + 1, #W.timeRows do W.timeRows[i]:Hide() end
-  W.timeChild:SetHeight(math.max(10, #lines * 24))
+  W.timeChild:SetHeight(math.max(10, y))
 end
 
 -- the editor under the list: a new event, or a new phase
@@ -477,6 +495,7 @@ function W.EditAbility(a)
   e.noteBox:SetText(s and s.note or "")
   e.time:SetText(""); e.every:SetText("")
   e.note:SetText("")
+  e.key = W.key
   e:Show()
   W.Refresh()
   e.name:SetFocus()
@@ -488,6 +507,7 @@ local function showEditor(mode)
   e.draft = { phase = false, act = false, aim = false, how = "time", k = (abilityOptions(m)[1] or {})[1] }
   e.name:SetText(""); e.time:SetText(""); e.every:SetText("")
   e.note:SetText("")
+  e.key = W.key
   e:Show()
   W.Refresh()
   e.name:SetFocus()
@@ -507,6 +527,7 @@ function W.NewEventAt(t, name)
   e.time:SetText(K.Clock(t))
   e.every:SetText("")
   e.note:SetText("")
+  e.key = W.key
   e:Show()
   W.Refresh()
   e.name:SetFocus()
@@ -518,9 +539,11 @@ function W.EditEvent(ev)
   e.mode = "event"
   e.draft = { phase = ev.phase or false, act = ev.act or false, aim = ev.aim or false, how = "time", editing = ev.id }
   e.name:SetText(ev.name or "")
-  e.time:SetText(K.Clock(ev.at))
+  -- (a time that is not whole seconds is shown as it was typed)
+  e.time:SetText(ev.at % 1 == 0 and K.Clock(ev.at) or tostring(ev.at))
   e.every:SetText(ev.every and tostring(ev.every) or "")
   e.note:SetText("")
+  e.key = W.key
   e:Show()
   W.Refresh()
   e.name:SetFocus()
@@ -581,7 +604,9 @@ local function paintEditor(m)
   if event or abil then
     e.phase:SetText(textOf(phaseOptions(m), d.phase))
     e.act:SetText(P.ActionWord(d.act or nil) or "No action")
-    e.aim:SetText("For: " .. (P.AimWord(d.aim or nil) or "Everyone"))
+    -- (three or more in turn do not fit the button: the first and how many follow)
+    local rot = P.Rotation(d.aim or nil)
+    e.aim:SetText("For: " .. ((rot and #rot >= 3 and (rot[1] .. " +" .. (#rot - 1) .. " in turn")) or P.AimWord(d.aim or nil) or "Everyone"))
     -- (an ability has no phase to choose: its buttons start at the left)
     e.act:ClearAllPoints()
     if abil then e.act:SetPoint("TOPLEFT", 0, -38) else e.act:SetPoint("LEFT", e.phase, "RIGHT", 4, 0) end
@@ -717,7 +742,6 @@ local function buildOptions(v)
   local h = label(v, "GameFontNormal"); h:SetPoint("TOPLEFT", 0, y); h:SetText("The overlay in a fight")
   y = y - 22
   row("Show it", WHERE, "where")
-  row("Whose casts", WHO, "who")
   row("Casts at once", ROWS, "rows", 60)
   check("Instant casts too", "instants")
   check("What comes next, for a mob met before", "predict")
@@ -730,7 +754,7 @@ local function buildOptions(v)
   move.Sync = function(self) self:SetText(s().locked and "Move the overlay" or "Lock the overlay") end
   v.items[#v.items + 1] = move
   local sample = button(v, "Show a sample", 110, function() K.Strip.Demo() end, "options: a sample")
-  sample:SetPoint("LEFT", move, "RIGHT", 6, 0)
+  sample:SetPoint("TOPLEFT", 250, y + 48)
   y = y - 10
   h = label(v, "GameFontNormal"); h:SetPoint("TOPLEFT", 0, y); h:SetText("Telling the group's chat (raid leader and assistants only)")
   y = y - 22
@@ -747,8 +771,8 @@ local function buildOptions(v)
   check("Take timelines my group sends me", "takeShared")
   check("Follow a timeline my leader sends over my own", "follow")
   check("Send what my game saw of a boss pull to my raid's leaders", "pool")
-  local got = button(v, "", 230, function() K.Share.ForgetAll(); W.key = nil; W.Refresh() end, "options: forget received timelines")
-  got:SetPoint("TOPLEFT", 250, y + 24)
+  local got = button(v, "", 200, function() K.Share.ForgetAll(); W.key = nil; W.Refresh() end, "options: forget received timelines")
+  got:SetPoint("TOPLEFT", 250, y + 72)
   got.Sync = function(self)
     local n = K.Share.Count()
     self:SetText("Forget " .. n .. " received " .. (n == 1 and "timeline" or "timelines"))
@@ -879,7 +903,7 @@ local function build()
     choose(self, { { 3, "3 s before" }, { 5, "5 s before" }, { 8, "8 s before" }, { 10, "10 s before" } },
       function() return plan().lead end, function(v) plan().lead = v; local m = mob(); if m and not m.shared then P.Touch(m) end end)
   end, "timeline: lead")
-  vt.lead:SetPoint("TOPLEFT", 250, 2)
+  vt.lead:SetPoint("TOPRIGHT", -22, -24)
   vt.addEvent = button(vt, "Add event", 86, function() showEditor("event") end, "timeline: add event")
   vt.addEvent:SetPoint("TOPRIGHT", -112, 2)
   vt.addPhase = button(vt, "Add phase", 86, function() showEditor("phase") end, "timeline: add phase")
@@ -905,6 +929,7 @@ local function build()
   local ts = CreateFrame("ScrollFrame", "CuteCombatTimeline", vt, "UIPanelScrollFrameTemplate")
   ts:SetPoint("TOPLEFT", 0, -66)
   ts:SetPoint("BOTTOMRIGHT", -22, 86)
+  W.timeScroll = ts
   W.timeChild = CreateFrame("Frame", nil, ts)
   W.timeChild:SetSize(RW, 10)
   ts:SetScrollChild(W.timeChild)
@@ -1053,6 +1078,8 @@ function W.Refresh(key)
   local db = K.DB()
   local mobs = sortedMobs()
   if not (W.key and mob()) then W.key = mobs[1] and mobs[1].key or nil end
+  -- (the editor is for the mob it was opened on: another one chosen, by you or by a fight ending, shuts it)
+  if W.editor and W.editor:IsShown() and W.editor.key ~= W.key then W.editor:Hide() end
   for i, m in ipairs(mobs) do
     local r = mobRow(i)
     r.key = m.key
@@ -1105,13 +1132,18 @@ function W.Refresh(key)
   if m.zone then where[#where + 1] = m.sub and (m.zone .. ", " .. m.sub) or m.zone end
   if m.biomes and #m.biomes > 0 then where[#where + 1] = table.concat(m.biomes, ", ") end
   W.where:SetText(table.concat(where, "  ·  "))
+  -- (the game's own damage meter switched off: said here, where the unnamed spells are looked at)
+  if K.Meter.State().on == false then
+    W.where:SetText("|cffff8080The game's damage meter is off: spells stay unnamed. /ccombat meter turns it on.|r")
+  end
   if W.view == "abil" then paintAbilities(m) elseif W.view == "last" then paintLast(m) else paintTimeline(m); paintEditor(m) end
 end
 
 function W.Open(key, view)
   if not W.frame then build() end
   if key then W.key = key end
-  if view == "options" then W.view = "opt" elseif view then W.view = view elseif key and W.view == "opt" then W.view = "abil" end
+  -- (opened plainly it is the log, not the options it was left on)
+  if view == "options" then W.view = "opt" elseif view then W.view = view elseif W.view == "opt" then W.view = "abil" end
   W.frame:Show()
   W.Refresh()
 end

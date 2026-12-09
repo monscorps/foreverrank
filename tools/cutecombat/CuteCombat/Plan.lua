@@ -20,6 +20,9 @@ P.ACTIONS = {
 local WORD = {}
 for _, a in ipairs(P.ACTIONS) do WORD[a[1]] = a[2] end
 function P.ActionWord(key) return key and WORD[key] or nil end
+-- (the overlay's rows are narrow: one word there)
+local SHORT = { group = "Group", stop = "Stop", turn = "Turn", defend = "Defend", kick = "Kick" }
+function P.ShortWord(key) return key and (SHORT[key] or WORD[key]) or nil end
 
 -- who a line of the timeline is for: nobody named (everyone), a role, or one player ("p:Name"). The loud warning is
 -- shown only to those it is for; the others see it dimmed on the overlay. A player whose role the game does not say
@@ -62,7 +65,6 @@ function P.Get(m)
   if type(p.events) ~= "table" then p.events = {} end
   if type(p.phases) ~= "table" then p.phases = {} end
   if type(p.abil) ~= "table" then p.abil = {} end
-  if p.warn == nil then p.warn = true end
   if p.chat == nil then p.chat = false end
   if type(p.lead) ~= "number" then p.lead = 5 end
   return p
@@ -90,7 +92,10 @@ end
 -- you changed after it came is; and tells Share, which sends it on for a leader who asked for that
 ----------------------------------------------------------------------------
 function P.Touch(m)
-  P.Get(m).edited = K.Time and K.Time() or 0
+  local p = P.Get(m)
+  -- (warnings are on from your first change to a timeline, never from a look at it)
+  if p.warn == nil then p.warn = true end
+  p.edited = K.Time and K.Time() or 0
   if K.Share and K.Share.Changed then K.Share.Changed(m) end
 end
 local function nextId(p)
@@ -177,7 +182,7 @@ end
 ----------------------------------------------------------------------------
 function P.NewState() return { last = {}, count = {}, phaseAt = {}, fired = {}, began = {} } end
 -- an ability of the mob was cast at t
-function P.Seen(m, state, a, t)
+function P.Seen(m, state, a, t, now)
   state.last[a] = t
   state.count[a] = (state.count[a] or 0) + 1
   local p = type(m.plan) == "table" and m.plan or nil
@@ -185,6 +190,8 @@ function P.Seen(m, state, a, t)
   for _, ph in ipairs(p.phases or {}) do
     if ph.how == "ability" and ph.k == a.k and not state.phaseAt[ph.id] then
       state.phaseAt[ph.id] = t
+      state.known = state.known or {}
+      state.known[ph.id] = now or t
       state.began[#state.began + 1] = ph
     end
   end
@@ -221,6 +228,7 @@ end
 -- ability: that ability's first use; by adds or boss frames: the first such moment; by hand: where it was begun
 function P.Cuts(m, lines)
   local cuts = {}
+  local used = {}
   for _, ph in ipairs(P.Get(m).phases) do
     local t
     if ph.how == "time" then t = ph.at
@@ -228,7 +236,11 @@ function P.Cuts(m, lines)
       for _, line in ipairs(lines or {}) do
         local hit = (ph.how == "ability" and line.k == ph.k) or (ph.how == "adds" and line.adds) or (ph.how == "frames" and line.frames)
           or (ph.how == "manual" and line.phase == ph.name)
-        if hit then t = line.t break end
+        if hit and not used[line] then
+          t = line.t
+          if ph.how == "adds" or ph.how == "frames" then used[line] = true end
+          break
+        end
       end
     end
     if t then cuts[#cuts + 1] = { t = t, id = ph.id } end
@@ -251,6 +263,15 @@ end
 -- { key, eta, a = ability | ev = event, act, label }. An ability's time: its first-use window until it is seen, then
 -- its last cast plus its usual interval (only while that interval is steady)
 local out = {}
+-- (an ability's rhythm does not change inside a pull: worked out once a pull, not ten times a second)
+local function timerOf(state, gaps)
+  if not gaps then return nil end
+  local memo = state.tm
+  if not memo then memo = {}; state.tm = memo end
+  local tm = memo[gaps]
+  if tm == nil then tm = K.Learn.TimerOf(gaps) or false; memo[gaps] = tm end
+  return tm or nil
+end
 function P.Next(m, state, t, horizon)
   for i = #out, 1, -1 do out[i] = nil end
   horizon = horizon or 30
@@ -270,13 +291,13 @@ function P.Next(m, state, t, horizon)
         if seg then
           -- (in a phase it was seen in before: its rhythm there, counted from the phase's start until it is used)
           if last and last >= curAt then
-            local tm = K.Learn.TimerOf(seg.gaps)
+            local tm = timerOf(state, seg.gaps)
             if tm and tm.regular then eta = last + tm.mid end
           elseif seg.first and seg.first.max - seg.first.min <= 6 then
             eta = curAt + (seg.first.min + seg.first.max) / 2
           end
         elseif last then
-          local tm = K.Learn.Timer(a)
+          local tm = timerOf(state, a.gaps)
           if tm and tm.regular then eta = last + tm.mid end
         elseif not curId and a.first and (a.first.n >= 2 or m.boss) and a.first.max - a.first.min <= 6 then
           eta = (a.first.min + a.first.max) / 2
@@ -298,6 +319,8 @@ function P.Next(m, state, t, horizon)
         n = math.ceil((t - 2 - eta) / ev.every)
         eta = eta + n * ev.every
       end
+      local known = ev.phase and state.known and state.known[ev.phase]
+      if n == 0 and known and eta < known then eta = known end
       if eta - t <= horizon and eta - t >= -2 then
         out[#out + 1] = { key = "e" .. ev.id .. ":" .. n, eta = eta, ev = ev, act = ev.act, label = ev.name, spell = ev.spell, aim = P.AimAt(ev.aim, n) }
       end

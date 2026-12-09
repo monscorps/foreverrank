@@ -25,7 +25,9 @@ local function num(v) return v and tostring(math.floor(v * 10 + 0.5) / 10) or ""
 -- the timeline as text: one record a line, fields apart by ^
 function Sh.Pack(m, author)
   local p = P.Get(m)
-  local out = { table.concat({ "H", "1", m.key, clean(m.name), tostring(p.lead), tostring(p.ver or 1), clean(author or "") }, "^") }
+  -- (the eighth field: when you last changed it by hand; a reader tells a new edit from a re-send by it)
+  local out = { table.concat({ "H", "1", m.key, clean(m.name), tostring(p.lead), tostring(p.ver or 1), clean(author or ""),
+                               tostring(p.edited or 0) }, "^") }
   -- the abilities: those on the timeline, and one a phase begins with even if it is off it
   local needed, index, n = {}, {}, 0
   for _, ph in ipairs(p.phases) do if ph.how == "ability" and ph.k then needed[ph.k] = true end end
@@ -36,7 +38,8 @@ function Sh.Pack(m, author)
       index[a.k] = n
       local s = P.Ability(m, a)
       local tm = K.Learn.Timer(a)
-      local first = a.first and (a.first.n >= 2 or m.boss) and (a.first.min + a.first.max) / 2 or nil
+      -- (a first use that moves from pull to pull is no time to warn by: the same test the author's own client makes)
+      local first = a.first and (a.first.n >= 2 or m.boss) and a.first.max - a.first.min <= 6 and (a.first.min + a.first.max) / 2 or nil
       out[#out + 1] = table.concat({ "A", a.id and tostring(a.id) or "", a.kind, num(a.len), num(first), num(tm and tm.regular and tm.mid or nil),
         s and s.act or "", clean((s and s.label) or (not a.id and K.Learn.Label(a)) or ""), on and "" or "1", clean(a.src or ""),
         clean(s and s.aim or ""), s and s.icon and tostring(s.icon) or "" }, "^")
@@ -70,62 +73,69 @@ function Sh.Pack(m, author)
 end
 -- text back into a timeline a client can run: a stand-in mob whose abilities carry what the author learned of their
 -- timing (first use, interval) and how they are cast, so this client can follow them
+-- (what comes over the wire is somebody else's text: a number is kept only inside its range, which also lets no
+-- nan or inf through; a field's escapes and control characters are blanked; names are cut to a length)
+local function wire(s, lo, hi)
+  local v = tonumber(s)
+  if v and v >= lo and v <= hi then return v end
+  return nil
+end
 function Sh.Unpack(text)
   local m
   local phases = {}
   for line in tostring(text):gmatch("[^\n]+") do
     local f = {}
-    for field in (line .. "^"):gmatch("(.-)%^") do f[#f + 1] = field end
+    for field in (line .. "^"):gmatch("(.-)%^") do f[#f + 1] = (field:gsub("[%c|~]", " ")) end
     if f[1] == "H" and f[2] == "1" and f[3] and f[3] ~= "" then
-      m = { key = f[3], name = f[4] or "?", abil = {}, shared = true, ver = tonumber(f[6]) or 1, author = f[7] ~= "" and f[7] or nil,
-            plan = { events = {}, phases = {}, abil = {}, warn = true, chat = false, lead = tonumber(f[5]) or 5, nextId = 0 } }
-      m.boss = tonumber(f[3]:match("^e:(%d+)$"))
+      m = { key = f[3]:sub(1, 80), name = (f[4] or "?"):sub(1, 80), abil = {}, shared = true, ver = wire(f[6], 1, 2 ^ 31) or 1,
+            author = f[7] and f[7] ~= "" and f[7]:sub(1, 60) or nil, edited = wire(f[8], 1, 2 ^ 40),
+            plan = { events = {}, phases = {}, abil = {}, warn = true, chat = false, lead = wire(f[5], 1, 30) or 5, nextId = 0 } }
+      m.boss = wire(f[3]:match("^e:(%d+)$"), 1, 2 ^ 31)
     elseif m and f[1] == "A" and #m.abil < 40 then
       local kind = f[3]
       if kind == "cast" or kind == "channel" or kind == "instant" then
         local k = #m.abil + 1
-        local first, every = tonumber(f[5]), tonumber(f[6])
-        local a = { k = k, id = tonumber(f[2]), kind = kind, len = tonumber(f[4]), casts = 0, cut = 0, pulls = 0, fps = {}, lives = {},
-                    hitN = 0, hitSum = 0, targets = 0, total = 0, estN = 0, gaps = {}, src = f[10] ~= "" and f[10] or nil }
+        local first, every = wire(f[5], 0, 7200), wire(f[6], 2, 7200)
+        local a = { k = k, id = wire(f[2], 1, 2 ^ 31), kind = kind, len = wire(f[4], 0, 600), casts = 0, cut = 0, pulls = 0, fps = {}, lives = {},
+                    hitN = 0, hitSum = 0, targets = 0, total = 0, estN = 0, gaps = {}, src = f[10] and f[10] ~= "" and f[10]:sub(1, 60) or nil }
         -- (the author's timing, as two agreeing samples: Learn.Timer and Plan.Next read it as learned)
         if first then a.first = { min = first, max = first, n = 2 } end
-        if every and every >= 2 then a.gaps = { every, every } end
+        if every then a.gaps = { every, every } end
         m.abil[k] = a
         local s = {}
         if f[7] ~= "" and P.ActionWord(f[7]) then s.act = f[7] end
         if f[8] and f[8] ~= "" then s.label = f[8]:sub(1, 60) end
         if f[9] == "1" then s.off = true end
-        if f[11] and f[11] ~= "" and P.AimWord(f[11]) then s.aim = f[11] end
-        if f[12] and f[12] ~= "" then s.icon = tonumber(f[12]) or (f[12]:match("^i:%d+$") and f[12]) or nil end
+        if f[11] and f[11] ~= "" and #f[11] <= 120 and P.AimWord(f[11]) then s.aim = f[11] end
+        if f[12] and f[12] ~= "" then s.icon = wire(f[12], 1, 2 ^ 31) or (#f[12] <= 16 and f[12]:match("^i:%d+$") and f[12]) or nil end
         if next(s) then m.plan.abil[k] = s end
       end
     elseif m and f[1] == "F" then
       local how = f[3]
       if how ~= "time" and how ~= "ability" and how ~= "manual" and how ~= "adds" and how ~= "frames" then how = "manual" end
-      local at, k = tonumber(f[4]), tonumber(f[5])
-      if how == "time" and not at then how = "manual" end
+      local at, k = wire(f[4], 0, 7200), wire(f[5], 1, 80)
+      if how == "time" and not (at and at > 0) then how = "manual" end
       if how == "ability" and not (k and m.abil[k]) then how = "manual" end
       m.plan.nextId = m.plan.nextId + 1
       local ph = { id = m.plan.nextId, name = (f[6] or "Phase"):sub(1, 40), how = how, at = at, k = how == "ability" and k or nil }
-      phases[tonumber(f[2]) or 0] = ph
+      phases[wire(f[2], 0, 40) or 0] = ph
       if #m.plan.phases < 8 then m.plan.phases[#m.plan.phases + 1] = ph end
     elseif m and f[1] == "T" then
-      local a, ph = m.abil[tonumber(f[2]) or 0], phases[tonumber(f[3]) or 0]
-      local first, every = tonumber(f[4]), tonumber(f[5])
+      local a, ph = m.abil[wire(f[2], 1, 80) or 0], phases[wire(f[3], 0, 40) or 0]
+      local first, every = wire(f[4], 0, 7200), wire(f[5], 2, 7200)
       if a and ph then
         a.ph = a.ph or {}
-        a.ph[ph.id] = { first = first and { min = first, max = first, n = 2 } or nil, gaps = (every and every >= 2) and { every, every } or {} }
+        a.ph[ph.id] = { first = first and { min = first, max = first, n = 2 } or nil, gaps = every and { every, every } or {} }
       end
     elseif m and f[1] == "E" then
-      local at = tonumber(f[2])
+      local at = wire(f[2], 0, 7200)
       local name = f[6]
-      if at and at >= 0 and at <= 7200 and name and name ~= "" and #m.plan.events < 60 then
+      if at and name and name ~= "" and #m.plan.events < 60 then
         m.plan.nextId = m.plan.nextId + 1
-        local every = tonumber(f[3])
-        local ph = phases[tonumber(f[5]) or 0]
-        m.plan.events[#m.plan.events + 1] = { id = m.plan.nextId, at = at, every = every and every >= 2 and every or nil,
+        local ph = phases[wire(f[5], 0, 40) or 0]
+        m.plan.events[#m.plan.events + 1] = { id = m.plan.nextId, at = at, every = wire(f[3], 2, 7200),
           act = f[4] ~= "" and P.ActionWord(f[4]) and f[4] or nil, phase = ph and ph.id or nil, name = name:sub(1, 60),
-          aim = (f[7] and f[7] ~= "" and P.AimWord(f[7])) and f[7] or nil }
+          aim = (f[7] and f[7] ~= "" and #f[7] <= 120 and P.AimWord(f[7])) and f[7] or nil }
       end
     end
   end
@@ -137,7 +147,9 @@ function Sh.Match(m, rec)
   local found
   for _, a in ipairs(m.abil) do
     if rec.id and a.id == rec.id then return a end
-    local fits = a.kind == rec.kind and (rec.kind == "instant" or (a.len and rec.len and math.abs(a.len - rec.len) <= 0.3))
+    -- (a cast that was cut short has no length: it fits by its kind)
+    local fits = a.kind == rec.kind and (rec.kind == "instant" or (rec.how == "cut" and not rec.len and a.nointr ~= true)
+        or (a.len and rec.len and math.abs(a.len - rec.len) <= 0.3))
       and not (a.src and rec.src and a.src ~= rec.src) and not (rec.id and a.id)
     if fits then
       if found then return nil end
@@ -211,6 +223,12 @@ function Sh.Pump()
     pumpSoon(0.15)
   end
 end
+-- every text of one kind still waiting is let go (a pull's data when that boss is pulled again)
+function Sh.DropKind(kind)
+  local groups = {}
+  for _, q in ipairs(Sh.queue) do if q.msg:sub(1, 1) == kind then groups[q.group] = true end end
+  for g in pairs(groups) do drop(g, false) end
+end
 function Sh.Raw(kind, text, chan, done)
   local n = math.ceil(#text / CHUNK)
   Sh.seq = ((Sh.seq or 0) % 99) + 1
@@ -268,7 +286,11 @@ function Sh.Flush()
   for key in pairs(Sh.dirty) do
     local m = db.mobs[key]
     Sh.dirty[key] = nil
-    if m and P.Has(m) then Sh.Send(m) end
+    -- (one author: a timeline of your own that this client does not itself run, because the one you were sent is the
+    -- newer, is not sent by itself over the author's. The same test Fight.Running makes)
+    local e = m and Sh.Entry(key)
+    local follows = e ~= nil and K.Settings().follow ~= false and not ((P.Get(m).edited or 0) > (e.when or 0))
+    if m and P.Has(m) and not follows then Sh.Send(m) end
   end
 end
 -- (one send for a burst of changes: the last call's wait counts)
@@ -317,7 +339,10 @@ local function received(sender, text)
   end
   if n >= 30 and not d[m.key] and oldK then d[oldK] = nil end
   local had = d[m.key]
-  d[m.key] = { m = m, from = sender, when = K.Time() }
+  -- (when it came counts against a timeline of your own: the newer runs. The same author sending again what they
+  -- have not changed by hand, after a fight that moved a timer or at a ready check, is no newer than it was)
+  local same = had and had.from == sender and m.edited ~= nil and had.stamp == m.edited
+  d[m.key] = { m = m, from = sender, when = same and had.when or K.Time(), stamp = m.edited }
   Sh.stats.got = Sh.stats.got + 1
   -- (said once a timeline, not at every new version of it)
   if not (had and had.from == sender) then
@@ -342,7 +367,8 @@ function Sh:Init()
     if kind == "T" then
       -- (a timeline: never without your say-so; in a raid only from its leader and assistants)
       if not K.Settings().takeShared then return end
-      if chan == "RAID" and not K.LeadsByName(short) then Sh.stats.refused = Sh.stats.refused + 1 return end
+      -- (asked of the roster whatever channel it came by: a raid member may also write to their own party)
+      if K.InRaid() and not K.LeadsByName(short) then Sh.stats.refused = Sh.stats.refused + 1 return end
     elseif kind == "P" then
       -- (what a member's game saw of the last pull: for those who write the timeline, the leader and assistants)
       if not (K.Pool and K.Leads()) then return end
@@ -351,16 +377,19 @@ function Sh:Init()
     end
     local key = kind .. sender .. ":" .. seq
     local part = Sh.parts[key]
-    if not part or part.n ~= n then part = { n = n, got = 0, at = K.Now() }; Sh.parts[key] = part end
-    if not part[i] then part[i] = body; part.got = part.got + 1 end
+    -- (the messages of one text come in order: the first always begins it afresh, a later one is taken only as the
+    -- next in line, so a stale half is never finished by another text with the same number)
+    if i == 1 then part = { n = n, got = 0 }; Sh.parts[key] = part end
+    if not part or part.n ~= n or part.got ~= i - 1 then Sh.parts[key] = nil return end
+    part[i] = body; part.got = i; part.at = K.Now()
     if part.got == n then
       Sh.parts[key] = nil
       local all = {}
       for j = 1, n do all[j] = part[j] end
       if kind == "P" then K.Pool.Receive(short, table.concat(all)) else received(short, table.concat(all)) end
     end
-    -- (a message that never completed is let go after a minute)
-    for k, p in pairs(Sh.parts) do if K.Now() - p.at > 60 then Sh.parts[k] = nil end end
+    -- (one that never completed is let go once its sender has given it up: a text may wait out a fight for five minutes)
+    for k, p in pairs(Sh.parts) do if K.Now() - p.at > 330 then Sh.parts[k] = nil end end
   end, "share: a message")
   -- by itself: before the pull everyone has the newest; a newcomer gets what was sent last
   K.On("READY_CHECK", function()

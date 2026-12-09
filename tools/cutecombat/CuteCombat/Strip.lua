@@ -42,8 +42,10 @@ local function build()
   f:SetScript("OnDragStart", function(self) if not K.Settings().locked then self:StartMoving() end end)
   f:SetScript("OnDragStop", function(self)
     self:StopMovingOrSizing()
-    local point, _, _, x, y = self:GetPoint(1)
-    K.Settings().pos = { point, x, y }
+    -- (kept by its top left corner, and put back by it at once: rows come and go under the title, which stays put)
+    local left, top = self:GetLeft(), self:GetTop()
+    if type(left) == "number" and type(top) == "number" then K.Settings().pos = { "TOPLEFT", left, top, 2 } end
+    S.Place()
   end)
   f:SetScript("OnMouseUp", K.Safe(function()
     if S.over and S.overKey and K.Window then K.Window.Open(S.overKey) end
@@ -64,8 +66,12 @@ local function build()
     r.icon:SetSize(ROW - 4, ROW - 4)
     r.icon:SetPoint("LEFT", 2, 0)
     r.icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+    -- (a line to come whose name is one the game showed, a secret: its action word has a text of its own before it)
+    r.act = text(r, 11)
+    r.act:SetPoint("LEFT", r.icon, "RIGHT", 4, 1)
+    r.act:SetTextColor(1, 0.6, 0.84)
     r.name = text(r, 11)
-    r.name:SetPoint("LEFT", r.icon, "RIGHT", 4, 1)
+    r.name:SetPoint("LEFT", r.act, "RIGHT", 0, 0)
     r.name:SetWidth(WIDTH - ROW - 70)
     r.count = text(r, 10, "RIGHT")
     r.count:SetPoint("RIGHT", -40, 1)
@@ -74,6 +80,13 @@ local function build()
     r.when = text(r, 10, "RIGHT")
     r.when:SetPoint("RIGHT", -3, 1)
     r.when:SetWidth(36)
+    -- (this cast is aimed at you: shown by the game's own answer, Core's ShowIf)
+    r.you = text(r, 9, "RIGHT")
+    r.you:SetPoint("RIGHT", -40, 1)
+    r.you:SetWidth(26)
+    r.you:SetText("YOU")
+    r.you:SetTextColor(1, 0.3, 0.3)
+    r.you:SetAlpha(0)
     r.bar = r:CreateTexture(nil, "ARTWORK")
     r.bar:SetHeight(2)
     r.bar:SetPoint("BOTTOMLEFT", ROW + 2, 0)
@@ -94,11 +107,23 @@ end
 function S.Place()
   local f, s = S.frame, K.Settings()
   if not f then return end
+  f:SetScale(s.scale or 1)
   f:ClearAllPoints()
   local p = s.pos
-  if type(p) == "table" and type(p[1]) == "string" then f:SetPoint(p[1], UIParent, p[1], p[2] or 0, p[3] or 0)
-  else f:SetPoint("LEFT", UIParent, "LEFT", 40, 60) end
-  f:SetScale(s.scale or 1)
+  if type(p) == "table" and p[4] == 2 and type(p[2]) == "number" and type(p[3]) == "number" then
+    f:SetPoint("TOPLEFT", UIParent, "BOTTOMLEFT", p[2], p[3])
+  elseif type(p) == "table" and type(p[1]) == "string" then
+    -- (a place kept by an older version, by the frame's middle: put there once more, then kept by its corner)
+    f:SetPoint(p[1], UIParent, p[1], p[2] or 0, p[3] or 0)
+    local left, top = f.GetLeft and f:GetLeft(), f.GetTop and f:GetTop()
+    if type(left) == "number" and type(top) == "number" then
+      s.pos = { "TOPLEFT", left, top, 2 }
+      f:ClearAllPoints()
+      f:SetPoint("TOPLEFT", UIParent, "BOTTOMLEFT", left, top)
+    end
+  else
+    f:SetPoint("TOPLEFT", UIParent, "LEFT", 40, 68)
+  end
 end
 
 -- does the overlay show in this fight: the "Show it" choice (always, in dungeons and raids, boss fights only, never)
@@ -130,7 +155,9 @@ function S.Cast(rec, unit, spellID)
   if not S.frame or not S.on then return end
   local s = K.Settings()
   local mine = own(unit)
-  if s.who ~= "all" and not (mine or matters(unit)) then return end
+  -- (a cast of a mob that is neither yours nor strong is shown while there is room, one row for its kind: it never
+  -- takes a row from a cast that matters, and is the first to give its own up)
+  local weak = not (mine or matters(unit))
   if rec.kind == "instant" and not s.instants and not unit:find("^boss%d") then return end
   local e = entryOf(rec)
   if not e then
@@ -146,12 +173,20 @@ function S.Cast(rec, unit, spellID)
         end
       end
     end
-    e = { rec = rec, key = key, n = 1, recs = key and { [rec] = true } or nil }
+    if weak and #S.list >= maxRows() then
+      local done
+      for i = #S.list, 1, -1 do if S.list[i].goAt then done = i break end end
+      if not done then return end
+    end
+    e = { rec = rec, key = key, n = 1, recs = key and { [rec] = true } or nil, weak = weak or nil }
     table.insert(S.list, 1, e)
-    -- (over the limit: a finished one goes first, else the oldest)
+    -- (over the limit: a finished one goes first, then one that does not matter, else the oldest)
     while #S.list > maxRows() do
       local drop
       for i = #S.list, 1, -1 do if S.list[i].goAt then drop = i break end end
+      if not drop then
+        for i = #S.list, 1, -1 do if S.list[i].weak and S.list[i] ~= e then drop = i break end end
+      end
       table.remove(S.list, drop or #S.list)
     end
     e.len = K.Fight.Expect(rec)
@@ -159,8 +194,11 @@ function S.Cast(rec, unit, spellID)
     e.len = K.Fight.Expect(rec)
   end
   local name, tex, ok
+  -- (what the game shows for it: Watch read it as the cast began)
+  local look = K.Watch.look[rec]
+  if look then name, tex = look.name, look.tex end
   local info = rec.kind == "cast" and UnitCastingInfo or rec.kind == "channel" and UnitChannelInfo or nil
-  if type(info) == "function" then
+  if not has(name) and type(info) == "function" then
     local a, _, c
     ok, a, _, c = pcall(info, unit)
     if ok then name, tex = a, c end
@@ -185,21 +223,39 @@ function S.Close(rec)
   if e.recs then
     e.recs[rec] = nil
     e.n = e.n - 1
-    if e.n > 0 then return end
+    if e.n > 0 then
+      -- (the row's clock was this cast's: it goes on with the oldest one still being cast)
+      if e.rec == rec then
+        local nxt
+        for r2 in pairs(e.recs) do if not nxt or r2.at < nxt.at then nxt = r2 end end
+        if nxt then e.rec, e.len = nxt, K.Fight.Expect(nxt) end
+      end
+      return
+    end
     e.n = 1
   end
   e.rec = rec
   e.goAt = K.Now() + (rec.how == "cut" and STAY_CUT or STAY)
 end
 
+-- (a cast already under way as the overlay comes on, the one that began the pull: it has its row too)
+local function adopt()
+  if not S.on then return end
+  for unit, rec in pairs(K.Watch.open) do
+    if not rec.atEnd and not entryOf(rec) then S.Cast(rec, unit, nil) end
+  end
+end
 function S.Start()
   for i = #S.list, 1, -1 do S.list[i] = nil end
   S.over, S.overKey, S.hideAt, S.phase = nil, nil, nil, nil
   S.on = wanted(K.Fight.cur)
+  adopt()
   S.Refresh()
 end
 function S.Recheck()
+  local was = S.on
   S.on = wanted(K.Fight.cur)
+  if not was then adopt() end
   S.Refresh()
 end
 function S.Phase(name) S.phase = name end
@@ -253,7 +309,7 @@ function S.Paint()
     S.demo, demo = nil, nil
     for i = #S.list, 1, -1 do S.list[i] = nil end
     for i = #S.next, 1, -1 do S.next[i] = nil end
-    if not cur then S.Refresh() end
+    S.Refresh()
     if not f:IsShown() then return end
   end
   local fighting = (cur ~= nil and S.on) or demo ~= nil
@@ -270,11 +326,17 @@ function S.Paint()
     if now >= nextAt or m ~= nextM then
       nextAt, nextM = now + 0.5, m
       for i = #S.next, 1, -1 do S.next[i] = nil end
-      if m and s.predict then
+      -- (lines for what is to come are the addon's own reckoning, not something the game shows: only where they were
+      -- asked for or are worth it: a boss, an elite or a rare, a timeline of yours or one you were sent. An ordinary
+      -- mob's overlay is what it casts, nothing else)
+      local worth = m and (cur.encounter ~= nil or m.shared or m.boss or STRONG[m.class or ""] or K.Plan.Has(m))
+      if worth and s.predict then
         for i, it in ipairs(K.Plan.Next(m, state, now - cur.start, 20)) do
           if i > NEXTS then break end
           local spell = (it.a and it.a.id) or it.spell
-          S.next[i] = { eta = it.eta, act = K.Plan.ActionWord(it.act), mine = K.Plan.ForMe(it.aim, K.Me()),
+          -- (an ability with no name of its own: what the game's cast bar called it, drawn)
+          local look = it.a and not it.label and not it.a.id and not it.a.cands and K.LookOf(m, it.a) or nil
+          S.next[i] = { eta = it.eta, act = K.Plan.ShortWord(it.act), mine = K.Plan.ForMe(it.aim, K.Me()), look = look,
                         label = it.label or (it.a and K.Learn.Name(it.a)) or (spell and C_Spell and K.Ask(C_Spell.GetSpellName, spell)) or "?",
                         tex = (it.icon and K.Window and K.Window.IconOf(it.icon)) or (spell and C_Spell and K.Ask(C_Spell.GetSpellTexture, spell)) or nil }
         end
@@ -294,8 +356,17 @@ function S.Paint()
       used = used + 1
       local r = S.rows[used]
       r.entry = nil
-      r.icon:SetTexture(n.tex or QUESTION)
-      r.name:SetText(n.act and (n.act .. ": " .. n.label) or n.label)
+      local look = n.look
+      if not (look and has(look.tex) and not n.tex and pcall(r.icon.SetTexture, r.icon, look.tex)) then r.icon:SetTexture(n.tex or QUESTION) end
+      if look and has(look.name) and pcall(r.name.SetText, r.name, look.name) then
+        put(r.act, n.act and (n.act .. ": ") or "")
+      else
+        put(r.act, "")
+        r.name:SetText(n.act and (n.act .. ": " .. n.label) or n.label)
+      end
+      -- (a line to come has no count: its words have that room too)
+      r.name:SetWidth(WIDTH - ROW - 46)
+      r.you:SetAlpha(0)
       local c = COLOR.next
       r.name:SetTextColor(c[1], c[2], c[3])
       local left = n.eta - t
@@ -318,6 +389,7 @@ function S.Paint()
       local rec = e.rec
       if r.entry ~= e or e.dirty then
         r.entry, e.dirty = e, nil
+        put(r.act, "")
         -- (secrets go straight to the widgets; a refused call leaves the question mark and the kind's word)
         if not (has(e.tex) and pcall(r.icon.SetTexture, r.icon, e.tex)) then r.icon:SetTexture(QUESTION) end
         if not (has(e.name) and pcall(r.name.SetText, r.name, e.name)) then
@@ -328,6 +400,9 @@ function S.Paint()
         if cut then r.name:SetTextColor(c[1], c[2], c[3]) else r.name:SetTextColor(0.96, 0.96, 0.96) end
         r.bar:SetColorTexture(c[1], c[2], c[3], 0.9)
         put(r.count, e.n > 1 and ("x" .. e.n) or "")
+        r.name:SetWidth(WIDTH - ROW - 70)
+        -- (aimed at you: your own target's, a boss's; a crowd's row is many casts and says nothing)
+        if e.recs or e.goAt or not K.Warn then r.you:SetAlpha(0) else K.ShowIf(r.you, K.Warn.You(rec)) end
       end
       local full = WIDTH - ROW - 5
       if e.goAt then

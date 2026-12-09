@@ -334,3 +334,39 @@ no cast explains ("Fire hit 8 of you for ~305, 5 times over 8 s, no cast seen").
   the line comes (an event's n-th time, an ability's n-th cast of the pull): Plan.AimAt. In the editor's For menu,
   under the single choices, the group's members can be ticked in the order they take it. Chat names whose turn it
   is; the timeline's row reads "Orren > Brann". It travels as any aim.
+
+## 0.5.0 (2026-12-09): what the owner met in play, and the logic review
+
+The owner played 0.4.0 and reported, in their words: "it only tracked the caster yet I pulled 3-4 different mobs";
+"it didnt even show caster casting before a long delay"; "seems to be also creating its own casts instead of using
+what is there"; "bunch of mobs pulled individually was not recorded as mobs all just in bloodsail mage and running
+out of combat lost the whole 3 min fight"; "resisted spells seems to be ignored?"; "the menus are almost now
+confusing"; "the timeline building makes 0 sense ... even buttons overlap". Each was reproduced on 0.4.0 in the mock
+first and is kept as a scenario at the end of harness.lua.
+
+- **Every mob of a fight has its entry, with or without the game's meter.** Watch.Sweep (fight start, then once a
+  second) registers each attackable unit in combat that has one of the group on its threat list. With the meter
+  silent a lone mob's swings are its own (Melee.Lone); several mobs' swings are kept as theirs together (`a.share`).
+  The meter is a setting of the game (Options, Advanced, Enable Damage Meter; CVar `damageMeterEnabled`): `/ccombat
+  meter` turns it on, the window and one chat line a session say when it is off.
+- **No fight is dropped.** A fight in which no creature could be named is kept under "Unnamed creatures, <place>";
+  names are asked again after the fight for tokens that are still the same unit (a generation per token). Nothing in
+  the end of a fight may throw: the meter read and each step after the learning run on their own, an error is kept
+  (also in the saved data) and said once. A boss fight the game never ends (4 of 579 on the owner's client) is over
+  after ten seconds out of combat with no boss frame.
+- **The overlay shows what is cast.** A cast of an ordinary mob that is not the target shows while there is room,
+  never takes a row from a cast that matters and gives its own up first; the cast that began the pull has its row;
+  predicted lines only for bosses, elites, rares and mobs with a timeline. The "Whose casts" choice is gone.
+- **The game's own names.** The cast bar's name and icon (secrets) are kept per cast and drawn for abilities the
+  meter did not name (`K.looks`, this session only). An instant used during a cast is recorded at its own time; an
+  instant that hit nobody no longer joins the ones that did damage.
+- **Outcomes of nothing count.** A resist, a full absorb, an immune, a miss beside a cast that hit nobody is that
+  cast's outcome (`a.none`, `a.noneHow`): "never landed: resisted 4x".
+- **The logic review's 31 confirmed defects** (timers from ticks, cut casts never seen by the timeline, phantom
+  abilities, one author not kept, chunk reassembly, crafted messages, two warnings at once, the editor writing into
+  another mob, the overlay's anchor, the 10 Hz clock's garbage, a look turning warnings on, ...) are fixed; ten are
+  kept as scenarios.
+- Also: "On you:" for a cast aimed at you, shown by the game from an answer the addon never reads
+  (PlayerIsSpellTarget, SetAlphaFromBoolean); chat lines stop for the session once the game blocks one.
+- The harness lays the window out (`layoutProblems`). The window itself is the same as 0.4.0 but for the overlaps:
+  its redesign as one list is next. Parked: tools/cutecombat/parked/Signals.lua.

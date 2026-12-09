@@ -19,9 +19,16 @@ L.NewAbility = newAbility
 -- marks. So a mob that only meleed, and a spell no cast could be tied to, are still on the card
 local function addSpell(m, s)
   local a
+  local loose, rows = nil, 0
   for _, x in ipairs(m.abil) do
-    if x.id == s.id and (not x.src or not s.mob or x.src == s.mob) then a = x end
+    -- (melee met before the meter ever named it has no spell yet: the meter's melee is that entry)
+    if x.id == s.id or (s.melee and x.kind == "melee" and not x.id) then
+      rows = rows + 1
+      if s.mob and x.src == s.mob then a = x
+      elseif not x.src or not s.mob then loose = x end
+    end
   end
+  if not a and loose and (rows == 1 or not s.mob) then a = loose end
   local isNew = not a
   if not a then
     a = newAbility(m, (s.melee and "melee") or ((s.cast or 0) > 0 and "cast") or "nocast")
@@ -29,6 +36,7 @@ local function addSpell(m, s)
     if (s.cast or 0) > 0 then a.len = s.cast end
     m.abil[#m.abil + 1] = a
   end
+  a.id = a.id or s.id
   a.name = s.name or a.name
   a.src = s.mob or a.src
   a.total = a.total + (s.total or 0)
@@ -55,11 +63,29 @@ local function mergeAbility(into, a)
     if not f then into.first = a.first
     else f.min, f.max, f.n = math.min(f.min, a.first.min), math.max(f.max, a.first.max), f.n + a.first.n end
   end
+  if a.none then
+    into.none = (into.none or 0) + a.none
+    into.noneHow = into.noneHow or {}
+    for how, n in pairs(a.noneHow or {}) do into.noneHow[how] = (into.noneHow[how] or 0) + n end
+  end
   -- (a second pattern of one spell: its other kind and length are kept for the card)
   if a.len and into.len and a.len ~= into.len then into.len2 = a.len end
   into.school = into.school or a.school
 end
 
+local function rekey(m, from, to)
+  local p = type(m.plan) == "table" and m.plan or nil
+  if p then
+    if type(p.abil) == "table" and p.abil[from.k] then p.abil[to.k] = p.abil[to.k] or p.abil[from.k]; p.abil[from.k] = nil end
+    for _, ph in ipairs(type(p.phases) == "table" and p.phases or {}) do if ph.k == from.k then ph.k = to.k end end
+  end
+  if type(m.lastPull) == "table" then
+    for _, line in ipairs(m.lastPull.lines) do if line.k == from.k then line.k = to.k end end
+  end
+end
+local function moveTimes(from, to)
+  if from._t then to._t = to._t or {}; for _, t in ipairs(from._t) do to._t[#to._t + 1] = t end; to._cuts = from._cuts end
+end
 -- "A or B" settled over pulls: the spell whose damage per cast stays steady from pull to pull is the one
 local function settle(a)
   if not a.cands or not a.amb or #a.amb < 3 then return end
@@ -115,6 +141,21 @@ function L.Times(a, times, cuts, noFirst)
     prevT, prevSeg = t, id
   end
 end
+function L.Like(m, kind, len, src)
+  local found
+  for _, a in ipairs(m.abil) do
+    local same
+    if a.kind ~= kind or (a.src and src and a.src ~= src) then same = false
+    elseif kind == "instant" then same = true
+    elseif len == nil then same = a.len ~= nil and a.nointr ~= true
+    else same = a.len ~= nil and math.abs(a.len - len) <= 0.3 end
+    if same then
+      if found then return nil end
+      found = a
+    end
+  end
+  return found
+end
 local function addGroup(m, g, cuts)
   local byId, byFp
   local from = g.mob or g.src
@@ -133,12 +174,39 @@ local function addGroup(m, g, cuts)
     for _, a in ipairs(m.abil) do if a.id == g.id and not a.src then byId = a end end
     g.noSrc = true
   end
+  if byId and byFp and byId ~= byFp and byFp.id and byFp.id ~= g.id then byFp = nil end
   if byId and byFp and byId ~= byFp then
     mergeAbility(byId, byFp)
+    rekey(m, byFp, byId)
+    moveTimes(byFp, byId)
     for i, a in ipairs(m.abil) do if a == byFp then table.remove(m.abil, i) break end end
     byFp = nil
   end
   local a = byId or byFp
+  -- (a channel seen once this pull, shorter than the one channel this caster is known for: that channel, cut short)
+  local short
+  if not a and g.kind == "channel" and not g.id and g.n == 1 and g.len then
+    local found, many
+    for _, x in ipairs(m.abil) do
+      if x.kind == "channel" and x.len and x.len > g.len and (not x.src or not from or x.src == from) and x.casts >= 2 then
+        if found then many = true end
+        found = x
+      end
+    end
+    if found and not many then a, short = found, true end
+  end
+  if not a and not g.id and not g.cands and g.kind ~= "nocast" and g.kind ~= "melee" and (g.sum <= 0 or not g.src or not g.len)
+     and not (g.kind == "instant" and g.sum <= 0) then
+    a = L.Like(m, g.kind, g.len, g.src)
+  end
+  -- (casts that never finished and belong to nothing known: not an ability of their own)
+  if not a and (g.kind == "cast" or g.kind == "channel") and not g.len then
+    -- (only when it could be one of several known casts, or the fight simply ended on it: a cast that is cut every
+    -- time and is the mob's only one keeps its row, "Cast: interrupted 6x")
+    local sized = false
+    for _, x in ipairs(m.abil) do if x.kind == g.kind and x.len then sized = true end end
+    if sized or g.cut == 0 then g.unplaced = true return false end
+  end
   local isNew = not a
   if not a then a = newAbility(m, g.kind); m.abil[#m.abil + 1] = a end
   -- (known from the meter alone until now: how it is cast is known from here on)
@@ -147,11 +215,12 @@ local function addGroup(m, g, cuts)
     -- (named now: any other entry that already holds this spell takes this one in)
     a.id, a.cands, a.amb = g.id, nil, nil
   end
-  a.fps[g.key] = true
-  if g.live then a.lives[g.live] = true end
+  if not short then a.fps[g.key] = true end
+  if g.live and not short then a.lives[g.live] = true end
   a.name = g.name or a.name
   if not g.noSrc then a.src = g.src or g.mob or a.src end
-  if a.len and g.len and a.len ~= g.len then a.len2 = g.len end
+  if short then a.cut = a.cut + g.n end
+  if a.len and g.len and a.len ~= g.len and not short then a.len2 = g.len end
   a.len = a.len or g.len
   if g.nointr ~= nil then a.nointr = g.nointr end
   a.school = g.school or a.school
@@ -161,11 +230,27 @@ local function addGroup(m, g, cuts)
   if g.kind == "nocast" then a.ticks = (a.ticks or 0) + g.n else a.casts = a.casts + g.n end
   a.cut = a.cut + g.cut
   if a.pullStamp ~= m.pulls then a.pullStamp = m.pulls; a.pulls = a.pulls + 1 end
-  L.Times(a, g.times, g.kind ~= "melee" and cuts or nil, g.kind == "melee")
+  if g.kind == "nocast" then
+    if a.casts == 0 then L.Times(a, g.times, cuts) end
+  else
+    if a.casts == g.n and (a.ticks or 0) > 0 then a.first, a.gaps, a.ph = nil, {}, nil end
+    if g.kind == "melee" then L.Times(a, g.times, nil, true)
+    else
+      a._t = a._t or {}
+      for _, t in ipairs(g.times) do a._t[#a._t + 1] = t end
+      a._cuts = cuts or false
+    end
+  end
   a.hitN, a.hitSum = a.hitN + g.hitN, a.hitSum + g.hitSum
   if g.hitMin and (not a.hitMin or g.hitMin < a.hitMin) then a.hitMin = g.hitMin end
   if g.hitMax and (not a.hitMax or g.hitMax > a.hitMax) then a.hitMax = g.hitMax end
   a.targets = math.max(a.targets, g.targets or 0, g.mtargets or 0)
+  -- (the times it did nothing to its target, by kind: resisted, absorbed, missed...)
+  if g.none and g.none > 0 then
+    a.none = (a.none or 0) + g.none
+    a.noneHow = a.noneHow or {}
+    for how, n in pairs(g.noneHow or {}) do a.noneHow[how] = (a.noneHow[how] or 0) + n end
+  end
   if g.id then a.estN = a.estN + g.n end
   if g.cands and not a.id then
     a.cands = g.cands
@@ -178,6 +263,8 @@ local function addGroup(m, g, cuts)
       for i, o in ipairs(m.abil) do
         if o ~= a and o.id == a.id then
           mergeAbility(o, a)
+          rekey(m, a, o)
+          moveTimes(a, o)
           for j, x in ipairs(m.abil) do if x == a then table.remove(m.abil, j) break end end
           a = o
           break
@@ -201,9 +288,22 @@ function L.Fight(db, fight, groups, left, spells)
   for _, g in ipairs(groups) do seen(g.mob) end
   for _, s in ipairs(spells) do seen(s.mob) end
   local enc = fight.encounter
-  if not enc and count == 0 then return nil end
+  -- creatures that fought with no name this client could read (the game hides who a unit is in some fights, and a
+  -- mob may die before it is ever named): what they did is kept under one entry for the place, never thrown away, and
+  -- never filed under the one creature that did have a name
+  local unnamed = (fight.unnamed or 0) > 0
+  if not enc then
+    for _, g in ipairs(groups) do
+      if (g.kind == "cast" or g.kind == "channel" or g.kind == "instant") and not (g.mob or g.src) then unnamed = true end
+    end
+  end
+  local placeholder
+  if not enc and (count == 0 or unnamed) then
+    if count == 0 and #groups == 0 and #spells == 0 then return nil end
+    placeholder = "Unnamed creatures" .. ((fight.sub or fight.zone) and (", " .. (fight.sub or fight.zone)) or "")
+  end
   local only
-  if count == 1 then only = next(names) end
+  if count == 1 and not unnamed then only = next(names) end
 
   local touched, order, result = {}, {}, { keys = {}, new = 0, unplaced = 0 }
   local function mob(name)
@@ -214,6 +314,7 @@ function L.Fight(db, fight, groups, left, spells)
     if not m then m = { key = key, abil = {}, pulls = 0, secs = 0 }; db.mobs[key] = m end
     m.name = enc and enc.name or name
     m.boss = enc and enc.id or nil
+    if name == placeholder then m.unnamed = true end
     local info = not enc and fight.mobs and fight.mobs[name] or nil
     if info then
       m.ctype, m.class, m.level, m.cid = info.ctype or m.ctype, info.class or m.class, info.level or m.level, info.cid or m.cid
@@ -227,31 +328,88 @@ function L.Fight(db, fight, groups, left, spells)
     order[#order + 1] = key
     return m
   end
+  -- (a boss fight always has its entry, whatever was seen of it)
+  if enc then mob(enc.name) end
+  local casted = {}
   -- the meter first: every spell of every mob, cast seen or not
   for _, s in ipairs(spells) do
-    local who = enc and enc.name or s.mob or only
+    local who = enc and enc.name or s.mob or only or placeholder
     if who and addSpell(mob(who), s) then result.new = result.new + 1 end
   end
   -- then what was timed: its casts, rhythm and hits, onto the spell it was named as (or kept unnamed)
   for _, g in ipairs(groups) do
-    local who = enc and enc.name or g.mob or g.src or only
+    local who = enc and enc.name or g.mob or g.src or only or placeholder
     -- (swings are split by who was hit, below: the pooled group is nobody's)
     if g.shared or g.kind == "melee" then who = nil end
     if who then
       local m = mob(who)
       if addGroup(m, g, m.key == fight.cutsKey and fight.cuts or nil) then result.new = result.new + 1 end
+      if g.unplaced then result.unplaced = result.unplaced + 1 end
+      if g.kind ~= "nocast" then casted[m.key] = true end
+      g.mobKey = m.key
     elseif not g.shared and g.kind ~= "melee" then
       result.unplaced = result.unplaced + 1
     end
   end
-  -- each creature's own swings, where they could be told (fight.melee = Melee.Split's): the hit sizes, the swing time,
-  -- crits, crushes, how often a swing is avoided
+  for _, key in ipairs(order) do
+    for _, a in ipairs(touched[key].abil) do
+      if a._t then
+        table.sort(a._t)
+        L.Times(a, a._t, a._cuts or nil)
+        a._t, a._cuts = nil, nil
+      end
+    end
+  end
+  -- every creature that was in the fight has its card, cast or no cast: who it is, that it was met. (After the ones
+  -- that did something, so the card a fight opens on is one with something on it)
+  if not enc then
+    local rest = {}
+    for n in pairs(fight.mobs or {}) do if not touched["n:" .. n] then rest[#rest + 1] = n end end
+    table.sort(rest)
+    for _, n in ipairs(rest) do mob(n) end
+    -- (a fight in which nobody had a name still happened)
+    if count == 0 and placeholder then mob(placeholder) end
+  end
+  -- (melee the game's meter did not name: the entry for it is made here)
+  local function meleeOf(m, creature, make)
+    for _, a in ipairs(m.abil) do
+      if a.kind == "melee" and (not a.src or not creature or a.src == creature) then return a end
+    end
+    if not make then return nil end
+    local a = newAbility(m, "melee")
+    a.school, a.pulls, a.pullStamp = 1, 1, m.pulls
+    if enc and creature then a.src = creature end
+    m.abil[#m.abil + 1] = a
+    result.new = result.new + 1
+    return a
+  end
+  -- swings that could not be told apart between the creatures of the fight: kept on each one that cast nothing, as
+  -- theirs together, until a fight tells that creature's own
+  local sh = fight.meleeShared
+  if sh and sh.n > 0 then
+    for _, key in ipairs(order) do
+      local m = touched[key]
+      if enc or not casted[key] then
+        local a = meleeOf(m, nil, true)
+        if not (a.mel and a.mel.n > 0) and a.total <= 0 then
+          local s = a.share
+          if not s then s = { n = 0, sum = 0, pulls = 0 }; a.share = s end
+          s.n, s.sum, s.pulls, s.mobs = s.n + sh.n, s.sum + sh.sum, s.pulls + 1, sh.mobs
+          if sh.min and (not s.min or sh.min < s.min) then s.min = sh.min end
+          if sh.max and (not s.max or sh.max > s.max) then s.max = sh.max end
+        end
+      end
+    end
+  end
+  -- each creature's own swings, where they could be told (fight.melee = Melee.Split's, or Melee.Lone's for the one
+  -- creature of a fight): the hit sizes, the swing time, crits, crushes, how often a swing is avoided
   for creature, d in pairs(fight.melee or {}) do
     local who = enc and enc.name or creature
     local m = touched[enc and ("e:" .. enc.id) or ("n:" .. who)]
     if m then
-      for _, a in ipairs(m.abil) do
+      for _, a in ipairs({ meleeOf(m, creature, fight.meleeOwn) }) do
         if a.kind == "melee" and (not a.src or a.src == creature) then
+          a.share = nil
           local mel = a.mel
           if not mel then mel = { n = 0, sum = 0, crit = 0, crush = 0, gaps = {}, miss = 0, dodge = 0, parry = 0, block = 0, pulls = 0 }; a.mel = mel end
           mel.n, mel.sum = mel.n + d.n, mel.sum + d.sum
@@ -354,6 +512,15 @@ local function describeMelee(a, m)
   local parts = {}
   local mel = a.mel
   if not (mel and mel.n > 0) then
+    -- (swings seen, but not whose: the creatures of that pull together)
+    local sh = a.share
+    if sh and sh.n > 0 and a.total <= 0 then
+      parts[#parts + 1] = "hits " .. K.Amount(sh.sum / sh.n) .. ((sh.max - sh.min >= 1) and (" (" .. K.Amount(sh.min) .. "-" .. K.Amount(sh.max) .. ")") or "")
+      parts[#parts + 1] = K.School(1)
+      parts[#parts + 1] = (sh.mobs or 0) >= 2 and ("the " .. sh.mobs .. " creatures of that pull together: whose swing was whose is not known")
+        or "whose swings these were is not known"
+      return parts
+    end
     if a.total > 0 then parts[#parts + 1] = "~" .. K.Amount(a.total / math.max(1, a.seenIn or a.pulls or 1)) .. " a fight" end
     parts[#parts + 1] = "no hit-by-hit detail yet: its swings shared a target with another's"
     return parts
@@ -373,14 +540,28 @@ local function describeMelee(a, m)
   parts[#parts + 1] = "from " .. mel.n .. " swings"
   return parts
 end
+-- how often it did nothing to its target, in the card's words: "resisted 4x", "resisted 3x, absorbed 1x"
+local NONE_WORD = { RESIST = "resisted", ABSORB = "absorbed", IMMUNE = "immune", REFLECT = "reflected", DEFLECT = "deflected",
+  EVADE = "evaded", MISS = "missed", DODGE = "dodged", PARRY = "parried", BLOCK = "blocked" }
+function L.NoneWords(a)
+  if not (a.none and a.none > 0) then return nil end
+  local list = {}
+  for how, n in pairs(a.noneHow or {}) do list[#list + 1] = { how = how, n = n } end
+  table.sort(list, function(x, y) if x.n ~= y.n then return x.n > y.n end return x.how < y.how end)
+  local out = {}
+  for i, e in ipairs(list) do if i <= 2 then out[#out + 1] = (NONE_WORD[e.how] or "avoided") .. " " .. e.n .. "x" end end
+  return #out > 0 and table.concat(out, ", ") or nil
+end
 function L.Describe(a, m)
   if a.kind == "melee" then return describeMelee(a, m) end
   local parts = {}
   local d = L.Damage(a)
+  local none = L.NoneWords(a)
   if d then
     if d.lo and d.hi and d.hi - d.lo >= 1 then parts[#parts + 1] = K.Amount(d.lo) .. "-" .. K.Amount(d.hi)
     elseif d.avg then parts[#parts + 1] = (d.est and "~" or "") .. K.Amount(d.avg)
     else parts[#parts + 1] = "~" .. K.Amount(d.per) .. " a fight" end
+  elseif none then parts[#parts + 1] = "never landed: " .. none; none = nil
   else parts[#parts + 1] = "no damage seen" end
   local tm = L.Timer(a)
   if tm then
@@ -411,6 +592,7 @@ function L.Describe(a, m)
   end
   if a.deadly then parts[#parts + 1] = "deadly" end
   if a.avoidable then parts[#parts + 1] = "avoidable" end
+  if none then parts[#parts + 1] = none end
   return parts
 end
 -- an ability's label without the client: the stored name, else what kind of thing it is
@@ -420,7 +602,8 @@ function L.Label(a)
   if a.kind == "cast" then return a.len and (K.Secs(a.len) .. " s cast") or "Cast" end
   if a.kind == "channel" then return "Channel" end
   if a.kind == "instant" then return "Instant" end
-  return "Damage with no cast"
+  local school = K.School(a.school)
+  return school and (school .. " damage with no cast") or "Damage with no cast"
 end
 -- an ability's name: the client's for its spell, else its label
 function L.Name(a)
@@ -448,16 +631,14 @@ function L.Tie(m, a, id)
   for i, o in ipairs(m.abil) do
     if o ~= a and o.id == id and (not o.src or not a.src or o.src == a.src) then
       local kind, len = a.kind, a.len
+      if o.kind == "nocast" and a.kind ~= "nocast" then o.first, o.gaps, o.ph = nil, {}, nil end
       mergeAbility(o, a)
+      if a.ph then o.ph = o.ph or {}; for id, seg in pairs(a.ph) do o.ph[id] = o.ph[id] or seg end end
       if o.kind == "nocast" or o.casts == a.casts then o.kind = kind end
       o.len = o.len or len
       -- (what you had set for the one that goes moves to the one that stays)
-      local p = type(m.plan) == "table" and m.plan or nil
-      if p and p.abil and p.abil[a.k] then p.abil[o.k] = p.abil[o.k] or p.abil[a.k]; p.abil[a.k] = nil end
+      rekey(m, a, o)
       for j, x in ipairs(m.abil) do if x == a then table.remove(m.abil, j) break end end
-      if type(m.lastPull) == "table" then
-        for _, line in ipairs(m.lastPull.lines) do if line.k == a.k then line.k = o.k end end
-      end
       return o
     end
   end
@@ -476,7 +657,8 @@ function L.Replay(m, cuts)
   end
   for _, a in ipairs(m.abil) do
     local times = by[a.k]
-    if times and a.kind ~= "melee" then
+    local cutIn = cuts and cuts[1] and times and times[#times] >= cuts[1].t
+    if times and a.kind ~= "melee" and (cutIn or a.ph) then
       a.first, a.gaps, a.ph = nil, {}, nil
       L.Times(a, times, cuts)
     end

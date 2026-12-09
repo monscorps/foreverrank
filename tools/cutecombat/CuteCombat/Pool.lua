@@ -43,7 +43,10 @@ function Po.After(key, groups, auto)
   if not K.Settings().pool or not K.InGroup() then return end
   local text = Po.Pack(key, groups, auto)
   if not text:find("\n", 1, true) then return end -- (nothing seen: nothing to say)
+  local job = { key = key }
+  Po.job = job
   K.After(turn(), function()
+    if job.dead then return end -- (the same boss was pulled again: this pull's text is let go)
     local chan = K.Share.Channel()
     if not chan or not (C_ChatInfo and type(C_ChatInfo.SendAddonMessage) == "function") then return end
     -- (counted when the game has taken all of it; a pull that begins meanwhile holds it until that fight ends)
@@ -51,6 +54,12 @@ function Po.After(key, groups, auto)
   end, "pool: send")
 end
 
+-- the same boss is pulled again before the last pull's text went out: that text is let go, waiting or not. (Combat
+-- that merely lingers after a boss, an add still alive, holds it as before and it goes when that ends)
+function Po.Began(key)
+  local job = Po.job
+  if job and job.key == key then job.dead = true; Po.job = nil; K.Share.DropKind("P") end
+end
 local function abilityFor(m, id, kind, len)
   if id then
     for _, a in ipairs(m.abil) do if a.id == id then return a end end
@@ -58,13 +67,14 @@ local function abilityFor(m, id, kind, len)
     -- (no spell known: the one ability of that kind and length, when there is exactly one without a spell of its own)
     local found
     for _, a in ipairs(m.abil) do
-      if not a.id and a.kind == kind and (kind == "instant" or (a.len and len and math.abs(a.len - len) <= 0.3)) then
+      if not a.id and a.kind == kind and (kind == "instant" or (a.len == nil and len == nil) or (a.len and len and math.abs(a.len - len) <= 0.3)) then
         if found then return nil end
         found = a
       end
     end
     if found then return found end
   end
+  if #m.abil >= 80 then return nil end -- (a mob has no more than this: nothing new is made of what members send)
   local a = L.NewAbility(m, kind)
   a.id, a.len, a.pooled = id, len, true
   a.fps["pool|" .. kind .. "|" .. tostring(len or 0) .. "|" .. tostring(id or 0)] = true
@@ -75,6 +85,13 @@ end
 -- learned again from this pull's full list (what you had of it was a part)
 function Po.Receive(sender, text)
   local key = text:match("^P%^1%^([^\n]+)")
+  -- (your own game has not yet gone over that pull: kept until it has, the end of Fight's finish)
+  local pend = K.Fight.pending
+  if key and pend and pend.done.encounter and ("e:" .. pend.done.encounter.id) == key then
+    Po.early = Po.early or {}
+    if #Po.early < 40 then Po.early[#Po.early + 1] = { sender, text } end
+    return
+  end
   local m = key and K.DB().mobs[key] or nil
   local lp = m and type(m.lastPull) == "table" and m.lastPull or nil
   -- (only into the pull that just ended: a late one would be about another)
@@ -83,11 +100,33 @@ function Po.Receive(sender, text)
   if lp.from[sender] then return end
   lp.from[sender] = true
   local lines, touched, added = lp.lines, {}, 0
+  -- (the times each ability has a line at already: looked up by ability, not searched line by line for every cast)
+  local have = {}
+  for _, l in ipairs(lines) do
+    if l.k then
+      local h = have[l.k]
+      if not h then h = {}; have[l.k] = h end
+      h[#h + 1] = l.t
+    end
+  end
+  local function add(a, t, within)
+    if #lines >= 400 then return end
+    local h = have[a.k]
+    if not h then h = {}; have[a.k] = h end
+    for _, x in ipairs(h) do if math.abs(x - t) <= within then return end end
+    h[#h + 1] = t
+    lines[#lines + 1] = { t = t, k = a.k, n = 1, pooled = true }
+    touched[a] = (touched[a] or 0) + 1
+    added = added + 1
+  end
   for line in text:gmatch("[^\n]+") do
     local f = {}
     for field in (line .. "^"):gmatch("(.-)%^") do f[#f + 1] = field end
     if f[1] == "C" and (f[3] == "cast" or f[3] == "channel" or f[3] == "instant") then
       local id, len = tonumber(f[2]), tonumber(f[4])
+      -- (somebody else's numbers: kept only inside their range, which lets no nan or inf through)
+      if id and not (id >= 1 and id < 2 ^ 31) then id = nil end
+      if len and not (len >= 0 and len <= 600) then len = nil end
       local a = abilityFor(m, id, f[3], len)
       if a then
         if a.kind == "nocast" then a.kind = f[3] end
@@ -96,23 +135,18 @@ function Po.Receive(sender, text)
         for ts in (f[5] or ""):gmatch("[^,]+") do
           local t = tonumber(ts)
           n = n + 1
-          if t and t >= 0 and t <= 7200 and n <= MAX_TIMES then
-            local have = false
-            for _, l in ipairs(lines) do if l.k == a.k and math.abs(l.t - t) <= 1.2 then have = true break end end
-            if not have and #lines < 400 then
-              lines[#lines + 1] = { t = t, k = a.k, n = 1, pooled = true }
-              touched[a] = (touched[a] or 0) + 1
-              added = added + 1
-            end
-          end
+          if t and t >= 0 and t <= 7200 and n <= MAX_TIMES then add(a, t, 1.2) end
         end
       end
     elseif f[1] == "N" and (f[2] == "adds" or f[2] == "frames") then
       local t, n = tonumber(f[3]), tonumber(f[4])
-      if t and t >= 3 then
-        local have = false
-        for _, l in ipairs(lines) do if l[f[2]] and math.abs(l.t - t) <= 4 then have = true break end end
-        if not have and #lines < 400 then lines[#lines + 1] = { t = t, [f[2]] = (n and n > 0) and n or true, pooled = true }; added = added + 1 end
+      if t and t >= 3 and t <= 7200 then
+        local seen = false
+        for _, l in ipairs(lines) do if l[f[2]] and math.abs(l.t - t) <= 4 then seen = true break end end
+        if not seen and #lines < 400 then
+          lines[#lines + 1] = { t = t, [f[2]] = (n and n > 0 and n <= 99) and n or true, pooled = true }
+          added = added + 1
+        end
       end
     end
   end
@@ -130,5 +164,8 @@ function Po.Receive(sender, text)
   Po.stats.lines = Po.stats.lines + added
   -- (a leader who sends by itself: what the raid added goes out with the next version)
   if added > 0 and P.Has(m) then K.Share.Changed(m) end
-  if K.Window then K.Window.Refresh() end
+  -- (one repaint for a burst of members, not one a member)
+  Po.token = (Po.token or 0) + 1
+  local token = Po.token
+  K.After(0.5, function() if token == Po.token and K.Window then K.Window.Refresh() end end, "pool: repaint")
 end

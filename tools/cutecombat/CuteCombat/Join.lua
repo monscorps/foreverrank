@@ -55,7 +55,18 @@ function J.Run(groups, spells, hasHits)
   for _, s in ipairs(spells) do s.sameId = idTotal[s.id] end
   local open = {}
   for _, g in ipairs(groups) do
-    if g.id and byId[g.id] then name(g, byId[g.id])
+    if g.id and byId[g.id] then
+      local pick, n = nil, 0
+      for _, s in ipairs(spells) do
+        if s.id == g.id and (not g.src or not s.mob or s.mob == g.src) then pick = s; n = n + 1 end
+      end
+      if pick then
+        name(g, pick)
+        if n > 1 then
+          g.mob = nil
+          for _, s in ipairs(spells) do if s.id == g.id then s.used = true end end
+        end
+      end
     elseif not g.id then
       local c = {}
       for _, s in ipairs(spells) do if fits(g, s, hasHits) then c[#c + 1] = s end end

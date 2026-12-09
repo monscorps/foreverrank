@@ -20,6 +20,7 @@ function D.Save(last)
     namePlain = w.namePlain, nameSecret = w.nameSecret,
     hits = h.n, hitsPlain = h.plain, hitsSecret = h.secret, kept = #last.fight.hits,
     meter = meter and (meter.ok and "read" or (meter.why or "?")) or "not asked", spells = mt.spells or 0, never = mt.never or 0,
+    meterOn = K.Meter.State().on, aimed = K.Warn.stats.aimed or 0,
     named = named, maybe = maybe, unnamed = unnamed, left = #last.left,
     unplaced = last.res and last.res.unplaced or 0, learned = last.res and #last.res.keys or 0,
     warned = K.Warn.stats.shown, said = K.Warn.stats.said, blocked = K.Warn.stats.blocked, thinned = K.Warn.stats.thinned,
@@ -40,10 +41,12 @@ function D.Lines()
   lines[#lines + 1] = ("Casts: %d timed. Spell readable in the fight: %d, hidden: %d. Unit hidden: %d."):format(d.casts, d.idPlain, d.idSecret, d.unitSecret)
   lines[#lines + 1] = ("Mob names: readable %d, hidden %d."):format(d.namePlain, d.nameSecret)
   lines[#lines + 1] = ("Hits: %d events, readable %d, hidden %d, kept %d."):format(d.hits, d.hitsPlain, d.hitsSecret, d.kept)
-  lines[#lines + 1] = ("Damage meter after the fight: %s, %d spells, %d never secret."):format(d.meter, d.spells, d.never)
+  lines[#lines + 1] = ("Damage meter after the fight: %s, %d spells, %d never secret. The game's setting for it: %s."):format(d.meter, d.spells, d.never,
+    d.meterOn == true and "on" or d.meterOn == false and "OFF (Options, Advanced, Enable Damage Meter)" or "not readable")
   lines[#lines + 1] = ("Join: %d named, %d 'A or B', %d unnamed, %d spells with no cast, %d groups unplaced, %d mobs learned."):format(
     d.named, d.maybe, d.unnamed, d.left, d.unplaced, d.learned)
-  lines[#lines + 1] = ("Timeline: %d warnings shown, %d lines to chat, %d the client would not send, %d left out for the gap."):format(d.warned or 0, d.said or 0, d.blocked or 0, d.thinned or 0)
+  lines[#lines + 1] = ("Timeline: %d warnings shown, %d lines to chat, %d the client would not send, %d left out for the gap; %d casts asked 'on you'."):format(
+    d.warned or 0, d.said or 0, d.blocked or 0, d.thinned or 0, d.aimed or 0)
   local sh = K.Share.stats
   lines[#lines + 1] = ("Sharing since login: take them %s; sent %d messages, received %d, unreadable %d, kept %d."):format(
     K.Settings().takeShared and "on" or "off", sh.sent, sh.got, sh.refused, K.Share.Count())

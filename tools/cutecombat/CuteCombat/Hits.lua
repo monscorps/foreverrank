@@ -13,6 +13,8 @@ local function counted(unit)
   return unit:find("^party%d$") ~= nil
 end
 
+local SWING = { MISS = true, DODGE = true, PARRY = true, BLOCK = true }
+local NOTHING = { RESIST = true, ABSORB = true, IMMUNE = true, REFLECT = true, DEFLECT = true, EVADE = true }
 function H:Init()
   K.On("UNIT_COMBAT", function(_, unit, action, flag, amount, school)
     unit = plain(unit)
@@ -24,21 +26,23 @@ function H:Init()
     s.plain = s.plain + 1
     local who = K.Ask(UnitGUID, unit)
     who = type(who) == "string" and who or unit
-    -- (a swing that did not land: kept for a creature's swing time and how often it is avoided)
-    if action == "MISS" or action == "DODGE" or action == "PARRY" or action == "BLOCK" then
-      K.Fight.Avoid({ at = K.Now(), who = who, how = action })
+    local sch = type(school) == "number" and school > 0 and school or nil
+    -- a blow or a spell that did nothing to its target: missed, dodged, parried, blocked; resisted, absorbed whole,
+    -- immune, reflected. Kept with its kind and its school: Group gives it to the cast it came from, and what is left
+    -- are swings, for a creature's swing time and how often it is avoided
+    if SWING[action] or NOTHING[action] then
+      K.Fight.Avoid({ at = K.Now(), who = who, how = action, school = sch })
       return
     end
     local f = plain(flag)
-    -- (a wound of nothing is a swing that was wholly absorbed, blocked or resisted, or one the game shows as a miss:
-    -- a physical one still counts as a swing, for the swing time)
-    if action == "WOUND" and type(amount) == "number" and amount <= 0 and (type(school) ~= "number" or school <= 1) then
-      local how = (f == "BLOCK" and "BLOCK") or (f == "ABSORB" and "ABSORB") or (f == "RESIST" and nil) or "MISS"
-      if how then K.Fight.Avoid({ at = K.Now(), who = who, how = how }) end
+    if action == "WOUND" and type(amount) == "number" and amount <= 0 then
+      -- (a wound of nothing: its flag says why; with none it is a miss)
+      local how = (type(f) == "string" and (SWING[f] or NOTHING[f]) and f) or "MISS"
+      K.Fight.Avoid({ at = K.Now(), who = who, how = how, school = sch })
       return
     end
-    if action ~= "WOUND" or type(amount) ~= "number" or amount <= 0 then return end
-    K.Fight.Hit({ at = K.Now(), who = who, amount = amount, school = (type(school) == "number" and school > 0) and school or 1,
+    if action ~= "WOUND" or type(amount) ~= "number" then return end
+    K.Fight.Hit({ at = K.Now(), who = who, amount = amount, school = sch or 1,
                   crit = f == "CRITICAL", flag = type(f) == "string" and f ~= "" and f or nil })
   end)
 end

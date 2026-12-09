@@ -39,6 +39,7 @@ local function menu(owner)
     entry(root, K.Settings().locked and "Move the overlay" or "Lock the overlay", function()
       K.Settings().locked = not K.Settings().locked
       K.Strip.Refresh()
+      if K.Window then K.Window.Refresh() end
     end)
   end)
 end

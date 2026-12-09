@@ -31,25 +31,48 @@ local function start(encounter)
     -- (combat began a moment before the encounter did: "boss fights only" shows from here)
     if encounter and not cur.encounter then
       cur.encounter = encounter
+      -- (the pull's clock is the encounter's: every client counts from the same moment, whoever was in combat before
+      -- it. What the earlier fight showed is let go; what was seen in its last moments is the pull's)
+      local now = K.Now()
+      if now > cur.start then
+        local function recent(list, open)
+          local out = {}
+          for _, x in ipairs(list) do
+            if now - x.at <= EARLY or (open and x.kind ~= "instant" and not x.how) then out[#out + 1] = x end
+          end
+          return out
+        end
+        cur.casts, cur.hits, cur.avoids = recent(cur.casts, true), recent(cur.hits), recent(cur.avoids)
+        cur.start, cur.state, cur.sentState, cur.deathAt = now, K.Plan.NewState(), nil, nil
+        cur.marks, cur.deaths, cur.began, cur.auto, cur.sig = {}, {}, {}, {}, {}
+        for _, c in ipairs(cur.casts) do if c.wasSeen then F.Seen(c) end end
+      end
+      if K.Pool and K.Pool.Began then K.Pool.Began("e:" .. encounter.id) end
       if K.Strip then K.Strip.Recheck() end
     end
     return
   end
   if F.pending then F.Finish(true) end
+  if encounter and K.Pool and K.Pool.Began then K.Pool.Began("e:" .. encounter.id) end
   local now = K.Now()
   cur = { start = now, casts = {}, hits = {}, mobs = {}, encounter = encounter, state = K.Plan.NewState(),
           marks = {}, deaths = {}, dead = {}, began = {}, auto = {}, sig = {}, avoids = {} }
   local e = F.early
-  for _, c in ipairs(e.casts) do if now - c.at <= EARLY then cur.casts[#cur.casts + 1] = c; cur.start = math.min(cur.start, c.at) end end
+  for _, c in ipairs(e.casts) do if now - c.at <= EARLY then cur.casts[#cur.casts + 1] = c; if not encounter then cur.start = math.min(cur.start, c.at) end end end
   for _, h in ipairs(e.hits) do if now - h.at <= EARLY then cur.hits[#cur.hits + 1] = h end end
   for name, m in pairs(e.mobs) do if now - m.at <= EARLY then cur.mobs[name] = m.info end end
   F.early = { casts = {}, hits = {}, mobs = {} }
   F.cur = cur
+  -- (who is here: on its own, so that nothing it runs into can keep the fight from starting)
+  local ok, n = pcall(K.Watch.Sweep, true)
+  if ok then cur.unnamed = n else K.Err("who is in the fight", n) end
   if K.Strip then K.Strip.Start() end
 end
 
 function F.Cast(rec)
   local list = F.cur and F.cur.casts or F.early.casts
+  -- (out of a fight only the last moments are kept: what a pull may begin with)
+  if not F.cur then while list[1] and rec.at - list[1].at > EARLY do table.remove(list, 1) end end
   list[#list + 1] = rec
 end
 function F.Hit(hit)
@@ -136,6 +159,7 @@ end
 function F.Seen(rec)
   local cur, m = F.cur, F.Known()
   if not cur or rec.how == "lost" then return end
+  rec.wasSeen = true
   local t = rec.at - cur.start
   -- (a timeline you were sent follows the boss on your own client: the cast is matched by its spell when readable,
   -- else by how it is cast, and that ability's next use counts from here)
@@ -143,10 +167,27 @@ function F.Seen(rec)
   if sent then
     cur.sentState = cur.sentState or K.Plan.NewState()
     local a = K.Share.Match(sent, rec)
-    if a then K.Plan.Seen(sent, cur.sentState, a, t) end
+    if a then K.Plan.Seen(sent, cur.sentState, a, t, K.Now() - cur.start) end
   end
   if not m then return end
-  for _, a in ipairs(K.Learn.Match(m, K.Group.Live(rec))) do K.Plan.Seen(m, cur.state, a, t) end
+  local list = K.Learn.Match(m, K.Group.Live(rec))
+  if #list == 0 and not rec.id then
+    local a = K.Learn.Like(m, rec.kind, rec.kind == "instant" and 0 or rec.len, rec.src)
+    -- (a cast cut short that several known casts could be: the one the timeline expected about now, if only one)
+    if not a and rec.kind ~= "instant" and not rec.len then
+      local many
+      for _, it in ipairs(K.Plan.Next(m, cur.state, t, 3)) do
+        local x = it.a
+        if x and x.kind == rec.kind and x.nointr ~= true and not (x.src and rec.src and x.src ~= rec.src) then
+          if a and a ~= x then many = true end
+          a = x
+        end
+      end
+      if many then a = nil end
+    end
+    list[1] = a
+  end
+  for _, a in ipairs(list) do K.Plan.Seen(m, cur.state, a, t, K.Now() - cur.start) end
 end
 
 -- what the game shows without a cast bar, noted by itself for the Last pull view, and the start of a phase that
@@ -244,6 +285,14 @@ function F.Tick()
   if not cur then return end
   local t = K.Now() - cur.start
   if t - (cur.deathAt or -1) >= 0.5 then cur.deathAt = t; deaths(cur, t) end
+  -- (once a second: who else is in this fight by now)
+  if t - (cur.sweepAt or -1) >= 1 then
+    cur.sweepAt = t
+    local ok, n = pcall(K.Watch.Sweep)
+    if ok then cur.unnamed = n else K.Err("who is in the fight", n) end
+    F.Overdue()
+    if not F.cur then return end
+  end
   local m, state = F.Running()
   if not m then return end
   local began = K.Plan.Tick(m, state, t)
@@ -281,8 +330,13 @@ function F.NextPhase()
 end
 
 local function finish(done, meter)
+  -- (names the game would not give in the fight, asked once more now that it is over)
+  local named, left = pcall(K.Watch.NameLate, done.casts, done.mobs)
+  if named and type(left) == "number" then done.unnamed = left end
   local rel = { casts = {}, hits = {}, mobs = done.mobs, encounter = done.encounter, dur = done.dur,
-                zone = done.zone, sub = done.sub, biomes = done.biomes, when = done.when }
+                zone = done.zone, sub = done.sub, biomes = done.biomes, when = done.when, unnamed = done.unnamed }
+  for _, a in ipairs(done.avoids) do a.t = math.max(0, a.at - done.start) end
+  rel.avoids = done.avoids
   for _, c in ipairs(done.casts) do
     c.t = math.max(0, c.at - done.start)
     c.tEnd = c.atEnd and math.max(0, c.atEnd - done.start) or nil
@@ -301,11 +355,49 @@ local function finish(done, meter)
   local hasHits = #rel.hits > 0
   local spells = meter and meter.ok and meter.spells or {}
   local left = K.Join.Run(groups, spells, hasHits)
-  -- (whose swing was it: by who was hit, checked against the meter)
-  for _, a in ipairs(done.avoids) do a.t = math.max(0, a.at - done.start) end
-  rel.melee = hasHits and K.Melee.Split(groups.swings, done.avoids, spells) or nil
+  -- (whose swing was it: by who was hit, checked against the meter. What a cast took as its own outcome, a resist, a
+  -- miss beside it, is no swing)
+  local avoids = {}
+  for _, a in ipairs(done.avoids) do if not a.used then avoids[#avoids + 1] = a end end
+  local meterMelee = false
+  for _, s in ipairs(spells) do if s.melee then meterMelee = true break end end
+  if hasHits and meterMelee then
+    rel.melee = K.Melee.Split(groups.swings, avoids, spells)
+  elseif hasHits and #groups.swings > 0 then
+    -- (the game's meter said nothing of melee. With one creature in the whole fight every swing is its own; with
+    -- several the swings cannot be told apart and are kept as theirs together)
+    local one, n = nil, done.unnamed or 0
+    for name in pairs(done.mobs) do n = n + 1; one = name end
+    if n == 1 and one then
+      rel.melee, rel.meleeOwn = K.Melee.Lone(groups.swings, avoids, one), true
+    else
+      local sh = { n = 0, sum = 0, mobs = n }
+      for _, h in ipairs(groups.swings) do
+        sh.n, sh.sum = sh.n + 1, sh.sum + h.amount
+        if not sh.min or h.amount < sh.min then sh.min = h.amount end
+        if not sh.max or h.amount > sh.max then sh.max = h.amount end
+      end
+      rel.meleeShared = sh
+    end
+  end
   local res = K.Learn.Fight(K.DB(), rel, groups, left, spells)
   F.last = { fight = rel, groups = groups, left = left, res = res, meter = meter, hasHits = hasHits }
+  -- (what the game showed for each cast the meter gave no name: drawn in place of "2.5 s cast" for this session)
+  for _, g in ipairs(groups) do
+    local look = g.sample and K.Watch.look[g.sample]
+    if look and g.abilK and g.mobKey and not g.id then
+      local t = K.looks[g.mobKey]
+      if not t then t = {}; K.looks[g.mobKey] = t end
+      t[g.abilK] = look
+    end
+  end
+  -- (the game's meter told nothing of a fight that had hits: said once a session, with what to do about it)
+  if hasHits and res and #spells == 0 and not (meter and meter.secret) and not F.toldMeter then
+    F.toldMeter = true
+    local st = K.Meter.State()
+    K.Say(st.on == false and "The game's damage meter is off, so spells go unnamed and whose melee was whose is not known. /ccombat meter turns it on (or the game's Options, Advanced)."
+      or "The game's damage meter told nothing of that fight, so its spells go unnamed. /ccombat diag says more.")
+  end
   -- what happened this pull, in order, kept with the boss (or the one elite or rare fought): each cast at its time,
   -- your marks, the phases that began, who died. For going over a wipe; the Last pull view
   local key = done.encounter and ("e:" .. done.encounter.id) or (res and #res.keys == 1 and res.keys[1]) or nil
@@ -359,20 +451,35 @@ local function finish(done, meter)
     while #lines > 250 do table.remove(lines) end
     m.lastPull = { when = done.when, dur = done.dur, kill = done.kill, lines = lines }
   end
-  -- (a boss pull, in a group: what your game saw goes to the leaders, if you chose that)
-  if done.encounter and K.Pool then K.Pool.After("e:" .. done.encounter.id, groups, done.auto) end
-  -- (a leader who sends by itself: the timers this fight taught go out with the next send)
-  if m and K.Share and K.Plan.Has(m) then K.Share.Changed(m) end
-  if K.Diag then K.Diag.Save(F.last) end
-  if K.Strip then K.Strip.Done(F.last) end
-  if K.Window then
-    local open = K.Window.frame and K.Window.frame:IsShown()
-    K.Window.Refresh((not open) and res and res.keys[1] or nil)
+  -- what follows the learning, each step on its own: one that fails is noted and the rest still run
+  local function step(what, fn)
+    local ok, err = pcall(fn)
+    if not ok then K.Err("after the fight: " .. what, err) end
   end
-  if res and K.Settings().say and (res.new > 0 or done.encounter) then
-    local m = K.DB().mobs[res.keys[1]]
-    if m then
-      K.Say(("%s: %d %s, %d new. /ccombat"):format(m.name, #m.abil, #m.abil == 1 and "ability" or "abilities", res.new))
+  -- (a boss pull, in a group: what your game saw goes to the leaders, if you chose that)
+  step("pooling", function()
+    if done.encounter and K.Pool then K.Pool.After("e:" .. done.encounter.id, groups, done.auto) end
+    -- (what members sent of this pull before your own game had gone over it)
+    if K.Pool and K.Pool.early then
+      local early = K.Pool.early
+      K.Pool.early = nil
+      for _, x in ipairs(early) do K.Pool.Receive(x[1], x[2]) end
+    end
+  end)
+  -- (a leader who sends by itself: the timers this fight taught go out with the next send)
+  step("sending", function() if m and K.Share and K.Plan.Has(m) then K.Share.Changed(m) end end)
+  step("the diag", function() if K.Diag then K.Diag.Save(F.last) end end)
+  step("the overlay", function() if K.Strip then K.Strip.Done(F.last) end end)
+  step("the window", function()
+    if K.Window then
+      local open = K.Window.frame and K.Window.frame:IsShown()
+      K.Window.Refresh((not open) and res and res.keys[1] or nil)
+    end
+  end)
+  if res and res.keys[1] and K.Settings().say and (res.new > 0 or done.encounter) then
+    local m1 = K.DB().mobs[res.keys[1]]
+    if m1 then
+      K.Say(("%s: %d %s, %d new. /ccombat"):format(m1.name, #m1.abil, #m1.abil == 1 and "ability" or "abilities", res.new))
     end
   end
   -- (the raw records are done with: thousands of small tables in a long pull, let go now and not at the next fight)
@@ -383,23 +490,42 @@ end
 function F.Finish(now)
   local p = F.pending
   if not p then return end
-  local meter = K.Meter.Read()
+  -- (nothing here may throw: a fight that cannot be finished would otherwise wait for ever and keep the next one from
+  -- starting. What fails is noted; what was seen is still kept)
+  local ok, meter = pcall(K.Meter.Read)
+  if not ok or type(meter) ~= "table" then
+    K.Err("reading the game's meter", meter)
+    meter = { ok = false, why = "error", spells = {} }
+  end
   p.tries = p.tries + 1
   if meter.secret and not now and p.tries < 5 then
     K.After(1, function() if F.pending == p then F.Finish() end end, "after the fight")
     return
   end
   F.pending = nil
-  finish(p.done, meter)
+  local done = p.done
+  local good, err = pcall(finish, done, meter)
+  if not good then
+    K.Err("after the fight", err)
+    -- (who was there is kept at least)
+    pcall(function()
+      K.Learn.Fight(K.DB(), { mobs = done.mobs, encounter = done.encounter, dur = done.dur, zone = done.zone, sub = done.sub,
+                              biomes = done.biomes, when = done.when, unnamed = done.unnamed }, {}, {}, {})
+    end)
+    if K.Strip then pcall(K.Strip.Done, nil) end
+    if K.Window then pcall(K.Window.Refresh) end
+  end
 end
 
 local function stop()
   local cur = F.cur
   if not cur then return end
   F.cur = nil
+  if K.Strip then K.Strip.Refresh() end
   K.Watch.Flush()
+  pcall(K.Watch.NameLate, cur.casts, cur.mobs)
   cur.dur = K.Now() - cur.start
-  cur.when = type(time) == "function" and time() or 0
+  cur.when = K.Time()
   cur.zone, cur.sub, cur.biomes = place()
   if #cur.casts == 0 and #cur.hits == 0 then
     if K.Strip then K.Strip.Done(nil) end
@@ -407,6 +533,25 @@ local function stop()
   end
   F.pending = { done = cur, tries = 0 }
   K.After(0.7, function() if F.pending and F.pending.done == cur then F.Finish() end end, "after the fight")
+end
+
+-- a boss fight the game never ended (it happens: on the owner's client 4 of 579 encounter starts had no end; the
+-- group leaves, the boss resets out of sight): you are out of combat, no boss frame is left, and you are alive or
+-- alone. After ten seconds of that the fight is over. Looked at once a second from the clock
+function F.Overdue()
+  local cur = F.cur
+  if not (cur and cur.encounter) then return end
+  local fighting = (InCombatLockdown and InCombatLockdown()) or K.Ask(UnitAffectingCombat, "player") == true
+  local deadInGroup = K.Ask(UnitIsDeadOrGhost, "player") == true and K.InGroup()
+  local boss = false
+  for i = 1, 5 do if K.Ask(UnitExists, "boss" .. i) == true then boss = true end end
+  if fighting or deadInGroup or boss then cur.idleAt = nil return end
+  local now = K.Now()
+  cur.idleAt = cur.idleAt or now
+  if now - cur.idleAt >= 10 then
+    cur.unended = true
+    stop()
+  end
 end
 
 function F:Init()

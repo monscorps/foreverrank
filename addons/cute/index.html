@@ -305,13 +305,13 @@ footer.cu-foot { display: block; max-width: none; margin: 3.5rem 0 0; padding: 0
       <figcaption>Left, in a fight: what comes next, then what is being cast now. Right, the log: a boss's timeline with your own events and phases.</figcaption>
     </figure>
     <div class="cu-cta cu-ca-cta">
-      <a class="cu-dl" href="CuteCombat.zip">Download Cute Combat <small><!--@ccv-->0.4.0<!--/@ccv-->, <!--@cckb-->199<!--/@cckb--> KB</small></a>
+      <a class="cu-dl" href="CuteCombat.zip">Download Cute Combat <small><!--@ccv-->0.5.0<!--/@ccv-->, <!--@cckb-->214<!--/@cckb--> KB</small></a>
     </div>
-    <p class="cu-small">New in <!--@ccv-->0.4.0<!--/@ccv-->: melee is read too (hit size, swing time, crits, how often it is avoided), a council's card is grouped by boss, and an ability can carry your own name, icon and note.</p>
+    <p class="cu-small">New in <!--@ccv-->0.5.0<!--/@ccv-->: every mob of a pull gets its card, a cast shows whoever you target, casts keep the name the game showed, resisted spells count, and no fight is dropped.</p>
     <ol class="cu-steps">
       <li>Unzip <a href="CuteCombat.zip">CuteCombat.zip</a> into <code>Interface\AddOns</code>, so the game finds <code>Interface\AddOns\CuteCombat\CuteCombat.toc</code>.</li>
-      <li>Fight something. The overlay shows what your target, your focus, bosses and elites are casting; the minimap button (or <code>/ccombat</code>) opens the log with each mob's card.</li>
-      <li>Raid leader or assistant: on a boss's Timeline add events and phases and tick By itself. Everyone else: tick "Take timelines my group sends me" in Options, and your own game warns you from the pull. <code>/ccombat diag</code> prints what the game let it read: send us those lines.</li>
+      <li>Type <code>/ccombat meter</code> once: it turns on the game's own damage meter, which is what names the spells. Then fight something. The overlay shows what is being cast around you; the minimap button (or <code>/ccombat</code>) opens the log with each mob's card.</li>
+      <li>Raid leader or assistant: on a boss's Timeline add events and phases and tick By itself. Everyone else: tick "Take timelines my group sends me" in Options, and your own game warns you from the pull. <code>/ccombat diag</code> prints what the game let it read, <code>/ccombat errors</code> anything that went wrong: send us those lines.</li>
     </ol>
   </div>
 </section>

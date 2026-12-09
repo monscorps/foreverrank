@@ -5,7 +5,7 @@
 -- This file: the namespace, the guards for the client's secret values, the saved data, events and the slash command.
 -- The combat log (COMBAT_LOG_EVENT_UNFILTERED) is closed to addons on this client and is never registered.
 local ADDON, K = ...
-K.version = "0.4.0"
+K.version = "0.5.0"
 K.NAME = "Cute Combat"
 CuteCombat = K
 
@@ -36,6 +36,28 @@ function K.Ask(fn, ...)
   if not ok then return nil end
   return plain(v)
 end
+-- a region shown or not by an answer of the game that may be a secret (is this cast aimed at you): the game itself
+-- makes it visible, the addon never learns the answer. Where the client cannot do that, a secret answer shows nothing
+function K.ShowIf(region, flag)
+  if K.IsSecret(flag) then
+    if not (type(region.SetAlphaFromBoolean) == "function" and pcall(region.SetAlphaFromBoolean, region, flag, 1, 0)) then region:SetAlpha(0) end
+  else
+    region:SetAlpha(flag == true and 1 or 0)
+  end
+end
+-- the name and the icon the game itself showed for an enemy's cast are secrets: they can be handed to a widget, now
+-- or later, but never read, compared or saved. Where the game's meter gave an ability no name after the fight, what
+-- its cast bar showed is kept here for the session ([mob key][ability number] = { name, tex }) and drawn in its place
+K.looks = {}
+function K.LookOf(m, a)
+  local t = m and K.looks[m.key]
+  if not (t and a) then return nil end
+  -- (instants that did no damage and have no spell known may be several spells under one entry, a buff, a summon, a
+  -- proc: no one name is theirs)
+  if a.kind == "instant" and (a.hitN or 0) == 0 and (a.total or 0) == 0 then return nil end
+  return t[a.k]
+end
+function K.Has(v) return K.IsSecret(v) or v ~= nil end
 function K.Now() return GetTime and GetTime() or 0 end
 function K.Time() return type(time) == "function" and time() or 0 end
 -- who may speak for the group: in a raid its leader and assistants, in a party its leader. So one voice announces a
@@ -78,17 +100,32 @@ end
 ----------------------------------------------------------------------------
 K.errors = {}
 local seen = {}
+local told
+-- an error caught anywhere: kept for /ccombat errors, saved too (the last twenty, so they are still there after a
+-- reload), and said once a session, so that it does not pass unnoticed. What caught it carries on
+function K.Err(where, err)
+  local msg = (where or "?") .. ": " .. (K.IsSecret(err) and "(a secret value)" or tostring(err))
+  local e = seen[msg]
+  if e then e.n = e.n + 1 return end
+  if #K.errors >= 20 then seen[table.remove(K.errors, 1).msg] = nil end
+  e = { msg = msg, n = 1 }
+  K.errors[#K.errors + 1] = e
+  seen[msg] = e
+  pcall(function()
+    local db = K.DB()
+    if type(db.errors) ~= "table" then db.errors = {} end
+    if #db.errors >= 20 then table.remove(db.errors, 1) end
+    db.errors[#db.errors + 1] = { msg = msg:sub(1, 300), v = K.version, at = K.Time() }
+  end)
+  if not told and K.ready then
+    told = true
+    pcall(K.Say, "ran into an error and carried on. /ccombat errors shows it.")
+  end
+end
 function K.Safe(fn, where)
   return function(...)
     local ok, err = pcall(fn, ...)
-    if ok then return end
-    local msg = (where or "?") .. ": " .. (K.IsSecret(err) and "(a secret value)" or tostring(err))
-    local e = seen[msg]
-    if e then e.n = e.n + 1 return end
-    if #K.errors >= 20 then seen[table.remove(K.errors, 1).msg] = nil end
-    e = { msg = msg, n = 1 }
-    K.errors[#K.errors + 1] = e
-    seen[msg] = e
+    if not ok then K.Err(where, err) end
   end
 end
 
@@ -97,7 +134,6 @@ end
 ----------------------------------------------------------------------------
 K.DEFAULTS = {
   where = "always", -- the overlay shows: "always", "instance" (dungeons and raids), "boss" (boss fights only), "never"
-  who = "focus",    -- whose casts: "focus" (your target, focus, bosses, elites and rares) or "all"
   rows = 5,         -- casts shown at once, at most (1 to 8)
   instants = false, -- instant casts too
   predict = true,   -- lines for what a known mob does next
@@ -114,6 +150,8 @@ K.DEFAULTS = {
   autoSend = false,   -- leader and assistants: your timelines go to the group by themselves (a change, a ready check, a newcomer)
   pool = false,       -- after a boss pull, what your game saw of it goes to your raid's leader and assistants
   role = "auto",      -- your role for lines aimed at one: "auto" (what the game says), "tank", "healer", "dps"
+  aimed = true,       -- "On you" when a boss, an elite or your target casts at you (never for a tank)
+  onYou = true,       -- a warning when a debuff of a timeline lands on you
 }
 function K.DB()
   if type(CuteCombatDB) ~= "table" then CuteCombatDB = {} end
@@ -124,6 +162,7 @@ function K.DB()
   -- (0.1.0's "strip" switch became "where"; its strip was unlocked until moved)
   if s.strip == false and s.where == nil then s.where = "never" end
   s.strip = nil
+  s.who = nil -- (up to 0.4.0 a choice of whose casts show: one rule now, Strip.lua)
   for k, v in pairs(K.DEFAULTS) do if s[k] == nil then s[k] = v end end
   -- (0.1.0's abilities had no number of their own: the timeline's settings are kept by it)
   if not db.keyed then
@@ -134,6 +173,14 @@ function K.DB()
           if type(a) == "table" and not a.k then m.nextK = (m.nextK or 0) + 1; a.k = m.nextK end
         end
       end
+    end
+  end
+  -- (up to 0.4.0 a look at a card turned its warnings on: off again where nothing was ever set)
+  if not db.warnAsked and K.Plan then
+    db.warnAsked = true
+    for _, m in pairs(db.mobs) do
+      local p = type(m) == "table" and type(m.plan) == "table" and m.plan or nil
+      if p and not K.Plan.Has(m) and not p.edited and not p.chat then p.warn = nil end
     end
   end
   return db
@@ -218,7 +265,8 @@ function K.Amount(v)
 end
 
 ----------------------------------------------------------------------------
--- /ccombat: the window; move or lock: the overlay's place; options; phase: the next phase that begins by hand; diag; errors
+-- /ccombat: the window; move or lock: the overlay's place; options; phase: the next phase that begins by hand; meter:
+-- the game's damage meter turned on; diag; errors
 ----------------------------------------------------------------------------
 SLASH_CUTECOMBAT1, SLASH_CUTECOMBAT2 = "/ccombat", "/cutecombat"
 SlashCmdList = SlashCmdList or {}
@@ -230,18 +278,32 @@ SlashCmdList.CUTECOMBAT = K.Safe(function(msg)
   elseif msg == "move" or msg == "lock" then
     s.locked = not s.locked
     if K.Strip then K.Strip.Refresh() end
+    if K.Window then K.Window.Refresh() end
     K.Say(s.locked and "Overlay locked." or "Overlay unlocked: drag it, then /ccombat lock.")
   elseif msg == "mark" or msg:find("^mark ") then
     -- (the mark's name as you typed it)
     if K.Fight then K.Fight.Mark(said:match("^%a+%s+(.+)$")) end
   elseif msg == "phase" then
     if not (K.Fight and K.Fight.NextPhase()) then K.Say("No phase of this fight's timeline begins by hand.") end
+  elseif msg == "meter" then
+    -- the game's own damage meter names the spells and tells whose melee was whose: its setting, turned on from here
+    local st = K.Meter.State()
+    if st.missing then K.Say("This client has no damage meter.")
+    elseif st.unavailable then K.Say("The game's damage meter is not available here" .. (type(st.unavailable) == "string" and (": " .. st.unavailable) or "."))
+    elseif st.on then K.Say("The game's damage meter is on.")
+    elseif K.Meter.TurnOn() then K.Say("The game's damage meter is on now: from the next fight spells get their names. Its own window can be hidden in the game's Edit Mode.")
+    else K.Say("Could not turn it on from here (not in a fight?). It is in the game's Options, Advanced: Enable Damage Meter.") end
+    if K.Window then K.Window.Refresh() end
   elseif msg == "options" then if K.Window then K.Window.Open(nil, "options") end
   elseif msg == "test" then
     if not (K.Strip and K.Strip.Demo()) then K.Say("The sample is for out of a fight.") end
   elseif msg == "errors" then
-    if #K.errors == 0 then K.Say("No errors.") end
+    local old = K.DB().errors
+    old = type(old) == "table" and old or {}
+    if #K.errors == 0 and #old == 0 then K.Say("No errors.") end
     for _, e in ipairs(K.errors) do K.Say(e.msg .. (e.n > 1 and (" (" .. e.n .. " times)") or "")) end
+    -- (from before the last reload, when this session has none of its own)
+    if #K.errors == 0 then for _, e in ipairs(old) do K.Say("earlier, " .. tostring(e.v) .. ": " .. tostring(e.msg)) end end
   else if K.Window then K.Window.Toggle() end end
 end, "slash command")
 function CuteCombat_OnCompartment() if K.Window then K.Window.Toggle() end end

@@ -6,6 +6,33 @@ local _, K = ...
 local M = K.Part("Meter", { stats = {} })
 local plain = K.Plain
 
+-- The meter is a setting of the game (Options, Advanced, Enable Damage Meter): off, it tells nothing, and then spells
+-- stay unnamed and creatures that only melee cannot be told apart. State says where it stands, for the window:
+-- { missing = this client has none, unavailable = the game's own reason, on = true | false | nil (not readable) }
+function M.State()
+  local out = {}
+  local DM = C_DamageMeter
+  if type(DM) ~= "table" or type(DM.GetCombatSessionFromType) ~= "function" then out.missing = true return out end
+  if type(DM.IsDamageMeterAvailable) == "function" then
+    local ok, avail, reason = pcall(DM.IsDamageMeterAvailable)
+    if ok and plain(avail) == false then
+      reason = plain(reason)
+      out.unavailable = type(reason) == "string" and reason ~= "" and reason or true
+    end
+  end
+  local get = (C_CVar and C_CVar.GetCVar) or GetCVar
+  local v = K.Ask(get, "damageMeterEnabled")
+  if v ~= nil then out.on = (v == "1" or v == 1 or v == true) end
+  return out
+end
+-- your click on "Turn it on": the game's own setting, changed as its Options would (never in a fight)
+function M.TurnOn()
+  if InCombatLockdown and InCombatLockdown() then return false end
+  local set = (C_CVar and C_CVar.SetCVar) or SetCVar
+  if type(set) ~= "function" then return false end
+  return (pcall(set, "damageMeterEnabled", "1")) and M.State().on == true
+end
+
 -- { ok, why, secret, spells = { { id, mob, total, targets, avoidable, deadly, cast, name } } }
 function M.Read()
   local out = { ok = false, spells = {} }

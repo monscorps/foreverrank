@@ -46,6 +46,21 @@ local function add(out, mob, list, avoids)
   end
 end
 
+-- one creature in the whole fight, and the game's meter said nothing of melee: every swing is its own, member by member
+function M.Lone(hits, avoids, mob)
+  local out = {}
+  local byWho, avoidWho = {}, {}
+  for _, h in ipairs(hits or {}) do
+    byWho[h.who] = byWho[h.who] or {}
+    table.insert(byWho[h.who], h)
+  end
+  for _, a in ipairs(avoids or {}) do
+    avoidWho[a.who] = avoidWho[a.who] or {}
+    table.insert(avoidWho[a.who], a)
+  end
+  for who, list in pairs(byWho) do add(out, mob, list, avoidWho[who]) end
+  return out
+end
 function M.Split(hits, avoids, spells)
   local out = {}
   local byWho, avoidWho = {}, {}

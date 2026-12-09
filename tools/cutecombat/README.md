@@ -10,11 +10,16 @@ Design: docs/superpowers/specs/2026-12-09-cute-combat-design.md.
 
 The version lives in CuteCombat.toc and Core.lua's K.version (build.py checks they agree).
 
+The harness lays the window out (`layoutProblems`): controls on one another, cut texts, anything outside the window.
+A report from a player is first reproduced against the shipped code, then kept as a scenario (the last sections of
+harness.lua). `parked/` holds work that is not loaded (Signals.lua: debuffs, boss emotes, tank swaps as triggers).
+
 | `python3 -I tools/cutecombat/render.py` | the page's picture, mock.html to addons/cute/img/combat.webp (headless Chrome) |
 | `python3 tools/cutecombat/make_logo.py` | its emblem, Cute's girl on a storm-violet aura, from Cute's art (not with -I: Pillow, numpy, scipy) |
 
 In the game: `/ccombat` (the log), `/ccombat options`, `/ccombat move` and `/ccombat lock` (the overlay),
-`/ccombat test` (a sample on the overlay, to look at it and place it), `/ccombat phase` (the next phase of a timeline
+`/ccombat meter` (turns on the game's own damage meter, which names the spells), `/ccombat test` (a sample on the
+overlay, to look at it and place it), `/ccombat phase` (the next phase of a timeline
 that begins by hand), `/ccombat mark [name]` (a mark at this moment of
 the fight; both also as key bindings, Bindings.xml), `/ccombat diag`, `/ccombat errors`.
 
