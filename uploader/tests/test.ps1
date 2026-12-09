@@ -38,6 +38,7 @@ $fpLines = @(($text -split "`r`n") | Where-Object { $_ -match 'ForeverProbe' })
 foreach ($l in $fpLines) { "    " + $l.Trim() }
 $readme = [System.IO.File]::ReadAllText("/tmp/dl/QuestBank Uploader/README.txt")
 Check "README never says ForeverProbe, Sync or a version" (-not ($readme -match 'ForeverProbe|Sync|\d+\.\d+\.\d+'))
+Check "README says in one line that Cute Combat's fight diagnostics go, no names" ((($readme -replace '\s+', ' ') -match 'If you run Cute Combat, its fight diagnostics \(counts and error messages, no names\) go too\.') -and @([regex]::Matches($readme, 'Cute Combat')).Count -eq 1)
 
 $tok = $null; $err = $null
 $ast = [System.Management.Automation.Language.Parser]::ParseFile($src, [ref]$tok, [ref]$err)
@@ -89,6 +90,7 @@ function Send-File {
   Note ("post " + $Url + " " + $File)
   if ($script:sendFails) { throw $script:sendFails }
   $script:posts++
+  if ($File -like "*CuteCombat.lua") { return [pscustomobject]@{ ok = $true; id = 100 + $script:posts; kind = "cutecombat-diag"; summary = [pscustomobject]@{ addon = "0.5.0"; errors = 2 } } }
   return [pscustomobject]@{ ok = $true; id = 100 + $script:posts; kind = "questbank-savedvars"; summary = [pscustomobject]@{ quests = 3 } }
 }
 
@@ -124,7 +126,7 @@ function Reset-App {
   $script:calls.Clear(); $script:answers = @(); $script:legacyTask = $false; $script:runningMutex = @()
   $script:ifaces = @{ "_classic_beta_" = 16001; "_classic_era_" = 11507; "_retail_" = 110200 }
   $script:wowStart = @{}; $script:pickAnswer = ""; $script:posts = 0; $script:sendFails = $null
-  $script:failedLast = $null; $script:fileState = $null; $script:lastWatched = $null; $script:findsReply = $null
+  $script:failedLast = $null; $script:fileState = $null; $script:lastWatched = $null; $script:findsReply = $null; $script:diagSeen = $null
   $script:WowPath = ""; $script:Endpoint = ""; $script:Self = $src
 }
 function Cfg { return (Get-Content -LiteralPath $CfgFile -Raw | ConvertFrom-Json) }
@@ -459,7 +461,8 @@ $mockSend = ${function:Send-File}
 $job = Start-ThreadJob {
   $l = [System.Net.HttpListener]::new(); $l.Prefixes.Add("http://127.0.0.1:8787/"); $l.Start()
   $got = @()
-  foreach ($reply in @(@{ code = 200; body = '{"ok":true,"id":7,"kind":"questbank-savedvars","summary":{"quests":12}}' }, @{ code = 413; body = '{"error":"too large once compressed"}' })) {
+  foreach ($reply in @(@{ code = 200; body = '{"ok":true,"id":7,"kind":"questbank-savedvars","summary":{"quests":12}}' }, @{ code = 413; body = '{"error":"too large once compressed"}' },
+                         @{ code = 200; body = '{"ok":true,"id":8,"kind":"cutecombat-diag","summary":{"addon":"0.5.0","errors":2}}' })) {
     $ctx = $l.GetContext()
     $ms = [System.IO.MemoryStream]::new(); $ctx.Request.InputStream.CopyTo($ms)
     $got += [pscustomobject]@{ ct = $ctx.Request.ContentType; body = $ms.ToArray() }
@@ -480,7 +483,15 @@ Check "a 200 reply comes back as the object" ($r.ok -and $r.id -eq 7 -and $r.sum
 $e = $null; try { Send-File -Url "http://127.0.0.1:8787/api/probe" -File $up | Out-Null } catch { $e = $_.Exception.Message }
 "  refused: " + $e
 Check "a refusal reads as the Worker's sentence" ($e -eq "HTTP 413, too large once compressed")
+# a CuteCombat.lua: the same POST, its file part the diagnostics alone
+New-Item -ItemType Directory -Force /tmp/upcc | Out-Null
+Copy-Item /w/CuteCombat.lua /tmp/upcc/CuteCombat.lua
+$rc = Send-File -Url "http://127.0.0.1:8787/api/probe" -File "/tmp/upcc/CuteCombat.lua"
 $got = @(Receive-Job $job -Wait -AutoRemoveJob)
+$ccBody = [Text.Encoding]::GetEncoding("ISO-8859-1").GetString($got[2].body)
+$ccSent = [Text.Encoding]::GetEncoding("ISO-8859-1").GetString([System.IO.File]::ReadAllBytes("/w/CuteCombat.sent.lua"))
+Check "a CuteCombat.lua goes under its own name, the reply comes back" ($rc.ok -and $rc.kind -eq "cutecombat-diag" -and $ccBody.Contains('name="file"; filename="CuteCombat.lua"'))
+Check "its file part is CuteCombat.sent.lua and nothing more" ($ccBody.Contains("Content-Type: text/plain`r`n`r`n" + $ccSent + "`r`n--") -and -not ($ccBody -cmatch 'Helga|Tove|Brann|Orren|mobs|settings'))
 $req = $got[0]
 $latin = [Text.Encoding]::GetEncoding("ISO-8859-1")
 $body = $latin.GetString($req.body)
@@ -765,6 +776,86 @@ if (Test-Path /w/Cute-Uploader.zip) {
   $s = Get-StatusText (Read-Config)
   Check "status: the file as Cute's" ($s -match 'Cute_Quest\.lua, account ACC1: \d+ KB, written [0-9: -]+ by Cute')
 } else { Check "Cute's download was built for the test" $false }
+
+"`n=== N. Cute Combat: of CuteCombat.lua its fight diagnostics go, never what it learned or a name"
+Reset-App; New-Wow
+$acc = "$beta/WTF/Account/ACC1/SavedVariables"
+$cc = "$acc/CuteCombat.lua"
+$utf8 = New-Object System.Text.UTF8Encoding($false)
+$ccFull = [System.IO.File]::ReadAllText("/w/CuteCombat.lua", $utf8)
+[System.IO.File]::WriteAllText($cc, $ccFull, $utf8)
+$want = [System.IO.File]::ReadAllBytes("/w/CuteCombat.sent.lua")
+$goes = [byte[]]@(Get-UploadText $cc)
+$out = $latin.GetString($goes)
+Show "what goes" $out
+Check "the fixture comes out as CuteCombat.sent.lua, byte for byte" ([Convert]::ToBase64String($goes) -eq [Convert]::ToBase64String($want))
+Check "no member's name, no mobs, timelines, shared or settings" (-not ($out -cmatch 'Helga|Tove|Brann|Orren|Bj|mobs|shared|settings|lastPull|stack'))
+Check "diag: numbers, true/false and the three texts; a text or a table under another field never" ($out.Contains('["idSecret"] = 27,') -and $out.Contains('["meterOn"] = false,') -and $out.Contains('["ratio"] = 0.75,') -and $out.Contains('["meter"] = "damage meter off",') -and $out.Contains('["boss"] = "Blutf' + [char]0xc3 + [char]0xbc + 'rst Mandokir",') -and -not $out.Contains("lastTarget") -and -not $out.Contains("byPlayer"))
+Check "times to the minute" ($out.Contains('["when"] = 29851666,') -and $out.Contains('["at"] = 29851667,') -and -not ($out -match '= \d{10},'))
+Check "an error keeps its where, file and line" ($out.Contains('"after the fight: pooling: Interface/AddOns/CuteCombat/Pool.lua:120: attempt to index local ''lp'' (a nil value)"'))
+Check "a word shaped like a name and a GUID become (?)" ((Get-CombatScrub 'Share: start: bad sender \"Helga-ForeverNormal\" (Player-5139-00A1B2C3)\nTove, UNIT_DIED, UnitName, K') -ceq '(?): start: bad sender \"(?)-ForeverNormal\" ((?))\n(?), UNIT_DIED, UnitName, K')
+Check "a name the game wrote in \ddd escapes too, the file and line kept" ((Get-CombatScrub 'from Bj\195\184rn at Interface\\AddOns\\CuteCombat\\Share.lua:12') -ceq 'from (?) at Interface\\AddOns\\CuteCombat\\Share.lua:12')
+Check "cut again it is the same" ((Get-CombatDiagText $out) -ceq $out)
+Check "with the line ends Windows writes (CRLF) it is the same" ((Get-CombatDiagText ($latin.GetString($utf8.GetBytes($ccFull)).Replace("`n", "`r`n"))) -ceq $out)
+Check "the lists" (($CombatAllow -join ",") -ceq "diag,errors" -and ($CombatErrorKeys -join ",") -ceq "msg,v,at" -and ($DiagFiles -join ",") -ceq "CuteCombat.lua")
+Check "QuestBank's own list is as it was; CuteCombat.lua is found when asked for" ((@(Find-SavedVariables -Root "/tmp/wow") -join ",") -eq $betaSV -and (@(Find-SavedVariables -Root "/tmp/wow" -Names $DiagFiles) -join ",") -eq $cc)
+Check "a QuestBank.lua's own diag and errors go as before" ($latin.GetString((Get-UploadText $betaSV)).Contains('["diag"] = {'))
+New-Item -ItemType Directory -Force -Path $AppDir | Out-Null
+@{ wowPath = "/tmp/wow"; sent = @{} } | ConvertTo-Json | Set-Content $CfgFile
+$r = Send-Changes; "  first pass: " + $r
+Check "QuestBank.lua and CuteCombat.lua both go" ($r -eq "Sent 2 files to foreverrank.com." -and @($script:calls -match '^post .*CuteCombat\.lua$').Count -eq 1 -and $script:posts -eq 2)
+Check "the log names it" (@((Get-Content $LogFile) -match 'watching 2 file\(s\): .*QuestBank\.lua; .*CuteCombat\.lua').Count -eq 1 -and @((Get-Content $LogFile) -match '^\S+ \S+  sent .*CuteCombat\.lua :: upload #102 its fight diagnostics$').Count -eq 1)
+# the game writes the file again at every logout: other timelines and settings, the same diagnostics
+[System.IO.File]::WriteAllText($cc, $ccFull.Replace('"p:Helga"', '"p:Orren"').Replace('["role"] = "tank"', '["role"] = "healer"'), $utf8)
+$r = Send-Changes
+Check "the file written again with the same diagnostics is not sent again" ($r -eq "Nothing new since the last upload." -and $script:posts -eq 2)
+$s = Get-StatusText (Read-Config); Show "status" $s
+Check "status: one plain line says what goes of it, and that it went" ($s -match "\n   CuteCombat\.lua, account ACC1: only Cute Combat's fight diagnostics go, no names; written \d{4}-\d\d-\d\d \d\d:\d\d by Cute Combat 0\.5\.0; sent\n" -and @([regex]::Matches($s, 'Cute Combat''s fight diagnostics')).Count -eq 1)
+Check "status: QuestBank's own line is as it was" ($s -match 'QuestBank\.lua, account ACC1: \d+ KB, written [0-9: -]+ by QuestBank 3\.5\.10; sent')
+[System.IO.File]::WriteAllText($cc, $ccFull.Replace('["secs"] = 187,', '["secs"] = 211,'), $utf8)
+$s = Get-StatusText (Read-Config)
+Check "status: a new fight goes next" ($s -match 'by Cute Combat 0\.5\.0; changed since the last send, goes next')
+$r = Send-Changes
+Check "a new fight is sent" ($r -eq "Sent CuteCombat.lua to foreverrank.com." -and $script:posts -eq 3)
+# Cute Combat installed, no fight and no error yet: nothing of the file goes
+[System.IO.File]::WriteAllText($cc, "CuteCombatDB = {`n[`"mobs`"] = {`n[`"n:Helga`"] = {`n},`n},`n[`"settings`"] = {`n[`"role`"] = `"tank`",`n},`n}`n", $utf8)
+Check "no fight and no error in it: no bytes" (@(Get-UploadText $cc).Count -eq 0 -and (Get-SendHash $cc) -eq "")
+# (an unchanged file is not read again: the tray looks every 30 minutes, and the file can be large)
+$script:reads = 0; $readText = ${function:Get-UploadText}
+function Get-UploadText([string]$File) { $script:reads++; return (& $readText $File) }
+Get-SendHash $cc | Out-Null; Describe-File $cc (Read-Config) | Out-Null; Get-SendHash $cc | Out-Null
+Check "an unchanged CuteCombat.lua is not read again" ($script:reads -eq 0)
+Set-Item function:Get-UploadText $readText
+$r = Send-Changes
+Check "and nothing is posted" ($r -eq "Nothing new since the last upload." -and $script:posts -eq 3)
+Check "status says so" ((Get-StatusText (Read-Config)) -match 'by Cute Combat; no fight in it yet')
+# a file the game has not written whole
+[System.IO.File]::WriteAllText($cc, "CuteCombatDB = {`n[`"diag`"] = {`n[`"secs`"] = 1,`n", $utf8)
+$r = Send-Changes
+Check "a CuteCombat.lua cut short is not sent, and named" ($r -eq "Could not send CuteCombat.lua: not a CuteCombat.lua the game wrote whole. It tries again in 30 minutes." -and $script:posts -eq 3)
+[System.IO.File]::WriteAllText($cc, "QuestBankDB = {`n[`"chars`"] = {`n[`"Helga-Realm`"] = {`n},`n},`n[`"disc`"] = {`n},`n}`n", $utf8)
+$e = $null; try { Get-UploadText $cc | Out-Null } catch { $e = $_.Exception.Message }
+Check "another addon's table under that name is not read as QuestBank's" ($e -eq "not a CuteCombat.lua the game wrote whole")
+# a heavy file (thousands of learned mobs): its diagnostics still go
+$heavy = $ccFull.Replace('["shared"] = {', '["pad"] = "' + ("x" * 7MB) + '",' + "`n" + '["shared"] = {').Replace('["secs"] = 187,', '["secs"] = 305,')
+[System.IO.File]::WriteAllText($cc, $heavy, $utf8)
+$r = Send-Changes
+Check "a CuteCombat.lua over 6 MB still gives its small part" ($r -eq "Sent CuteCombat.lua to foreverrank.com." -and $script:posts -eq 4 -and @(Get-UploadText $cc).Count -lt 4KB)
+# Cute Combat alone, no QuestBank.lua in the game folder
+Reset-App; New-Wow
+Remove-Item $betaSV
+[System.IO.File]::WriteAllText($cc, $ccFull, $utf8)
+New-Item -ItemType Directory -Force -Path $AppDir | Out-Null
+@{ wowPath = "/tmp/wow"; sent = @{} } | ConvertTo-Json | Set-Content $CfgFile
+$r = Send-Changes
+Check "with no QuestBank.lua at all the diagnostics still go" ($r -eq "Sent CuteCombat.lua to foreverrank.com." -and $script:posts -eq 1)
+$r = Send-Changes
+Check "and the next pass still says QuestBank.lua is missing" ($r -eq "No QuestBank.lua found yet. Log a character out once with QuestBank installed." -and $script:posts -eq 1)
+$s = Get-StatusText (Read-Config); Show "status, Cute Combat alone" $s
+Check "status: its line is there, and QuestBank.lua still asked for" ($s -match 'CuteCombat\.lua, account ACC1: only Cute Combat''s fight diagnostics go, no names' -and $s -match 'No QuestBank\.lua yet: log a character out once with QuestBank installed\.')
+$script:WowPath = "/tmp/wow"; $script:answers = @("n", "n")
+$o = Run-Install
+Check "install names it among what it watches" ($o -match ([regex]::Escape("Watching $cc (Cute Combat's fight diagnostics only, no names)")))
 
 "`n" + ($script:checks - $script:fails) + " of " + $script:checks + " checks passed"
 if ($script:fails -gt 0) { exit 1 }

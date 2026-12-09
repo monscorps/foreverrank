@@ -25,12 +25,17 @@ are left out.
   python3 tools/probe_pull.py --parse FILE          # print a SavedVariables file or export as JSON
   python3 tools/probe_pull.py --selftest            # the parser and the merge against tools/fixtures/probe/
   python3 tools/probe_pull.py --publish-finds       # send research/questbank/finds.json to the Worker (owner-run)
+  python3 tools/probe_pull.py --cutecombat [N]      # print the newest (N) Cute Combat diagnostics pulled so far (no pull)
 
 Every run also writes research/questbank/finds.json: what two players' files agree on (finds_rows), two files sent from
 one address counting as one (the pull says where each upload came from; research/probe/where.json keeps it for
 --rebuild), the set the Worker serves at /api/finds.json once published, and gen_data.py's D.FIND beside the guides'
 seed. QuestBank.lua and Cute_Quest.lua (Cute's copy of the engine, counted as source "cute") are read through the allow-list (strip): the
 parts that hold no name. Cute.lua is never read.
+
+The uploader also sends Cute Combat's fight diagnostics (kind cutecombat-diag: CuteCombatDB.diag and .errors, never what
+that addon learned, its timelines or a name; strip_combat). They are pulled and kept under research/probe/ like every
+other upload, never merged into disc.json, and --cutecombat prints them as the lines /ccombat diag says in game.
 
 The admin key is read from worker/.probe-admin-key (gitignored) or the PROBE_ADMIN_KEY
 environment variable; it is never printed. Nothing here writes to the Worker but --publish-finds.
@@ -229,6 +234,165 @@ def strip(data):
     return out
 
 
+# ------------------------------------------------------------------- Cute Combat's fight diagnostics
+# CuteCombat.lua (tools/cutecombat): of CuteCombatDB only diag (what the last fight let the addon read) and errors (its
+# last caught Lua errors) are ever kept; its mobs, timelines, what a group shared and its settings hold members' names
+# and stay on the PC. The same rule is written in uploader/QuestBank-Uploader.ps1 (Get-CombatDiagText) and
+# worker/src/allow.js (stripCombatDiag), and --selftest checks all three against tools/fixtures/probe/CuteCombat.lua:
+#   diag    numbers and true/false under a field's own name (a small letter first: no character's name is written so),
+#           and three texts: the version, the meter's answer (small letters) and the encounter's name
+#   errors  each as its message, version and time; a word of the message shaped like a character's name (a capital,
+#           then small letters) and a player's GUID become (?), wherever they stand but in the file and line
+# Every time goes to the minute.
+COMBAT = "cutecombat-diag"
+CC_ALLOW = ("diag", "errors")
+CC_STRINGS = ("v", "meter", "boss")
+CC_ERROR_KEYS = ("msg", "v", "at")
+_CC_FIELD = re.compile(r"[a-z][A-Za-z0-9]{0,23}")
+_CC_VERSION = re.compile(r"[0-9][0-9A-Za-z.+-]{0,19}")
+_CC_METER = re.compile(r"[a-z ?]{1,40}")
+_CC_WORD = re.compile(r"((?:[A-Za-z0-9_./\\-])*\.lua:[0-9]+)|Player-[0-9]+-[0-9A-Fa-f]+|((?:[A-Za-z0-9_]|[^\x00-\x7F])+)")
+_CC_NAME = re.compile(r"(?:[A-Z]|[^\x00-\x7F])(?:[a-z]|[^\x00-\x7F])+")
+
+
+def scrub_message(s):
+    """An error's message as it may be kept (the text itself, its escapes already read)."""
+    def one(m):
+        if m.group(1) is not None:
+            return m.group(0)
+        if m.group(0).startswith("Player-") or _CC_NAME.fullmatch(m.group(0)):
+            return "(?)"
+        return m.group(0)
+    return _CC_WORD.sub(one, s)
+
+
+def _number(v):
+    return isinstance(v, (int, float)) and not isinstance(v, bool)
+
+
+def strip_combat(data):
+    """A CuteCombatDB as it may be kept: {"diag": {...}, "errors": [...]}, each only when it holds something."""
+    out = {}
+    d = data.get("diag") if isinstance(data, dict) else None
+    if isinstance(d, dict):
+        diag = {}
+        for k, v in d.items():
+            if not _CC_FIELD.fullmatch(k):
+                continue
+            if isinstance(v, bool):
+                diag[k] = v
+            elif _number(v):
+                diag[k] = _minute(v) if k in ("when", "at") else v
+            elif isinstance(v, str) and ((k == "v" and _CC_VERSION.fullmatch(v)) or (k == "meter" and _CC_METER.fullmatch(v))
+                                         or (k == "boss" and 1 <= len(v) <= 120)):
+                diag[k] = v
+        if diag:
+            out["diag"] = diag
+    e = data.get("errors") if isinstance(data, dict) else None
+    if isinstance(e, list):
+        errors = []
+        for r in e:
+            if not isinstance(r, dict) or not isinstance(r.get("msg"), str) or len(r["msg"]) > 1200:
+                continue
+            one = {"msg": scrub_message(r["msg"])}
+            if isinstance(r.get("v"), str) and _CC_VERSION.fullmatch(r["v"]):
+                one["v"] = r["v"]
+            if isinstance(r.get("at"), int) and not isinstance(r["at"], bool) and r["at"] >= 0:
+                one["at"] = _minute(r["at"])
+            errors.append(one)
+        if errors:
+            out["errors"] = errors[-20:]
+    return out
+
+
+# What /ccombat diag says in game of the last fight (tools/cutecombat/CuteCombat/Diag.lua, D.Lines): the sentences it
+# builds from diag, each with the fields it reads, in its order. --selftest reads Diag.lua and fails when one of them
+# is no longer there, so these follow the addon's. (Its other lines count the session's sharing and pooling: those are
+# not saved, so they are not here.)
+COMBAT_LINES = (
+    ("Last fight: %s, %d s.", ("boss", "secs")),
+    ("Casts: %d timed. Spell readable in the fight: %d, hidden: %d. Unit hidden: %d.", ("casts", "idPlain", "idSecret", "unitSecret")),
+    ("Mob names: readable %d, hidden %d.", ("namePlain", "nameSecret")),
+    ("Hits: %d events, readable %d, hidden %d, kept %d.", ("hits", "hitsPlain", "hitsSecret", "kept")),
+    ("Damage meter after the fight: %s, %d spells, %d never secret. The game's setting for it: %s.", ("meter", "spells", "never", "meterOn")),
+    ("Join: %d named, %d 'A or B', %d unnamed, %d spells with no cast, %d groups unplaced, %d mobs learned.",
+     ("named", "maybe", "unnamed", "left", "unplaced", "learned")),
+    ("Timeline: %d warnings shown, %d lines to chat, %d the client would not send, %d left out for the gap; %d casts asked 'on you'.",
+     ("warned", "said", "blocked", "thinned", "aimed")),
+)
+
+
+def _minutes_utc(v):
+    """A time kept to the minute (or, from a file read here, still in seconds) as "2026-12-09 17:20 UTC"; None for none."""
+    if not _number(v) or v <= 0:
+        return None
+    secs = v * 60 if v < 10 ** 9 else v
+    return datetime.datetime.fromtimestamp(secs, datetime.timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+
+
+def combat_lines(data):
+    """The diagnostics as readable lines: Diag.lua's sentences from diag, any field they do not read, the saved errors."""
+    d = data.get("diag") if isinstance(data.get("diag"), dict) else None
+    errors = data.get("errors") if isinstance(data.get("errors"), list) else []
+    ver = (d or {}).get("v") or next((e["v"] for e in reversed(errors) if e.get("v")), None) or "?"
+    lines = ["Cute Combat %s" % ver]
+    if d is None:
+        lines.append("No fight seen yet.")
+    else:
+        began = _minutes_utc(d.get("when"))
+        if began:
+            lines[0] += ", the fight began %s" % began
+        num = lambda k: d[k] if _number(d.get(k)) else 0  # noqa: E731
+        said = set(("v", "when"))
+        for fmt, fields in COMBAT_LINES:
+            said.update(fields)
+            args = []
+            for k in fields:
+                if k == "boss":
+                    args.append(d.get("boss") or "no encounter")
+                elif k == "meter":
+                    args.append(d.get("meter") or "?")
+                elif k == "meterOn":
+                    args.append("on" if d.get(k) is True else "OFF (Options, Advanced, Enable Damage Meter)" if d.get(k) is False else "not readable")
+                else:
+                    args.append(num(k))
+            lines.append(fmt % tuple(args))
+        more = ["%s %s" % (k, json.dumps(d[k])) for k in sorted(d) if k not in said]
+        if more:
+            lines.append("Also in diag: " + ", ".join(more) + ".")
+    if errors:
+        lines.append("Errors kept: %d." % len(errors))
+        for e in errors:
+            lines.append("  %s, %s: %s" % (e.get("v") or "?", _minutes_utc(e.get("at")) or "no time", e["msg"].replace("\n", " / ")))
+    else:
+        lines.append("No errors kept.")
+    return lines
+
+
+def show_combat(raw_dir, n=1):
+    """Print the newest n Cute Combat diagnostics kept in raw_dir, the newest last. Returns how many were printed."""
+    files = sorted(f for f in os.listdir(raw_dir) if re.fullmatch(r"\d+-%s\.lua" % re.escape(COMBAT), f)) if os.path.isdir(raw_dir) else []
+    if not files:
+        print("no Cute Combat diagnostics in %s yet: python3 tools/probe_pull.py pulls what the uploader sent" % (
+            os.path.relpath(raw_dir, REPO) if raw_dir.startswith(REPO) else raw_dir))
+        return 0
+    wheres = read_where(raw_dir)
+    shown = files[-max(1, n):]
+    for f in shown:
+        uid = int(f.split("-")[0])
+        try:
+            kind, data = decode(open(os.path.join(raw_dir, f), encoding="utf-8").read())
+        except (ValueError, LuaError, KeyError) as e:
+            print("upload #%d could not be read: %s" % (uid, e))
+            continue
+        print("upload #%d%s" % (uid, ", from " + wheres[str(uid)] if str(uid) in wheres else ""))
+        for line in combat_lines(data):
+            print("  " + line)
+    if len(files) > len(shown):
+        print("(%d older kept: --cutecombat %d shows them all)" % (len(files) - len(shown), len(files)))
+    return len(shown)
+
+
 def decode(text):
     """(kind, data): what an upload holds. data is the JSON-shaped content; disc(data) finds the notes. QuestBank.lua and
     Cute_Quest.lua (Cute's copy of the engine) are read through the allow-list; Cute.lua (CuteDB: the guild's roster,
@@ -242,6 +406,8 @@ def decode(text):
         return "questbank-savedvars", strip(parse_savedvariables(t)["QuestBankDB"])
     if re.match(r"^CuteQuestDB\s*=", t):
         return "cutequest-savedvars", strip(parse_savedvariables(t)["CuteQuestDB"])
+    if re.match(r"^CuteCombatDB\s*=", t):
+        return COMBAT, strip_combat(parse_savedvariables(t)["CuteCombatDB"])
     if re.match(r"^CuteDB\s*=", t):
         raise ValueError("a Cute.lua (the guild's roster and values): never read")
     raise ValueError("not an FPROBE export or a ForeverProbe/QuestBank SavedVariables file")
@@ -1252,6 +1418,8 @@ def merge_upload(acc, text, source="local", where=None):
     so a file where only a tooltip or a spot changed still brings that, and one where only the notes changed doesn't
     count its items or vote for its spots again. Notes from a client other than Forever are left out, spots too."""
     kind, data = decode(text)
+    if kind == COMBAT:
+        return kind, False  # (Cute Combat's diagnostics: kept beside the others, no part of QuestBank's data)
     if kind == "cutequest-savedvars":
         source = "cute"  # (Cute's copy of the engine: counted apart, merged the same)
     meta = acc["meta"]
@@ -1439,7 +1607,11 @@ def pull(acc, endpoint, key, raw_dir, limit=20):
                 print("  upload #%d (%s) could not be read: %s" % (row["id"], row["kind"], e))
                 kind, notes = row["kind"], False
             s = row.get("summary") or {}
-            print("  #%d %s from %s: %s%s" % (row["id"], kind, row.get("source"), s.get("char") or s.get("addon") or "", "" if notes else " (no QuestBank notes)"))
+            if kind == COMBAT:
+                print("  #%d %s from %s: Cute Combat %s, %s error(s) (--cutecombat prints it)" % (
+                    row["id"], kind, row.get("source"), s.get("addon") or "?", s.get("errors", "?")))
+            else:
+                print("  #%d %s from %s: %s%s" % (row["id"], kind, row.get("source"), s.get("char") or s.get("addon") or "", "" if notes else " (no QuestBank notes)"))
             after = row["id"]
             new += 1
         acc["meta"]["last_id"] = after
@@ -1771,6 +1943,7 @@ def selftest():
     again = qt.replace("21, -- [3]\n", "21, -- [3]\n\t\t\t\t300, -- [4]\n\t\t\t\t5, -- [5]\n\t\t\t\t21, -- [6]\n", 1)
     assert again != qt and merge_upload(acc7, again, "fixture")[1] and len(acc7["dur"]["127"]) == 2, "a new completion is a new sample"
     selftest_finds()
+    selftest_combat()
     print("selftest OK:", summary(acc))
     print("selftest OK:", summary(acc3))
 
@@ -2017,6 +2190,131 @@ def selftest_finds():
     print("selftest OK: a secret key in one file hides the object; one address is one witness")
 
 
+def selftest_combat():
+    """Cute Combat's diagnostics: the fixture through the filter, the three copies of the rule, the pull, the lines."""
+    import contextlib, io, tempfile
+    fx = os.path.join(HERE, "fixtures", "probe")
+    full = open(os.path.join(fx, "CuteCombat.lua"), encoding="utf-8").read()
+    sent = open(os.path.join(fx, "CuteCombat.sent.lua"), encoding="utf-8").read()
+    whole = parse_savedvariables(full)["CuteCombatDB"]
+    assert whole["mobs"]["e:663"]["plan"]["events"][0]["aim"] == "p:Helga" and whole["shared"]["e:663"]["from"] == "Brann-ForeverNormal", \
+        "the fixture holds what a real file holds: members' names in the timelines and in what was shared"
+    kind, data = decode(full)
+    assert kind == COMBAT and sorted(data) == ["diag", "errors"], (kind, sorted(data))
+    assert decode(sent) == (COMBAT, data), "what the uploader and the Worker keep of the fixture (CuteCombat.sent.lua) reads as the same"
+    assert strip_combat(data) == data, "cut again it is the same"
+    assert decode(full.replace("\n", "\r\n")) == (COMBAT, data), "with the line ends Windows writes (CRLF) it is the same"
+    kept = json.dumps(data, ensure_ascii=False)
+    for word in ("Helga", "Tove", "Brann", "Orren", "Bj", "mobs", "shared", "settings", "lastPull", "stack", "lastTarget", "byPlayer", "Player-"):
+        assert word not in kept, "%r in what is kept" % word
+    d = data["diag"]
+    assert d["v"] == "0.5.0" and d["when"] == 1791100000 // 60 and d["meterOn"] is False and d["ratio"] == 0.75 \
+        and d["meter"] == "damage meter off" and d["boss"] == "Blutf\u00fcrst Mandokir" and d["idSecret"] == 27, d
+    assert data["errors"] == [
+        {"msg": "after the fight: pooling: Interface/AddOns/CuteCombat/Pool.lua:120: attempt to index local 'lp' (a nil value)",
+         "v": "0.5.0", "at": 1791100031 // 60},
+        {"msg": 'CHAT_MSG_ADDON: Interface/AddOns/CuteCombat/Share.lua:365: bad sender "(?)-ForeverNormal" ((?))\n(?) said so, UnitName too',
+         "v": "0.5.0", "at": 1791100092 // 60}], data["errors"]
+    assert scrub_message('Share: start: bad sender "Helga-ForeverNormal" (Player-5139-00A1B2C3)\nTove, UNIT_DIED, UnitName, K') == \
+        '(?): start: bad sender "(?)-ForeverNormal" ((?))\n(?), UNIT_DIED, UnitName, K'
+    assert scrub_message("from Bj\u00f8rn at Interface\\AddOns\\CuteCombat\\Share.lua:12") == "from (?) at Interface\\AddOns\\CuteCombat\\Share.lua:12"
+    assert strip_combat({"mobs": {"n:Helga": {}}, "settings": {}}) == {} and strip_combat({"diag": "Helga", "errors": {"Helga": 1}}) == {}
+    assert strip_combat({"errors": [{"msg": "x", "v": "Helga", "at": True}] * 25}) == {"errors": [{"msg": "x"}] * 20}, "the last twenty, each field by its shape"
+
+    # one rule in three places: the uploader's PowerShell and the Worker's allow.js name the same parts and fields
+    ps1 = open(os.path.join(REPO, "uploader", "QuestBank-Uploader.ps1"), encoding="ascii").read()
+    js = open(os.path.join(REPO, "worker", "src", "allow.js"), encoding="utf-8").read()
+    words = lambda pat, text: re.findall(r"[\"'](\w+)[\"']", re.search(pat, text).group(1))  # noqa: E731
+    for name, want in (("CombatAllow", CC_ALLOW), ("CombatStrings", CC_STRINGS), ("CombatErrorKeys", CC_ERROR_KEYS)):
+        assert words(r"\$%s\s*=\s*@\(([^)]*)\)" % name, ps1) == list(want), "the uploader's $" + name
+    for name, want in (("CC_ALLOW", CC_ALLOW), ("CC_STRINGS", CC_STRINGS), ("CC_ERROR_KEYS", CC_ERROR_KEYS)):
+        assert words(r"export const %s = \[([^\]]*)\]" % name, js) == list(want), "the Worker's " + name
+    assert "'%s': /^\\s*CuteCombatDB\\s*=/" % COMBAT in open(os.path.join(REPO, "worker", "src", "index.js"), encoding="utf-8").read(), "the Worker's kind"
+
+    # never a part of QuestBank's data: merged, rebuilt or pulled, disc.json's content stays as it was
+    acc = empty()
+    before = json.dumps(acc, sort_keys=True)
+    assert merge_upload(acc, full, "uploader") == (COMBAT, False) and json.dumps(acc, sort_keys=True) == before
+
+    # the addon's own files: every field Diag.Save writes is one the rule lets through (and the fixture has it), and an
+    # error is saved under the three fields kept. A field added there under another shape stops here, not on a PC
+    lua = open(os.path.join(HERE, "cutecombat", "CuteCombat", "Diag.lua"), encoding="utf-8").read()
+    saved = re.search(r"K\.DB\(\)\.diag = \{(.*?)\n  \}", lua, re.S).group(1)
+    fields = re.findall(r"(?:^|,)\s*(\w+) = ", saved, re.M)
+    assert len(fields) >= 29 and all(_CC_FIELD.fullmatch(k) for k in fields), fields
+    assert set(fields) <= set(whole["diag"]), "Diag.lua saves %r: add them to tools/fixtures/probe/CuteCombat.lua" % sorted(set(fields) - set(whole["diag"]))
+    assert set(fields) <= set(d), "a field Diag.lua saves is cut: %r" % sorted(set(fields) - set(d))
+    core = open(os.path.join(HERE, "cutecombat", "CuteCombat", "Core.lua"), encoding="utf-8").read()
+    one = re.search(r"db\.errors\[#db\.errors \+ 1\] = \{([^}]*)\}", core).group(1)
+    assert re.findall(r"(\w+) = ", one) == list(CC_ERROR_KEYS), "Core.lua saves an error as %r" % one
+    # the lines: Diag.lua's own sentences, read from the addon's file so that these follow it
+    for fmt, fields in COMBAT_LINES:
+        at = lua.find('("%s"):format(' % fmt)
+        assert at >= 0, "Diag.lua no longer says %r: COMBAT_LINES in tools/probe_pull.py is to follow it" % fmt
+        call = re.split(r"\n  \S", lua[at + len(fmt) + 4:], 1)[0]
+        read = [k for i, k in enumerate(re.findall(r"\bd\.(\w+)", call)) if k not in re.findall(r"\bd\.(\w+)", call)[:i]]
+        assert read == list(fields), "Diag.lua reads %r for %r, COMBAT_LINES says %r" % (read, fmt, fields)
+    want = [
+        "Cute Combat 0.5.0, the fight began 2026-10-04 07:46 UTC",
+        "Last fight: Blutf\u00fcrst Mandokir, 187 s.",
+        "Casts: 31 timed. Spell readable in the fight: 4, hidden: 27. Unit hidden: 0.",
+        "Mob names: readable 31, hidden 0.",
+        "Hits: 412 events, readable 0, hidden 412, kept 0.",
+        "Damage meter after the fight: damage meter off, 0 spells, 0 never secret. The game's setting for it: OFF (Options, Advanced, Enable Damage Meter).",
+        "Join: 0 named, 1 'A or B', 5 unnamed, 0 spells with no cast, 0 groups unplaced, 1 mobs learned.",
+        "Timeline: 3 warnings shown, 1 lines to chat, 0 the client would not send, 0 left out for the gap; 2 casts asked 'on you'.",
+        "Also in diag: ratio 0.75.",
+        "Errors kept: 2.",
+        "  0.5.0, 2026-10-04 07:47 UTC: after the fight: pooling: Interface/AddOns/CuteCombat/Pool.lua:120: attempt to index local 'lp' (a nil value)",
+        '  0.5.0, 2026-10-04 07:48 UTC: CHAT_MSG_ADDON: Interface/AddOns/CuteCombat/Share.lua:365: bad sender "(?)-ForeverNormal" ((?)) / (?) said so, UnitName too',
+    ]
+    assert combat_lines(data) == want, "\n".join(combat_lines(data))
+    assert combat_lines({"errors": [{"msg": "x", "v": "0.5.1"}]}) == ["Cute Combat 0.5.1", "No fight seen yet.", "Errors kept: 1.", "  0.5.1, no time: x"]
+    assert combat_lines({"diag": {"v": "0.6.0"}})[1:3] == ["Last fight: no encounter, 0 s.", "Casts: 0 timed. Spell readable in the fight: 0, hidden: 0. Unit hidden: 0."]
+
+    # the pull keeps the body under raw_dir like every other upload, merges nothing of it, and --cutecombat prints it
+    # (a stand-in for the Worker; nothing leaves this machine)
+    gz = lambda text: base64.b64encode(gzip.compress(text.encode())).decode()  # noqa: E731
+    later = sent.replace('["secs"] = 187,', '["secs"] = 211,')
+    pages = [{"rows": [{"id": 4, "kind": COMBAT, "source": "uploader", "ip_hash": "0123456789abcdef", "summary": {"addon": "0.5.0", "errors": 2},
+                        "body_gzip_base64": gz(sent.strip())},
+                       {"id": 5, "kind": COMBAT, "source": "uploader", "ip_hash": None, "summary": {"addon": "0.5.0", "errors": 2},
+                        "body_gzip_base64": gz(later.strip())}]}, {"rows": []}]
+    real = urllib.request.urlopen
+    urllib.request.urlopen = lambda req, timeout=None: io.BytesIO(json.dumps(pages.pop(0)).encode())
+    try:
+        with tempfile.TemporaryDirectory() as raw:
+            said = io.StringIO()
+            with contextlib.redirect_stdout(said):
+                assert show_combat(raw) == 0
+            assert "no Cute Combat diagnostics" in said.getvalue()
+            pacc = empty()
+            said = io.StringIO()
+            with contextlib.redirect_stdout(said):
+                assert pull(pacc, "https://worker.invalid", "k", raw, limit=2) == 2
+            assert "#4 cutecombat-diag from uploader: Cute Combat 0.5.0, 2 error(s)" in said.getvalue(), said.getvalue()
+            assert sorted(f for f in os.listdir(raw) if f != WHERE_FILE) == ["00004-cutecombat-diag.lua", "00005-cutecombat-diag.lua"]
+            assert open(os.path.join(raw, "00004-cutecombat-diag.lua"), encoding="utf-8").read() == sent.strip()
+            assert dict(pacc["meta"], last_id=0) == empty()["meta"] and pacc["meta"]["last_id"] == 5 and pacc["q"] == {}, pacc["meta"]
+            said = io.StringIO()
+            with contextlib.redirect_stdout(said):
+                assert show_combat(raw) == 1
+            out = said.getvalue().split("\n")
+            assert out[0] == "upload #5" and out[2] == "  Last fight: Blutf\u00fcrst Mandokir, 211 s." and out[-2] == "(1 older kept: --cutecombat 2 shows them all)", out
+            said = io.StringIO()
+            with contextlib.redirect_stdout(said):
+                assert show_combat(raw, 5) == 2
+            assert said.getvalue().startswith("upload #4, from " + source_of("0123456789abcdef") + "\n  Cute Combat 0.5.0"), said.getvalue()[:80]
+            # a rebuild reads the folder again: these files are passed over
+            racc = empty()
+            for f in sorted(x for x in os.listdir(raw) if re.match(r"^\d+-", x)):
+                merge_upload(racc, open(os.path.join(raw, f), encoding="utf-8").read(), "rebuild")
+            assert json.dumps(racc, sort_keys=True) == before
+    finally:
+        urllib.request.urlopen = real
+    print("selftest OK: Cute Combat's diagnostics: diag and errors only, no name; kept beside the uploads, never merged")
+
+
 def write_finds(acc, path):
     """finds.json: { v: 1, at: the day (yyyymmdd, UTC), rows: finds_rows() }, the shape the Worker serves. Returns the rows."""
     rows = finds_rows(acc)
@@ -2052,9 +2350,14 @@ def main():
                     help="start over from the decoded uploads in --raw-dir, without pulling (run plain afterwards for what is new)")
     ap.add_argument("--publish-finds", action="store_true",
                     help="send research/questbank/finds.json to the Worker's /api/finds (admin key; the owner runs it)")
+    ap.add_argument("--cutecombat", nargs="?", type=int, const=1, metavar="N",
+                    help="print the newest (N) Cute Combat fight diagnostics kept in --raw-dir as /ccombat diag's lines; pulls nothing")
     a = ap.parse_args()
     if a.selftest:
         return selftest()
+    if a.cutecombat is not None:
+        show_combat(a.raw_dir, a.cutecombat)
+        return
     if a.publish_finds:
         return publish_finds(a.endpoint, admin_key())
     if a.parse:

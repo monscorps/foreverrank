@@ -1,7 +1,8 @@
 // Tests for the Worker's upload and finds endpoints, run with: node worker/test.mjs (Node 18 or later; nothing is
 // deployed, D1 is a stand-in that understands the few statements these endpoints make). Exits 1 on a failed check.
+import { readFileSync } from 'node:fs';
 import worker, { findsProblem } from './src/index.js';
-import { ALLOW, stripSavedVariables } from './src/allow.js';
+import { ALLOW, stripSavedVariables, CC_ALLOW, stripCombatDiag, scrubMessage } from './src/allow.js';
 
 let checks = 0, fails = 0;
 function check(name, cond) {
@@ -149,6 +150,45 @@ r = await upload('QuestBankDB = {\n["disc"] = {\n', 'QuestBank.lua');
 check('a file cut short is refused', r.status === 400 && /cut short/.test(r.body.error));
 r = await upload('FPROBE2:{"snapshots":[],"meta":{"addon":"0.4.8"}}', 'export.txt');
 check('an old ForeverProbe export is still taken as it is', r.status === 200 && r.body.kind === 'export');
+
+console.log('=== Cute Combat: its fight diagnostics, nothing else of the file');
+// one file and what must come out of it, shared with the uploader's tests and probe_pull.py --selftest
+const fixture = (name) => readFileSync(new URL('../tools/fixtures/probe/' + name, import.meta.url), 'utf8');
+const ccFull = fixture('CuteCombat.lua'), ccSent = fixture('CuteCombat.sent.lua');
+check('the list', JSON.stringify(CC_ALLOW) === JSON.stringify(['diag', 'errors']));
+const ccCut = stripCombatDiag(ccFull);
+check('the fixture comes out as CuteCombat.sent.lua, byte for byte', ccCut === ccSent);
+check('cut again it is the same', stripCombatDiag(ccCut) === ccCut);
+check('with the line ends Windows writes (CRLF) it is the same', stripCombatDiag(ccFull.replace(/\n/g, '\r\n')) === ccSent);
+check('no member\'s name, no mobs, timelines, shared or settings', !/Helga|Tove|Brann|Orren|Bj|mobs|shared|settings|lastPull|stack/.test(ccCut));
+check('diag: numbers, true/false and the three texts; a text or a table under another field never',
+  ccCut.includes('["idSecret"] = 27,') && ccCut.includes('["meterOn"] = false,') && ccCut.includes('["ratio"] = 0.75,')
+  && ccCut.includes('["boss"] = "Blutf\u00fcrst Mandokir",') && !ccCut.includes('lastTarget') && !ccCut.includes('byPlayer'));
+check('times to the minute', ccCut.includes('["when"] = 29851666,') && ccCut.includes('["at"] = 29851667,') && !/= \d{10},/.test(ccCut));
+check('an error keeps its where, file and line', ccCut.includes('"after the fight: pooling: Interface/AddOns/CuteCombat/Pool.lua:120: attempt to index local \'lp\' (a nil value)"'));
+check('a word shaped like a name and a GUID become (?)', scrubMessage('Share: start: bad sender \\"Helga-ForeverNormal\\" (Player-5139-00A1B2C3)\\nTove, UNIT_DIED, UnitName, K') ===
+  '(?): start: bad sender \\"(?)-ForeverNormal\\" ((?))\\n(?), UNIT_DIED, UnitName, K');
+check('a name the game wrote in \\ddd escapes too', scrubMessage('from Bj\\195\\184rn at Interface\\\\AddOns\\\\CuteCombat\\\\Share.lua:12') === 'from (?) at Interface\\\\AddOns\\\\CuteCombat\\\\Share.lua:12');
+check('a file cut short is none', stripCombatDiag('CuteCombatDB = {\n["diag"] = {\n') === null);
+check('another file is none', stripCombatDiag('QuestBankDB = {\n}\n') === null);
+check('a file with no fight and no error keeps nothing', stripCombatDiag('CuteCombatDB = {\n["mobs"] = {\n["n:Helga"] = {\n},\n},\n["settings"] = {\n},\n}\n') === '');
+const before = env.DB.uploads.length;
+r = await upload(ccFull, 'CuteCombat.lua');
+check('a CuteCombat.lua is taken as its own kind: ' + JSON.stringify(r.body), r.status === 200 && r.body.ok && r.body.kind === 'cutecombat-diag'
+  && r.body.summary.addon === '0.5.0' && r.body.summary.errors === 2 && r.body.summary.fight === true && r.body.summary.meter === 'damage meter off');
+kept = await stored(r.body.id);
+check('stored as the diagnostics alone', kept === ccSent.trim() && env.DB.uploads[r.body.id - 1].kind === 'cutecombat-diag');
+r = await upload(ccSent, 'CuteCombat.lua');
+check('what the uploader sends of the same file is a duplicate', r.status === 200 && r.body.duplicate === true && env.DB.uploads.length === before + 1);
+r = await upload(ccFull.replace('"p:Helga"', '"p:Orren"').replace('["role"] = "tank"', '["role"] = "healer"'), 'CuteCombat.lua');
+check('the same diagnostics with other timelines and settings: a duplicate', r.status === 200 && r.body.duplicate === true && env.DB.uploads.length === before + 1);
+r = await upload('CuteCombatDB = {\n["mobs"] = {\n["n:Helga"] = {\n},\n},\n}\n', 'CuteCombat.lua');
+check('one with no diagnostics is refused, nothing stored: ' + JSON.stringify(r.body), r.status === 400 && /no fight and no error/.test(r.body.error) && env.DB.uploads.length === before + 1);
+r = await upload('CuteCombatDB = {\n["diag"] = {\n', 'CuteCombat.lua');
+check('one cut short is refused', r.status === 400 && /cut short/.test(r.body.error));
+const big = 'CuteCombatDB = {\n["diag"] = {\n["secs"] = 1,\n},\n["mobs"] = {\n["x"] = "' + 'a'.repeat(6 * 1024 * 1024) + '",\n},\n}\n';
+r = await upload(big, 'CuteCombat.lua');
+check('the same size limit', r.status === 413);
 
 console.log('=== the pull');
 // (fix-data) probe_pull counts a find's witnesses by where the uploads came from: the pull says it, as the address's

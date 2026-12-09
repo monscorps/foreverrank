@@ -20,7 +20,7 @@
  * ever claim otherwise.
  */
 
-import { stripSavedVariables } from './allow.js';
+import { stripSavedVariables, stripCombatDiag } from './allow.js';
 
 const WCL_BANDS = [
   { min: 100, band: 'gold' },
@@ -710,6 +710,13 @@ async function handleStats(env) {
  * (tools/probe_pull.py, behind PROBE_ADMIN_KEY). Uploads carry no account
  * identity: only what the addon noted. Duplicates (same bytes once cut) are
  * acknowledged, not stored twice.
+ *
+ * A CuteCombat.lua (the Cute Combat addon) is taken as a kind of its own,
+ * cutecombat-diag, for its diagnostics alone: what the last fight let the
+ * addon read and its caught errors (allow.js, stripCombatDiag). What it
+ * learned, the timelines and what a group shared hold members' names and are
+ * cut away before anything is kept; the pull tool never merges this kind
+ * into QuestBank's data (tools/probe_pull.py --cutecombat prints it).
  * ---------------------------------------------------------------------- */
 const PROBE_MAX_TEXT = 6 * 1024 * 1024;   // bytes of text accepted
 const PROBE_MAX_GZ = 900 * 1024;           // bytes stored per row (D1 keeps rows under 1 MB)
@@ -718,6 +725,7 @@ const PROBE_KINDS = {
   'probe-savedvars': /^\s*ForeverProbeDB\s*=/,
   'questbank-savedvars': /^\s*QuestBankDB\s*=/,
   'cutequest-savedvars': /^\s*CuteQuestDB\s*=/,
+  'cutecombat-diag': /^\s*CuteCombatDB\s*=/,
 };
 const NEVER = /^\s*CuteDB\s*=/;           // Cute.lua: the guild's roster, GUIDs and members' Only-you values
 const STRIPPED = new Set(['questbank-savedvars', 'cutequest-savedvars']);
@@ -762,6 +770,12 @@ function probeSummary(kind, text) {
     } catch (e) {
       out.parse = 'export JSON did not parse';
     }
+  } else if (kind === 'cutecombat-diag') {
+    // (the text is the one stripCombatDiag wrote: one field a line)
+    out.addon = grab(/\["v"\]\s*=\s*"([^"]+)"/);
+    out.fight = /^\t\["diag"\] = \{$/m.test(text);
+    out.meter = grab(/^\t\t\["meter"\] = "([^"]+)",$/m);
+    out.errors = (text.match(/^\t\t\t\["msg"\] = /gm) || []).length;
   } else {
     // a SavedVariables file: a light read, no Lua parsing here
     out.build = grab(/\["build"\]\s*=\s*"([^"]+)"/);
@@ -846,6 +860,12 @@ async function handleProbeUpload(req, env, ctx) {
     if (!cut) return json({ error: 'that file is cut short: log out once so the game writes it whole, then send it again' }, 400);
     trimmed = cut.trim();
   }
+  if (kind === 'cutecombat-diag') {
+    const cut = stripCombatDiag(trimmed);
+    if (cut === null) return json({ error: 'that file is cut short: log out once so the game writes it whole, then send it again' }, 400);
+    if (!cut) return json({ error: 'that CuteCombat.lua holds no fight and no error yet: nothing to send' }, 400);
+    trimmed = cut.trim();
+  }
 
   const hash = await sha256Hex(trimmed);
   const dup = await env.DB.prepare('SELECT id, received FROM probe_uploads WHERE hash = ?').bind(hash).first();
@@ -863,13 +883,16 @@ async function handleProbeUpload(req, env, ctx) {
 
   // a one-line note to ForeverRank's own Discord (a locked channel), when one is configured; the file itself never goes there
   if (env.PROBE_WEBHOOK && /^https:\/\/discord\.com\/api\/webhooks\//.test(env.PROBE_WEBHOOK)) {
-    const bits = [summary.char || 'someone', summary.level != null ? `level ${summary.level}` : null,
-      summary.quests != null ? `${summary.quests} quests noted` : null, summary.build ? `build ${summary.build}` : null].filter(Boolean);
+    const bits = kind === 'cutecombat-diag'
+      ? ['Cute Combat ' + (summary.addon || '?'), summary.meter ? `meter: ${summary.meter}` : null, `${summary.errors} error(s)`].filter(Boolean)
+      : [summary.char || 'someone', summary.level != null ? `level ${summary.level}` : null,
+        summary.quests != null ? `${summary.quests} quests noted` : null, summary.build ? `build ${summary.build}` : null].filter(Boolean);
     const line = `ForeverRank upload #${id} (${kind}, ${source}): ${bits.join(', ')}`;
     const post = fetch(env.PROBE_WEBHOOK, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ content: line }) }).catch(() => {});
     if (ctx && ctx.waitUntil) ctx.waitUntil(post);
   }
-  return json({ ok: true, id, kind, summary, message: 'Received, thank you. It goes into the next QuestBank data release.' });
+  return json({ ok: true, id, kind, summary,
+    message: kind === 'cutecombat-diag' ? 'Received, thank you.' : 'Received, thank you. It goes into the next QuestBank data release.' });
 }
 
 async function handleProbeStats(env) {
