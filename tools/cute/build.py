@@ -28,7 +28,9 @@ size), then check the page:
   - the Download button is black text on a white button through the whole cascade (forever.css included), at rest
     and on hover
   --online also fetches every external link (needs the network).
-Prints each check; exits 1 with the problems when any fails. Python 3 standard library only."""
+Prints each check; exits 1 with the problems when any fails. Python 3 standard library only.
+While _config.yml's exclude list names addons/cute the page is offline (the site serves nothing of the folder): the
+build and its checks run as ever and the last line before OK says so."""
 import html as htmlmod, os, re, shutil, subprocess, sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -926,6 +928,13 @@ def check_download_cascade(page_rules, site_rules):
         ok("Download button is dark text on a light button at rest, on hover and on focus; the small print too")
 
 
+def page_offline():
+    """True while the site does not serve this page's folder: _config.yml's exclude list names addons/cute (the owner
+    took the Cute page offline on 2026-12-10). The folder still builds and is checked here; nothing in it is live."""
+    cfg = open(os.path.join(ROOT, "_config.yml"), encoding="utf-8").read()
+    return re.search(r"^[ \t]*-[ \t]*[\"']?addons(/cute)?/?[\"']?[ \t]*$", cfg, re.M) is not None
+
+
 def main():
     print("build: Cute page")
     version = toc_version()
@@ -993,6 +1002,8 @@ def main():
             print("  - " + p)
         sys.exit(1)
     print("problems: 0")
+    if page_offline():
+        print("  note the Cute page is OFFLINE: _config.yml excludes addons/cute, so the site serves none of this (no page, no download) until that line goes")
     print("OK")
 
 

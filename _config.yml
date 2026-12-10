@@ -9,3 +9,6 @@ exclude:
   - README.md
   - SOURCES.md
   - questbank/img/README.md
+  # The Cute page and all its downloads: offline since 2026-12-10, on the owner's word. The folder stays in the repo as
+  # it was live, so tools/cute/build.py still builds and checks it; take the next line out to put the page back.
+  - addons/cute
