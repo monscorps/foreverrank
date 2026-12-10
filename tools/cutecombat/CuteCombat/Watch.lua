@@ -45,6 +45,14 @@ local function identify(unit)
                  level = K.Ask(UnitLevel, unit) }
   local guid = K.Ask(UnitGUID, unit)
   if type(guid) == "string" then info.cid = tonumber(guid:match("^%a+%-%d+%-%d+%-%d+%-%d+%-(%d+)")) end
+  -- (its full health: plain before the pull, hidden in it. What was read of this unit while it could be is kept)
+  local hp = type(UnitHealthMax) == "function" and K.Ask(UnitHealthMax, unit) or nil
+  local was = W.ident[unit]
+  if type(hp) == "number" and hp > 0 then
+    -- (hpOwn: read of your target, your focus or a boss frame, the creature you mean; a name plate's may be
+    -- another of its name)
+    info.hp, info.hpOwn = hp, (unit == "target" or unit == "focus" or unit:find("^boss%d") ~= nil) or nil
+  elseif was and was.name == name then info.hp, info.hpOwn = was.hp, was.hpOwn end
   W.ident[unit] = info
   return info
 end
@@ -474,6 +482,8 @@ function W.Sweep(fresh)
     W.packs, W.peak = {}, 0
   end
   local plates, nameless, bosses, lost = nil, 0, 0, false
+  -- (W.inView: this look found an enemy of the fight through some token: the fight asks after each)
+  W.inView = false
   for _, unit in ipairs(TOKENS) do
     if K.Ask(UnitExists, unit) == true and token(unit) and K.Ask(UnitIsTapDenied, unit) ~= true then
       local e = engaged(unit)
@@ -486,6 +496,7 @@ function W.Sweep(fresh)
           end
         end
         if e == true then
+          W.inView = true
           if unit:find("^boss") then bosses = bosses + 1 end
           if info then
             -- (seen standing in the fight, not casting: the fight keeps the two apart)

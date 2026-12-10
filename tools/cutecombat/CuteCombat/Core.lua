@@ -5,7 +5,7 @@
 -- This file: the namespace, the guards for the client's secret values, the saved data, events and the slash command.
 -- The combat log (COMBAT_LOG_EVENT_UNFILTERED) is closed to addons on this client and is never registered.
 local ADDON, K = ...
-K.version = "0.8.5"
+K.version = "0.8.6"
 K.NAME = "Cute Combat"
 CuteCombat = K
 
@@ -54,6 +54,9 @@ K.looks = {}
 -- may be several spells cast the same way; a line is one cast, and shows as the game showed that cast. The lines are
 -- the keys and are not held by this: a pull that is replaced takes its looks with it
 K.lineLook = setmetatable({}, { __mode = "k" })
+-- (a recorded line whose look is not its own cast's but that of this session's cast at the same moment of the fight:
+-- a likeness, and shown as one)
+K.lineNear = setmetatable({}, { __mode = "k" })
 function K.LookOf(m, a)
   local t = m and K.looks[m.key]
   if not (t and a) then return nil end
@@ -303,7 +306,10 @@ function K.Secs(v)
 end
 function K.Amount(v)
   if v == nil then return "?" end
-  if v >= 10000 then return ("%.1fk"):format(v / 1000) end
+  -- (by what it rounds to: 999,960 is "1.00M", not "1000.0k"; 9,999.6 is "10.0k", not "10000")
+  local a = math.abs(v)
+  if a >= 999950 then return ("%.2fM"):format(v / 1000000) end
+  if a >= 9999.5 then return ("%.1fk"):format(v / 1000) end
   return tostring(math.floor(v + 0.5))
 end
 

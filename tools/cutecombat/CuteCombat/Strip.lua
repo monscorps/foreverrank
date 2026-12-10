@@ -375,12 +375,29 @@ end
 
 -- a moment of the fight with no cast bar (Fight's own note of it: enemies appeared, the boss frames changed, one of
 -- you died): a row of what happened. Told again when the note grows (more enemies, their names): the row says so
+local told = setmetatable({}, { __mode = "k" }) -- (the notes that have had their row: one that gave it up has had it)
 function S.Moment(kind, line)
   if not S.frame or not S.on or not keeps() or type(line) ~= "table" then return end
   for _, e in ipairs(S.list) do if e.note == line then e.dirty = true return end end
+  if told[line] then return end
+  told[line] = true
   local e = { note = line, kind = kind, done = K.Now(), n = 1, dirty = true }
   S.list[#S.list + 1] = e
   trim(e)
+end
+-- The fight's clock began anew (an encounter that began a moment after combat did: every client counts from the
+-- encounter). What the overlay holds of the earlier fight goes, as the pull lets it go: all but a cast still under
+-- way and what was seen since `since` (the pull's last three seconds, which it keeps). Those are timed anew
+function S.Restart(since)
+  for i = #S.list, 1, -1 do
+    local e = S.list[i]
+    local rec = e.rec
+    local keep
+    if rec then keep = not (e.done or e.goAt) or rec.at >= since
+    elseif e.aura then keep = (e.done or 0) >= since
+    else keep = false end
+    if keep then e.dirty = true else table.remove(S.list, i) end
+  end
 end
 
 -- casts under way that have no row get one where there is room: as the overlay comes on (the cast that began the

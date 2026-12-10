@@ -219,7 +219,15 @@ local function newClient(opt)
   env.GetSubZoneText = function() return opt.sub or "Raven Hill" end
   env.IsInRaid = function() return opt.raid or false end
   env.InCombatLockdown = function() return c.combat end
-  env.Enum = { DamageMeterType = { DamageTaken = 7 }, DamageMeterSessionType = { Current = 1 }, SecrecyLevel = { NeverSecret = 0 } }
+  env.Enum = { DamageMeterType = { DamageTaken = 7, EnemyDamageTaken = 10 }, DamageMeterSessionType = { Current = 1 }, SecrecyLevel = { NeverSecret = 0 } }
+  -- (a creature's full health: plain out of a fight, hidden in one unless opt.plainHealth; c.units[u].hp, 0 where
+  -- the scenario gave none)
+  env.UnitHealthMax = function(unit)
+    local u = c.units[unit]
+    if not u then return 0 end
+    if c.combat and not opt.plainHealth and not u.player then return secret(u.hp or 0) end
+    return u.hp or 0
+  end
   -- units: c.units[token] = mob { name, ctype, class, level, guid, player }
   local function hidden() return c.combat and not opt.plainIdentity end
   local function ident(v, unit)
@@ -290,9 +298,25 @@ local function newClient(opt)
     env.C_DamageMeter = {
       IsDamageMeterAvailable = function() return true end,
       GetCombatSessionFromType = function(s, t)
-        assert(s == 1 and t == 7, "meter asked for the wrong session or type")
+        assert(s == 1 and (t == 7 or t == 10), "meter asked for the wrong session or type")
         if meterSecret() then return secret({}) end
         local sources = {}
+        -- (the enemies the group damaged, c.dealt: a source a creature, or with opt.foesByKind one a kind of creature)
+        if t == 10 then
+          local byKind = {}
+          for _, f in ipairs(c.cvars.damageMeterEnabled == "1" and c.foeMeter or {}) do
+            local e = opt.foesByKind and byKind[f.mob.name] or nil
+            if not e then
+              e = { name = f.mob.name, totalAmount = 0, sourceCreatureID = f.mob.cid or 4242, classification = f.mob.class or "normal", classFilename = "", isLocalPlayer = false }
+              byKind[f.mob.name] = e
+              sources[#sources + 1] = e
+            end
+            e.totalAmount = e.totalAmount + f.total
+          end
+          -- (and, as the game's list may, a player among them: never a creature of the fight)
+          if opt.foesWithPlayer then sources[#sources + 1] = { name = "Mate1", totalAmount = 5, classFilename = "MAGE", classification = "", isLocalPlayer = false } end
+          return { combatSources = sources }
+        end
         -- (switched off in the game's options it is there, and tells nothing)
         for guid, spells in pairs(c.cvars.damageMeterEnabled == "1" and c.meter or {}) do
           local total = 0
@@ -573,9 +597,16 @@ local function newClient(opt)
     end
   end
   -- a pull: combat on at 0, off at dur; the join runs when the meter opens
+  -- the group's damage to a creature over the pull, as the game's meter tells it afterwards
+  function c.dealt(mob, total)
+    for _, f in ipairs(c.foeMeter) do if f.mob == mob then f.total = f.total + total return end end
+    c.foeMeter[#c.foeMeter + 1] = { mob = mob, total = total }
+  end
+  c.foeMeter = {}
   function c.pull(dur, encounter)
     c.base = c.clock
     c.meter = {}
+    c.foeMeter = {}
     c.at(0, function()
       c.combat = true
       if encounter then c.fire("ENCOUNTER_START", encounter.id, encounter.name, 1, 5) end
@@ -6796,31 +6827,35 @@ local function nextSession(c, casts)
   noErrors(d)
   d.K.Window.Open("e:3406", "time")
   local rows, out = castRows(d.K.Window), {}
-  -- ("~": not that very cast's look, the ability's as first seen this session, and the row's tooltip says so)
-  for i, r in ipairs(rows) do out[i] = (r.loose and "~" or "") .. r.at:GetText() .. " " .. r.name:GetText() .. " tip=" .. (tipOf(d, r)) end
+  -- (a look that is not that very cast's is marked, and its tooltip says so: "^" this session's cast at that moment
+  -- of the fight, "~" the ability's as first seen this session)
+  for i, r in ipairs(rows) do out[i] = (r.loose == "near" and "^" or r.loose and "~" or "") .. r.at:GetText() .. " " .. r.name:GetText() .. " tip=" .. (tipOf(d, r)) end
   return d, table.concat(out, " | "), rows
 end
 scenario("REVIEW: a recorded line reads as its own cast where this session saw that use of the script; else as its ability was first seen, and says that it is only that", function()
   -- the next evening the boss keeps to its script, a second or two off: each recorded line reads as its own cast did
   local e = healer()
   local _, kept = nextSession(e, { { 10.8, "heal" }, { 21, "call" }, { 29.5, "heal" }, { 41.5, "call" } })
-  check(kept == "0:10 <secret:Dark Mending> tip=<secret:9141> | 0:20 <secret:Call Imps> tip=<secret:9142> | 0:30 <secret:Dark Mending> tip=<secret:9141> | 0:40 <secret:Call Imps> tip=<secret:9142>",
-    "the script kept: " .. kept)
+  check(kept == "^0:10 <secret:Dark Mending> tip=<secret:9141> | ^0:20 <secret:Call Imps> tip=<secret:9142> | ^0:30 <secret:Dark Mending> tip=<secret:9141> | ^0:40 <secret:Call Imps> tip=<secret:9142>",
+    "the script kept: each line as tonight's cast at its moment, and marked as that: " .. kept)
   -- a pull that went another way (the second cast nine seconds late): only the use that fits is taken as that cast.
   -- 0.8.5 before its review gave every line the first-seen name and its tooltip with nothing to tell them apart
   local f = healer()
   local d, late, rows = nextSession(f, { { 10.5, "heal" }, { 29, "call" } })
-  check(late == "0:10 <secret:Dark Mending> tip=<secret:9141> | ~0:20 <secret:Dark Mending> tip=<secret:9141> | ~0:30 <secret:Dark Mending> tip=<secret:9141> | ~0:40 <secret:Dark Mending> tip=<secret:9141>",
-    "one cast known, three likenesses: " .. late)
-  local _, own = tipOf(d, rows[1])
+  -- (0:10 is tonight's heal; at 0:30 tonight's cast was the call, a second early, and nothing else is near either:
+  -- that line reads as tonight's cast at that moment did; the other two are likenesses)
+  check(late == "^0:10 <secret:Dark Mending> tip=<secret:9141> | ~0:20 <secret:Dark Mending> tip=<secret:9141> | ^0:30 <secret:Call Imps> tip=<secret:9142> | ~0:40 <secret:Dark Mending> tip=<secret:9141>",
+    "two by their moment, two as first seen: " .. late)
+  local _, near = tipOf(d, rows[1])
   local _, like = tipOf(d, rows[2])
-  check(not own:find("As first seen", 1, true) and like:find("^As first seen this session, not this very cast"), "the likeness says so in its tooltip: " .. like)
+  check(near:find("^As this session's cast at this moment of the fight showed, not the recorded cast itself") and like:find("^As first seen this session, not this very cast"),
+    "each kind of likeness says in its tooltip what it is: " .. near .. " // " .. like)
   -- only the call is cast, once, at another moment than the script's first use: nothing is taken for a cast it was
   -- not, and the line's own row says what its name is
   local c = healer()
   local d2, odd, rows2 = nextSession(c, { { 20, "call" } })
-  check(odd == "~0:10 <secret:Call Imps> tip=<secret:9142> | ~0:20 <secret:Call Imps> tip=<secret:9142> | ~0:30 <secret:Call Imps> tip=<secret:9142> | ~0:40 <secret:Call Imps> tip=<secret:9142>",
-    "all likenesses: " .. odd)
+  check(odd == "~0:10 <secret:Call Imps> tip=<secret:9142> | ^0:20 <secret:Call Imps> tip=<secret:9142> | ~0:30 <secret:Call Imps> tip=<secret:9142> | ~0:40 <secret:Call Imps> tip=<secret:9142>",
+    "nothing of another evening is shown unmarked: " .. odd)
   check(rows2[1].small:GetText():find("as first seen this session", 1, true), "said on the line itself: " .. rows2[1].small:GetText())
   noErrors(d2)
 end)
@@ -6841,6 +6876,8 @@ scenario("REVIEW: an ability's own row (no recording: an ordinary mob's card) sa
   W.Open("n:Dark Healer", "time")
   local row = winRow(W, function(r) return r.line.a and r.line.a.kind == "cast" end)
   local spell, said = tipOf(c, row)
+  -- (an ordinary mob keeps no pulls: its tooltip does not point to a last pull it has not got)
+  check(not said:find("last pull", 1, true), "no last pull is promised where none is kept: " .. said)
   check(row.name:GetText() == "<secret:Dark Mending>" and spell == "<secret:9231>" and said:find("^As first seen this session, not this very cast")
       and row.small:GetText():find("as first seen this session", 1, true),
     "its row and what its tooltip says of it: " .. row.name:GetText() .. " / " .. said)
@@ -6851,6 +6888,8 @@ scenario("REVIEW: an ability's own row (no recording: an ordinary mob's card) sa
   local inst = winRow(d.K.Window, function(r) return r.line.a and r.line.a.kind == "instant" end)
   local _, words = tipOf(d, inst)
   check(inst.name:GetText() == "Unnamed instant" and words:find("^No spell known") and not words:find("cast bar", 1, true), "an instant's: " .. words)
+  -- (an instant that does no damage, on a card that keeps no pulls, is never given a look: none is promised)
+  check(not words:find("Seen again", 1, true), "and nothing is promised that will not come: " .. words)
   noErrors(d)
   -- a line the game's meter left two spells for says both, each with its id
   local e = newClient({ secretHits = true })
@@ -6882,6 +6921,513 @@ scenario("REVIEW: a cast's hidden spell is handed on and never tested, not even 
       check(not src:find(bad), file .. ": a hidden spell is tested (" .. bad:gsub("%%", "") .. ")")
     end
   end
+end)
+
+----------------------------------------------------------------------------
+-- 0.8.6: who was in a boss's fight and what it took, from the game's meter after the fight; a creature's health
+-- as read before the pull; what a kill says of healing
+----------------------------------------------------------------------------
+local function warlord(opt, o)
+  o = o or {}
+  local c = newClient(opt)
+  local wave1 = c.spell(9301, "Flame Wave", 2, { school = 4 })
+  local boss = c.mob("Warlord", { "target" }, { class = "elite", hp = o.hp == nil and 120000 or o.hp or nil, cid = 9001 })
+  c.fire("PLAYER_TARGET_CHANGED")
+  local imps = {}
+  for i = 1, 3 do imps[i] = c.mob("Flame Imp", {}, { hp = 4000, cid = 9002 }) end
+  local function pull(kill, bossTook)
+    c.kill = kill or nil
+    c.pull(40, { id = 3420, name = "Warlord" })
+    c.melee(boss, 1, 38, 2, "party1", 300)
+    c.cast(5, boss, wave1, { hits = { { "player", 300 }, { "party1", 310 } } })
+    c.at(12, function()
+      for i = 1, 3 do imps[i].tokens = { "nameplate" .. i }; c.units["nameplate" .. i] = imps[i]; c.fire("NAME_PLATE_UNIT_ADDED", "nameplate" .. i) end
+    end)
+    c.at(39, function()
+      for i = 1, 3 do imps[i].tokens = {}; c.units["nameplate" .. i] = nil; c.fire("NAME_PLATE_UNIT_REMOVED", "nameplate" .. i) end
+    end)
+    c.dealt(boss, bossTook)
+    for i = 1, 3 do c.dealt(imps[i], 4000) end
+    c.finish()
+    c.kill = nil
+  end
+  return c, pull, boss
+end
+scenario("who was in a boss's fight and what it took: its health in the head, what the pull did to it, who else was there; a kill that took more than its health says what was healed back", function()
+  local c, pull = warlord({ party = 2, plainIdentity = true })
+  pull(false, 80000)
+  noErrors(c)
+  local m = c.mobEntry("e:3420")
+  local crew = m.crew or {}
+  check(crew.Warlord and crew.Warlord.took == 80000 and crew.Warlord.hp == 120000 and crew.Warlord.n == 1 and crew.Warlord.cid == 9001 and crew.Warlord.kill == nil,
+    "the boss: what the group did to it, its health as read before the pull")
+  check(crew["Flame Imp"] and crew["Flame Imp"].took == 12000 and crew["Flame Imp"].n == 3 and crew["Flame Imp"].hp == nil,
+    "the imps: three of them, what was done to them; their health was never readable (they came in the fight)")
+  local W = c.K.Window
+  W.Open("e:3420", "last")
+  check(W.who:GetText():find("^Boss, 120.0k health  ·  1 pull"), "the head has its health: " .. W.who:GetText())
+  check(W.sum:GetText():find("Wipe after 0:40  ·  took 80.0k", 1, true), "the pull's summary says what it took: " .. W.sum:GetText())
+  check(c.K.Window.KillWords(m, m.lastPull) == nil and m.lastPull.hp == 120000, "a wipe has no kill to speak of; the pull keeps the health read before it")
+  local adds
+  for _, r in ipairs(winRows(W)) do if r.name:GetText():find("appeared", 1, true) then adds = r end end
+  check(adds ~= nil, "the imps' row is there")
+  if adds then
+    local _, tip = tipOf(c, adds)
+    check(tip:find("^Flame Imp  x3 / By the game's meter: 3 of them, took 12.0k in all / "), "hovering it says what the meter tells of them, on its own line: " .. tip)
+  end
+  W.Open("e:3420", "tac")
+  local tac = {}
+  for _, t in ipairs(W.Tactic(m)) do tac[#tac + 1] = t.kind .. "=" .. t.plain end
+  check(table.concat(tac, " / "):find("rest=In its fights: Flame Imp x3, took 12.0k in all", 1, true), "the Tactic says who is in the fight: " .. table.concat(tac, " / "))
+  -- the kill: 150k done to a boss of 120k
+  pull(true, 150000)
+  noErrors(c)
+  check(m.crew.Warlord.kill == 150000 and m.crew.Warlord.took == 150000 and m.lastPull.took == 150000, "the kill's own number is kept")
+  W.Open("e:3420", "last")
+  check(W.sum:GetText():find("Kill in 0:40  ·  took 150.0k", 1, true), "the kill's summary: " .. W.sum:GetText())
+  local first = winRows(W)[1]
+  check(first and first.small:GetText():find("The kill took 150.0k by the game's meter. Warlord's full health, read out of the fight: 120.0k.", 1, true),
+    "and its first row has the two measures side by side, with nothing concluded: " .. tostring(first and first.small:GetText()))
+  check(secretsIn(c.env.CuteCombatDB) == 0, "nothing hidden was saved")
+  -- (the tactic's own lines are what is posted: who is in the fight is the writer's to read)
+  c.K.Plan.SetAbility(m, c.ability("e:3420", 9301), "act", "move")
+  local posted = {}
+  for _, t in ipairs(W.Tactic(m)) do if t.kind ~= "rest" and t.kind ~= "none" then posted[#posted + 1] = t.chat end end
+  check(not table.concat(posted, " / "):find("In its fights", 1, true), "never posted: " .. table.concat(posted, " / "))
+end)
+
+scenario("the meter's enemy side as it may come: a source a kind of creature, a player among them, the meter off, health never readable, two of the boss's name", function()
+  -- one source a kind: the imps are one entry, no count
+  local a, pullA = warlord({ party = 2, foesByKind = true, foesWithPlayer = true })
+  pullA(false, 80000)
+  noErrors(a)
+  local m = a.mobEntry("e:3420")
+  check(m.crew["Flame Imp"] and m.crew["Flame Imp"].n == 1 and m.crew["Flame Imp"].took == 12000 and m.crew.Mate1 == nil, "one source for the imps; a player is no creature of the fight")
+  check(table.concat(a.K.Learn.CrewWords(m), " / ") == "Flame Imp, took 12.0k", "in words: " .. table.concat(a.K.Learn.CrewWords(m), " / "))
+  -- the meter off: nothing is known, nothing is said
+  local b, pullB = warlord({ party = 2, meterOff = true })
+  pullB(true, 150000)
+  local mb = b.mobEntry("e:3420")
+  check(mb.crew == nil and mb.lastPull.took == nil, "no meter, no crew")
+  b.K.Window.Open("e:3420", "last")
+  check(not b.K.Window.sum:GetText():find("took", 1, true) and b.K.Window.KillWords(mb, mb.lastPull) == nil, "and nothing said: " .. b.K.Window.sum:GetText())
+  -- health never readable (the game hides it even before the pull): the head says none, the kill only what it took
+  local d, pullD = warlord({ party = 2 }, { hp = false })
+  pullD(true, 150000)
+  noErrors(d)
+  local md = d.mobEntry("e:3420")
+  d.K.Window.Open("e:3420", "last")
+  check(d.K.Window.who:GetText():find("^Boss  ·  1 pull"), "no health known, none said: " .. d.K.Window.who:GetText())
+  check(d.K.Window.KillWords(md, md.lastPull) == nil and d.K.Window.sum:GetText():find("took 150.0k", 1, true), "the summary still says what the kill took: " .. d.K.Window.sum:GetText())
+  -- whatever the two measures are, no word of healing is made from them (a little over is the last blow's overkill)
+  local e, pullE = warlord({ party = 2 })
+  pullE(true, 121500)
+  local me = e.mobEntry("e:3420")
+  local said = tostring(e.K.Window.KillWords(me, me.lastPull))
+  check(said == "The kill took 121.5k by the game's meter. Warlord's full health, read out of the fight: 120.0k." and not said:find("healed", 1, true), "two measures, no conclusion: " .. said)
+  -- two creatures of the boss's name: what the meter tells is theirs together, and says nothing of one's healing
+  local f = newClient({ party = 2 })
+  local one = f.mob("Twin Warden", { "target" }, { class = "elite", hp = 100000 })
+  local two = f.mob("Twin Warden", { "focus" }, { class = "elite", hp = 100000 })
+  f.fire("PLAYER_TARGET_CHANGED"); f.fire("PLAYER_FOCUS_CHANGED")
+  f.kill = true
+  f.pull(30, { id = 3422, name = "Twin Warden" })
+  f.melee(one, 1, 28, 2, "party1", 200)
+  f.dealt(one, 100000); f.dealt(two, 100000)
+  f.finish()
+  noErrors(f)
+  local mf = f.mobEntry("e:3422")
+  check(mf.crew["Twin Warden"].n == 2 and mf.crew["Twin Warden"].took == 200000 and not tostring(f.K.Window.KillWords(mf, mf.lastPull)):find("healed", 1, true),
+    "two wardens: " .. tostring(mf.crew["Twin Warden"].n) .. ", and no word of healing: " .. tostring(f.K.Window.KillWords(mf, mf.lastPull)))
+end)
+
+scenario("an ordinary creature's card has its health, read before the pull; amounts in the millions read as such", function()
+  local c = newClient({})
+  local bolt = c.spell(9311, "Shadow Bolt", 2, { school = 32 })
+  local mob = c.mob("Bandit Chief", { "target" }, { class = "elite", hp = 4100, level = 22 })
+  c.fire("PLAYER_TARGET_CHANGED")
+  c.pull(20)
+  c.cast(5, mob, bolt, { hits = { { "player", 200 } } })
+  c.melee(mob, 1, 18, 2, "player", 60)
+  c.finish()
+  noErrors(c)
+  local m = c.mobEntry("n:Bandit Chief")
+  check(m.hp == 4100, "its health is kept: " .. tostring(m.hp))
+  c.K.Window.Open("n:Bandit Chief", "time")
+  check(c.K.Window.who:GetText():find("^Elite, Undead, level 22, 4100 health  ·  1 pull"), "and its head says it: " .. c.K.Window.who:GetText())
+  check(c.K.Amount(1240000) == "1.24M" and c.K.Amount(12500) == "12.5k" and c.K.Amount(999) == "999", "amounts: " .. c.K.Amount(1240000))
+  -- (by what a number rounds to: never "1000.0k", never "10000" beside "10.0k")
+  check(c.K.Amount(999960) == "1.00M" and c.K.Amount(999940) == "999.9k" and c.K.Amount(9999.6) == "10.0k" and c.K.Amount(9999.4) == "9999" and c.K.Amount(-2000000) == "-2.00M",
+    "at the boundaries: " .. c.K.Amount(999960) .. " " .. c.K.Amount(999940) .. " " .. c.K.Amount(9999.6) .. " " .. c.K.Amount(9999.4) .. " " .. c.K.Amount(-2000000))
+  check(secretsIn(c.env.CuteCombatDB) == 0, "nothing hidden was saved")
+end)
+
+scenario("a fight of many kinds of creature keeps a dozen, those the group did most to", function()
+  local c = newClient({ party = 2 })
+  local boss = c.mob("Hive Queen", { "target" }, { class = "elite", hp = 90000 })
+  c.fire("PLAYER_TARGET_CHANGED")
+  c.pull(30, { id = 3421, name = "Hive Queen" })
+  c.melee(boss, 1, 28, 2, "party1", 200)
+  c.dealt(boss, 50000)
+  for i = 1, 15 do c.dealt(c.mob("Drone " .. i, {}), i * 100) end
+  c.finish()
+  noErrors(c)
+  local m = c.mobEntry("e:3421")
+  local n = 0
+  for _ in pairs(m.crew) do n = n + 1 end
+  check(n == 12 and m.crew["Hive Queen"] and m.crew["Drone 15"] and not m.crew["Drone 1"] and not m.crew["Drone 4"], "twelve kept, the least damaged let go: " .. n)
+  local words = c.K.Learn.CrewWords(m, 3)
+  check(#words == 4 and words[1] == "Drone 15, took 1500" and words[4] == "+8 more", "the first few in words, then how many more: " .. table.concat(words, " / "))
+end)
+
+scenario("a boss's health read of your target before the pull is kept when its boss frame, come up in the fight, tells of it next", function()
+  local c = newClient({ party = 2 })
+  local wave1 = c.spell(9321, "Flame Wave", 2, { school = 4 })
+  local boss = c.mob("Pyrelord", { "target" }, { class = "worldboss", hp = 1240000 })
+  c.fire("PLAYER_TARGET_CHANGED")
+  c.kill = true
+  c.pull(40, { id = 3423, name = "Pyrelord" })
+  -- (the boss frame comes up as the fight begins, when health is hidden)
+  c.at(0.5, function() boss.tokens = { "target", "boss1" }; c.units.boss1 = boss; c.fire("INSTANCE_ENCOUNTER_ENGAGE_UNIT") end)
+  c.cast(5, boss, wave1, { hits = { { "player", 300 }, { "party1", 310 } } })
+  c.melee(boss, 1, 38, 2, "party1", 300)
+  c.dealt(boss, 1500000)
+  c.finish()
+  noErrors(c)
+  local m = c.mobEntry("e:3423")
+  check(m.crew and m.crew.Pyrelord and m.crew.Pyrelord.hp == 1240000, "its health is known: " .. tostring(m.crew and m.crew.Pyrelord and m.crew.Pyrelord.hp))
+  c.K.Window.Open("e:3423", "last")
+  check(c.K.Window.who:GetText():find("^Boss, 1.24M health  ·  "), "the head: " .. c.K.Window.who:GetText())
+  check(c.K.Window.KillWords(m, m.lastPull) == "The kill took 1.50M by the game's meter. Pyrelord's full health, read out of the fight: 1.24M.", "and the kill's two measures: " .. tostring(c.K.Window.KillWords(m, m.lastPull)))
+  check(secretsIn(c.env.CuteCombatDB) == 0, "nothing hidden was saved")
+end)
+
+scenario("two things due at the same moment: the one with a call comes first on the overlay of what is next", function()
+  local c = newClient({ party = 2 })
+  local P = c.K.Plan
+  local wave1 = c.spell(9331, "Flame Wave", 2, { school = 4 })
+  local howl = c.spell(9332, "Howl", 0, { school = 32 })
+  local boss = c.mob("Warlord", { "target" }, { class = "elite" })
+  c.fire("PLAYER_TARGET_CHANGED")
+  local function pull()
+    c.pull(60, { id = 3424, name = "Warlord" })
+    c.melee(boss, 1, 58, 2, "party1", 300)
+    for _, t in ipairs({ 10, 30, 50 }) do c.cast(t, boss, wave1, { hits = { { "player", 300 }, { "party1", 310 } } }) end
+    for _, t in ipairs({ 12, 32, 52 }) do c.instant(t, boss, howl, { { "player", 90 } }) end
+  end
+  pull(); c.finish()
+  pull(); c.finish()
+  local m = c.mobEntry("e:3424")
+  -- a reminder of yours at the very second the howl comes, with a call; the howl has none
+  P.AddEvent(m, { name = "Adds spawn", at = 12, act = "adds" })
+  local state = P.NewState()
+  local next = P.Next(m, state, 0, 60)
+  local order = {}
+  for i, it in ipairs(next) do if it.eta == 12 then order[#order + 1] = it.ev and "reminder" or "howl" end end
+  check(table.concat(order, ", ") == "reminder, howl", "at 0:12, the reminder with its call stands before the howl: " .. table.concat(order, ", "))
+  noErrors(c)
+end)
+
+----------------------------------------------------------------------------
+-- 0.8.6: the second review of 0.8.5 (one reviewer on the released code: six findings)
+----------------------------------------------------------------------------
+scenario("REVIEW 2: a use missed tonight does not hand every later recorded line its neighbour's name", function()
+  -- (two spells cast the same way in turn, two and a half seconds apart: one entry. 0.8.5 matched use for use within
+  -- three seconds: the first heal not seen, each recorded line took the next cast's look, unmarked)
+  local function dense(db, casts)
+    local c = newClient({ party = 2 })
+    if db then c.env.CuteCombatDB = db end
+    local heal = c.spell(9141, "Dark Mending", 2, { noMeter = true })
+    local call = c.spell(9142, "Call Imps", 2, { noMeter = true })
+    local boss = c.mob("Warlord", { "target" }, { class = "elite" })
+    c.fire("PLAYER_TARGET_CHANGED")
+    c.pull(40, { id = 3601, name = "Warlord" })
+    c.melee(boss, 1, 38, 2, "party1", 300)
+    for _, x in ipairs(casts) do c.cast(x[1], boss, x[2] == "heal" and heal or call, {}) end
+    c.finish()
+    noErrors(c)
+    return c
+  end
+  local one = dense(nil, { { 10, "heal" }, { 12.5, "call" }, { 15, "heal" }, { 17.5, "call" } })
+  local two = dense(one.env.CuteCombatDB, { { 12.5, "call" }, { 15, "heal" }, { 17.5, "call" } })
+  two.K.Window.Open("e:3601", "time")
+  local out = {}
+  for i, r in ipairs(castRows(two.K.Window)) do out[i] = (r.loose == "near" and "^" or r.loose and "~" or "") .. r.at:GetText() .. " " .. r.name:GetText() .. " tip=" .. (tipOf(two, r)) end
+  check(table.concat(out, " | ") == "~0:10 <secret:Call Imps> tip=<secret:9142> | ^0:13 <secret:Call Imps> tip=<secret:9142> | ^0:15 <secret:Dark Mending> tip=<secret:9141> | ^0:18 <secret:Call Imps> tip=<secret:9142>",
+    "each line as tonight's cast at its moment; the one not seen tonight as first seen; all marked: " .. table.concat(out, " | "))
+end)
+
+scenario("REVIEW 2: the encounter begins a moment after combat: the overlay lets go of the earlier fight and counts from the encounter", function()
+  local c = newClient({ party = 2, plainIdentity = true })
+  local cleave = c.spell(9401, "Cleave", 0, { school = 1 })
+  local wave1 = c.spell(9402, "Flame Wave", 2, { school = 4 })
+  local long = c.spell(9403, "Dark Ritual", 6, { school = 32 })
+  local boss = c.mob("Warlord", { "target" }, { class = "elite" })
+  c.fire("PLAYER_TARGET_CHANGED")
+  local caster = c.mob("Acolyte", { "focus" }, { class = "elite" })
+  c.fire("PLAYER_FOCUS_CHANGED")
+  local before, after
+  c.pull(40)
+  c.instant(2, boss, cleave, { { "party1", 700 } })
+  c.at(4, function() for i = 1, 3 do c.mob("Flame Imp", { "nameplate" .. i }); c.fire("NAME_PLATE_UNIT_ADDED", "nameplate" .. i) end end)
+  c.cast(5, caster, long, { hits = { { "player", 100 } } })   -- (under way as the encounter begins)
+  c.at(7, function() c.update(); before = stripSoFar(c) end)
+  c.at(8, function() c.fire("ENCOUNTER_START", 3501, "Warlord", 1, 5) end)
+  c.cast(10, boss, wave1, { hits = { { "player", 300 }, { "party1", 310 } } })
+  c.at(13, function() c.update(); after = stripSoFar(c) end)
+  c.at(39.9, function() c.fire("ENCOUNTER_END", 3501, "Warlord", 1, 5, 0) end)
+  c.finish()
+  noErrors(c)
+  check(tostring(before):find("^0:02 Cleave | 0:04 Flame Imp x3 appeared | 0:05 Dark Ritual"), "before the encounter, the fight so far: " .. tostring(before))
+  check(tostring(after):find("^0:00 Dark Ritual") and tostring(after):find("| 0:02 Flame Wave 2$") and not tostring(after):find("Cleave", 1, true) and not tostring(after):find("appeared", 1, true),
+    "after it: the cast still under way, timed anew, and what came since (0.8.5: 0:02 Cleave | 0:04 Flame Imp x3 appeared | 0:02 Flame Wave 2): " .. tostring(after))
+  local m = c.mobEntry("e:3501")
+  local adds = 0
+  for _, l in ipairs(m and m.lastPull and m.lastPull.lines or {}) do if l.adds then adds = adds + 1 end end
+  check(m ~= nil and adds == 0, "and the last pull agrees: the imps came before its clock began")
+end)
+
+scenario("REVIEW 2: a moment that gave its row up does not come back at the bottom when it grows", function()
+  local c = newClient({ party = 2, plainIdentity = true })
+  c.K.Settings().rows = 3
+  local cleave = c.spell(9411, "Cleave", 0, { school = 1 })
+  local boss = c.mob("Warlord", { "target" }, { class = "elite" })
+  c.fire("PLAYER_TARGET_CHANGED")
+  local mid, got
+  c.pull(30, { id = 3502, name = "Warlord" })
+  c.at(10, function() for i = 1, 3 do c.mob("Flame Imp", { "nameplate" .. i }); c.fire("NAME_PLATE_UNIT_ADDED", "nameplate" .. i) end end)
+  c.at(10.2, function() c.update(); mid = stripSoFar(c) end)
+  for _, t in ipairs({ 10.5, 11, 11.5 }) do c.instant(t, boss, cleave, { { "party1", 700 } }) end
+  c.at(12, function() for i = 4, 6 do c.mob("Flame Imp", { "nameplate" .. i }); c.fire("NAME_PLATE_UNIT_ADDED", "nameplate" .. i) end end)
+  c.at(12.5, function() c.update(); got = stripSoFar(c) end)
+  c.finish()
+  noErrors(c)
+  check(tostring(mid):find("Flame Imp x3 appeared", 1, true), "the imps' row as they came: " .. tostring(mid))
+  check(select(2, tostring(got):gsub("Cleave", "")) == 3 and not tostring(got):find("appeared", 1, true),
+    "three cleaves hold the three rows; the note that grew is not put under them with its old time: " .. tostring(got))
+end)
+
+scenario("REVIEW 2: a boss that only swings, seen on its boss frame with name plates off: nothing is said of name plates", function()
+  local c = newClient({ party = 2 })
+  c.cvars.nameplateShowEnemies = "0"
+  local boss = c.mob("Warlord", {}, { class = "elite" })
+  c.pull(30, { id = 3503, name = "Warlord" })
+  c.at(0.5, function() boss.tokens = { "boss1" }; c.units.boss1 = boss; c.fire("INSTANCE_ENCOUNTER_ENGAGE_UNIT") end)
+  c.melee(boss, 1, 28, 2, "party1", 300)
+  c.finish()
+  noErrors(c)
+  local n = 0
+  for _, line in ipairs(c.chat) do if line:find("No enemy cast was seen", 1, true) then n = n + 1 end end
+  check(n == 0, "it was seen and cast nothing: no fault of the name plates, got " .. n)
+  -- (a boss's own pulls are kept: its unnamed line's tooltip may point to the last pull)
+  local d = healer()
+  local e = newClient({ party = 2 })
+  e.env.CuteCombatDB = d.env.CuteCombatDB
+  e.K.Window.Open("e:3406", "time")
+  local row = castRows(e.K.Window)[1]
+  local _, words = tipOf(e, row)
+  check(words:find("Seen again this session, its row of the last pull reads as the game shows it", 1, true), "a boss keeps its pulls, and its tooltip says where to look: " .. words)
+end)
+
+----------------------------------------------------------------------------
+-- 0.8.6, its own review (one reviewer, ten findings): nothing is concluded from a kill's two measures; health is
+-- only ever the latest pull's own read, and a boss's only as read of your target or focus; a likeness is always marked
+----------------------------------------------------------------------------
+scenario("REVIEW 3: health read on another evening is not shown as this one's, for a boss or for an ordinary creature", function()
+  -- night 1: a boss of 120k, your target, killed. Night 2 (another difficulty as likely): 400k, seen only on its boss
+  -- frame in the fight, so never read. Before: head "Boss, 120.0k health", and 282.0k "healed back"
+  local c, pull = warlord({ party = 2 })
+  pull(true, 121000)
+  local d = newClient({ party = 2 })
+  d.env.CuteCombatDB = c.env.CuteCombatDB
+  local big = d.mob("Warlord", {}, { class = "elite", hp = 400000 })
+  d.kill = true
+  d.pull(40, { id = 3420, name = "Warlord" })
+  d.at(0.5, function() big.tokens = { "boss1" }; d.units.boss1 = big; d.fire("INSTANCE_ENCOUNTER_ENGAGE_UNIT") end)
+  d.melee(big, 1, 38, 2, "party1", 300)
+  d.dealt(big, 402000)
+  d.finish()
+  noErrors(d)
+  local m = d.mobEntry("e:3420")
+  d.K.Window.Open("e:3420", "last")
+  check(d.K.Window.who:GetText():find("^Boss  ·  2 pulls"), "no health of another evening in the head: " .. d.K.Window.who:GetText())
+  check(d.K.Window.KillWords(m, m.lastPull) == nil and d.K.Window.sum:GetText():find("took 402.0k", 1, true), "the kill says what it took, and compares it with nothing: " .. d.K.Window.sum:GetText())
+  -- an ordinary creature: its health of an earlier fight is not this fight's
+  local e = newClient({})
+  local bolt = e.spell(9501, "Shadow Bolt", 2, { school = 32 })
+  local mob = e.mob("Bandit Chief", { "target" }, { class = "elite", hp = 4100 })
+  e.fire("PLAYER_TARGET_CHANGED")
+  e.pull(20); e.cast(5, mob, bolt, { hits = { { "player", 200 } } }); e.finish()
+  local f = newClient({})
+  f.env.CuteCombatDB = e.env.CuteCombatDB
+  local bolt2 = f.spell(9501, "Shadow Bolt", 2, { school = 32 })
+  local again = f.mob("Bandit Chief", {}, { class = "elite", hp = 9000 })
+  f.to(f.clock + 5000) -- (another evening: the mock's two sessions would otherwise end their fights at the same second)
+  f.pull(20)
+  f.at(1, function() again.tokens = { "nameplate1" }; f.units.nameplate1 = again; f.fire("NAME_PLATE_UNIT_ADDED", "nameplate1") end)
+  f.cast(5, again, bolt2, { hits = { { "player", 200 } } })
+  -- (its body is gone before the fight is over: nothing of it can be asked afterwards)
+  f.at(18, function() again.tokens = {}; f.units.nameplate1 = nil; f.fire("NAME_PLATE_UNIT_REMOVED", "nameplate1") end)
+  f.finish()
+  noErrors(f)
+  f.K.Window.Open("n:Bandit Chief", "time")
+  check(not f.K.Window.who:GetText():find("health", 1, true), "its head says no health it did not read this time: " .. f.K.Window.who:GetText())
+end)
+
+scenario("REVIEW 3: a name plate's health is a creature of that name's, not the boss's: none is claimed for a boss seen only on its boss frame", function()
+  local c = newClient({ party = 2 })
+  local namesake = c.mob("Warlord", { "nameplate1" }, { class = "elite", hp = 40000 })
+  c.fire("NAME_PLATE_UNIT_ADDED", "nameplate1")
+  local boss = c.mob("Warlord", {}, { class = "elite", hp = 400000 })
+  c.kill = true
+  c.pull(40, { id = 3430, name = "Warlord" })
+  c.at(0.5, function() boss.tokens = { "boss1" }; c.units.boss1 = boss; c.fire("INSTANCE_ENCOUNTER_ENGAGE_UNIT") end)
+  c.melee(boss, 1, 38, 2, "party1", 300)
+  c.dealt(boss, 401000)
+  c.finish()
+  noErrors(c)
+  local m = c.mobEntry("e:3430")
+  c.K.Window.Open("e:3430", "last")
+  check(m.lastPull.hp == nil and c.K.Window.who:GetText():find("^Boss  ·  1 pull") and c.K.Window.KillWords(m, m.lastPull) == nil,
+    "no health is claimed for the boss (before: Boss, 40.0k health, and 361.0k healed back): " .. c.K.Window.who:GetText())
+end)
+
+scenario("REVIEW 3: the meter's list: past forty kinds a known name is still summed; a source named as one of your group is no creature of the fight", function()
+  local c = newClient({ party = 2 })
+  local queen = c.mob("Hive Queen", { "target" }, { class = "elite", hp = 100000 })
+  c.fire("PLAYER_TARGET_CHANGED")
+  c.pull(30, { id = 3431, name = "Hive Queen" })
+  c.melee(queen, 1, 28, 2, "party1", 200)
+  c.dealt(queen, 50000)
+  for i = 1, 40 do c.dealt(c.mob("Drone " .. i, {}), 100 + i) end
+  c.dealt(c.mob("Hive Queen", {}), 50000)
+  c.dealt(c.mob("Mate1", {}), 9000)
+  c.dealt(c.mob("Ysolde", {}), 9000)
+  c.finish()
+  noErrors(c)
+  local m = c.mobEntry("e:3431")
+  check(m.crew["Hive Queen"].took == 100000 and m.crew["Hive Queen"].n == 2 and m.lastPull.took == 100000,
+    "the second source of a name already listed is summed: " .. tostring(m.crew["Hive Queen"].took))
+  check(m.crew.Mate1 == nil and m.crew.Ysolde == nil, "nobody of your group is kept as a creature of the fight")
+end)
+
+scenario("REVIEW 3: a boss glimpsed as the pull began and not since was not watched: the name-plates line is still said", function()
+  local c = newClient({ party = 2 })
+  c.cvars.nameplateShowEnemies = "0"
+  local wave1 = c.spell(9511, "Flame Wave", 2, { school = 4 })
+  local boss = c.mob("Warlord", { "target" }, { class = "elite" })
+  c.fire("PLAYER_TARGET_CHANGED")
+  c.pull(30, { id = 3432, name = "Warlord" })
+  -- (a healer: the boss is the target for a moment, then a mate is, for the rest of the fight)
+  c.at(0.5, function() boss.tokens = {}; c.units.target = c.units.party1; c.fire("PLAYER_TARGET_CHANGED") end)
+  for _, t in ipairs({ 5, 12, 20 }) do c.cast(t, boss, wave1, { hits = { { "player", 300 }, { "party1", 310 } } }) end
+  c.finish()
+  noErrors(c)
+  local n = 0
+  for _, line in ipairs(c.chat) do if line:find("No enemy cast was seen", 1, true) then n = n + 1 end end
+  check(n == 1, "said, as in 0.8.5 (0.8.6 before its review: not said, the glimpse counted as watching), got " .. n)
+end)
+
+scenario("REVIEW 3: a recorded line and a cast of another evening may be two spells whenever a use was missed on either: what is taken across is always marked", function()
+  -- night 1 sees heal@10, heal@70, call@72.5 (the call at 12.5 missed); night 2 call@12.5, heal@70, call@72.5 (the
+  -- heal at 10 missed): the line at 0:10, a heal in the recording, sits by tonight's call
+  local function night(db, casts)
+    local c = newClient({ party = 2 })
+    if db then c.env.CuteCombatDB = db end
+    local heal = c.spell(9141, "Dark Mending", 2, { noMeter = true })
+    local call = c.spell(9142, "Call Imps", 2, { noMeter = true })
+    local boss = c.mob("Warlord", { "target" }, { class = "elite" })
+    c.fire("PLAYER_TARGET_CHANGED")
+    c.pull(90, { id = 3602, name = "Warlord" })
+    c.melee(boss, 1, 88, 2, "party1", 300)
+    for _, x in ipairs(casts) do c.cast(x[1], boss, x[2] == "heal" and heal or call, {}) end
+    c.finish()
+    noErrors(c)
+    return c
+  end
+  local one = night(nil, { { 10, "heal" }, { 70, "heal" }, { 72.5, "call" } })
+  local two = night(one.env.CuteCombatDB, { { 12.5, "call" }, { 70, "heal" }, { 72.5, "call" } })
+  two.K.Window.Open("e:3602", "time")
+  local rows = castRows(two.K.Window)
+  local first = rows[1]
+  local _, words = tipOf(two, first)
+  check(first.at:GetText() == "0:10" and first.loose == "near" and words:find("not the recorded cast itself", 1, true),
+    "the line at 0:10 shows tonight's cast at that moment, marked as not its own: " .. tostring(first.loose) .. " / " .. words)
+  check(first.small:GetText():find("as cast at this moment this session", 1, true), "and its row says so: " .. first.small:GetText())
+  for i, r in ipairs(rows) do check(r.loose ~= nil, "no line of another evening is shown unmarked (row " .. i .. ")") end
+end)
+
+scenario("REVIEW 3: who was in the fight, in words that say whose a number is: one creature's health, or what all of that name took", function()
+  local c = newClient({ party = 2 })
+  local boss = c.mob("Warlord", { "target" }, { class = "elite", hp = 120000 })
+  c.fire("PLAYER_TARGET_CHANGED")
+  -- (the guards stand by it before the pull: their health is read on their name plates; the imps come in the fight)
+  local guards = {}
+  for i = 1, 2 do guards[i] = c.mob("Guard", { "nameplate" .. i }, { hp = 9000 }); c.fire("NAME_PLATE_UNIT_ADDED", "nameplate" .. i) end
+  local imps = {}
+  for i = 1, 3 do imps[i] = c.mob("Flame Imp", {}, { hp = 4000 }) end
+  c.pull(40, { id = 3433, name = "Warlord" })
+  c.melee(boss, 1, 38, 2, "party1", 300)
+  c.dealt(boss, 80000)
+  for i = 1, 2 do c.dealt(guards[i], 9000) end
+  for i = 1, 3 do c.dealt(imps[i], 4000) end
+  c.finish()
+  noErrors(c)
+  local m = c.mobEntry("e:3433")
+  check(table.concat(c.K.Learn.CrewWords(m), " / ") == "Guard x2, 9000 health each / Flame Imp x3, took 12.0k in all",
+    "in words: " .. table.concat(c.K.Learn.CrewWords(m), " / "))
+  check(c.K.Learn.CrewFact(m, "Flame Imp") == "3 of them, took 12.0k in all" and c.K.Learn.CrewFact(m, "Guard") == "2 of them, 9000 health each",
+    "for a row that names one kind: " .. tostring(c.K.Learn.CrewFact(m, "Flame Imp")) .. " / " .. tostring(c.K.Learn.CrewFact(m, "Guard")))
+end)
+
+----------------------------------------------------------------------------
+-- 0.8.6, the last pass over its fixes (two defects)
+----------------------------------------------------------------------------
+scenario("REVIEW 4: a health read of another creature of that name, long before the pull, is not this one's", function()
+  local c = newClient({})
+  local armor = c.spell(9601, "Frost Armor", 0, { noMeter = true })
+  local bolt = c.spell(9602, "Shadow Bolt", 2, { school = 32 })
+  -- out of a fight, a Bandit Chief of 4100 is your target and buffs itself
+  local a = c.mob("Bandit Chief", { "target" }, { class = "elite", hp = 4100 })
+  c.fire("PLAYER_TARGET_CHANGED")
+  c.instant(0, a, armor)
+  c.play()
+  -- ten minutes on, another one of 9000 is on a name plate, buffs itself, and is fought
+  c.to(c.clock + 600)
+  a.tokens = {}; c.units.target = nil; c.fire("PLAYER_TARGET_CHANGED")
+  local b = c.mob("Bandit Chief", { "nameplate1" }, { class = "elite", hp = 9000 })
+  c.fire("NAME_PLATE_UNIT_ADDED", "nameplate1")
+  c.base = c.clock
+  c.instant(0.5, b, armor)
+  c.play()
+  c.pull(20)
+  c.cast(5, b, bolt, { hits = { { "player", 200 } } })
+  c.melee(b, 1, 18, 2, "player", 60)
+  c.finish()
+  noErrors(c)
+  local m = c.mobEntry("n:Bandit Chief")
+  c.K.Window.Open("n:Bandit Chief", "time")
+  check(m.hp == 9000 and c.K.Window.who:GetText():find("9000 health", 1, true), "the health of the one that was fought (before: 4100): " .. tostring(m.hp) .. " / " .. c.K.Window.who:GetText())
+end)
+
+scenario("REVIEW 4: how many and how much are one pull's pair, never the most of each from two pulls", function()
+  local c = newClient({ party = 2 })
+  local boss = c.mob("Warlord", { "target" }, { class = "elite", hp = 120000 })
+  c.fire("PLAYER_TARGET_CHANGED")
+  local function pull(n, each)
+    c.pull(30, { id = 3440, name = "Warlord" })
+    c.melee(boss, 1, 28, 2, "party1", 300)
+    c.dealt(boss, 50000)
+    for i = 1, n do c.dealt(c.mob("Flame Imp", {}), each) end
+    c.finish()
+    c.to(c.clock + 30)
+  end
+  pull(3, 4000)   -- three imps, 12k in all
+  pull(5, 1000)   -- five imps, 5k in all
+  noErrors(c)
+  local m = c.mobEntry("e:3440")
+  local words = table.concat(c.K.Learn.CrewWords(m), " / ")
+  check(words == "Flame Imp x3, took 12.0k in all", "the pull the group did most to them in, as it was (before: x5, took 12.0k in all): " .. words)
 end)
 
 print(("%d checks, %d failed"):format(checks, failures))

@@ -33,6 +33,57 @@ function M.TurnOn()
   return (pcall(set, "damageMeterEnabled", "1")) and M.State().on == true
 end
 
+-- Who the group damaged in the fight that has just ended, and how much: the game's own "enemy damage taken". After
+-- the fight only (in it these answers are secret). { ok, list = { { name, total, n, cid, class } } }: a creature's
+-- name, what the group did to all of that name, how many of them the meter told apart (1 where it does not), its
+-- creature id and what the game classes it as. Creatures only: a source with a class is a player
+function M.Enemies()
+  local out = { ok = false, list = {} }
+  local DM = C_DamageMeter
+  if type(DM) ~= "table" or type(DM.GetCombatSessionFromType) ~= "function" then return out end
+  local T = Enum and Enum.DamageMeterType and Enum.DamageMeterType.EnemyDamageTaken or 10
+  local S = Enum and Enum.DamageMeterSessionType and Enum.DamageMeterSessionType.Current or 1
+  local session = K.Call(DM.GetCombatSessionFromType, S, T)
+  if K.IsSecret(session) or type(session) ~= "table" then return out end
+  local sources = session.combatSources
+  if K.IsSecret(sources) or type(sources) ~= "table" then return out end
+  -- (nobody of your group is a creature of the fight, whatever the list calls a source: a name of theirs is never kept)
+  local members = {}
+  local raid = K.InRaid()
+  for i = 0, raid and 40 or 4 do
+    local unit = i == 0 and "player" or ((raid and "raid" or "party") .. i)
+    local who = K.Ask(UnitName, unit)
+    if type(who) == "string" and who ~= "" then members[who] = true end
+  end
+  local by = {}
+  for _, src in ipairs(sources) do
+    if not K.IsSecret(src) and type(src) == "table" then
+      local name, total, class = plain(src.name), plain(src.totalAmount), plain(src.classFilename)
+      -- (a creature has no class, the empty word. A class that is hidden is taken for a player's; where the list
+      -- gives the field no value at all, a source with a creature's id is a creature)
+      local creature = class == "" or (class == nil and not K.IsSecret(src.classFilename) and type(plain(src.sourceCreatureID)) == "number")
+      local player = plain(src.isLocalPlayer) == true or not creature
+      if not player and type(name) == "string" and name ~= "" and not members[name] and type(total) == "number" and total > 0 then
+        local e = by[name]
+        -- (forty kinds at most: past that a new name is left out, one already listed is still summed)
+        if not e and #out.list < 40 then
+          e = { name = name, total = 0, n = 0 }
+          by[name] = e
+          out.list[#out.list + 1] = e
+        end
+        if e then
+          e.total, e.n = e.total + total, e.n + 1
+          local cid, kind = plain(src.sourceCreatureID), plain(src.classification)
+          if type(cid) == "number" then e.cid = cid end
+          if type(kind) == "string" and kind ~= "" then e.class = kind end
+        end
+      end
+    end
+  end
+  out.ok = true
+  return out
+end
+
 -- { ok, why, secret, spells = { { id, mob, total, targets, avoidable, deadly, cast, name } } }
 function M.Read()
   local out = { ok = false, spells = {} }

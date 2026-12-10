@@ -8,6 +8,7 @@ K.Learn = L
 
 L.MAX_GAPS = 40
 L.MAX_MOBS = 400
+L.MAX_CREW = 12
 
 local function newAbility(m, kind)
   m.nextK = (m.nextK or 0) + 1
@@ -440,6 +441,8 @@ function L.Fight(db, fight, groups, left, spells)
     local info = not enc and fight.mobs and fight.mobs[name] or nil
     if info then
       m.ctype, m.class, m.level, m.cid = info.ctype or m.ctype, info.class or m.class, info.level or m.level, info.cid or m.cid
+      -- (its health as read before a fight, with when: shown only while it is the latest fight's)
+      if info.hp then m.hp, m.hpAt = info.hp, fight.when end
     end
     m.zone, m.sub = fight.zone or m.zone, fight.sub or m.sub
     if fight.biomes and #fight.biomes > 0 then m.biomes = fight.biomes end
@@ -451,7 +454,41 @@ function L.Fight(db, fight, groups, left, spells)
     return m
   end
   -- (a boss fight always has its entry, whatever was seen of it)
-  if enc then mob(enc.name) end
+  if enc then
+    local m = mob(enc.name)
+    -- who was in its fight, by the game's own meter (fight.foes: each creature the group damaged) and by what was
+    -- read of them before the pull (their health): m.crew[name] = { took = the most the group did to all of that
+    -- name in one pull, n = how many of them in that pull, kill = what it took in the last kill, hp, cid, class }. The boss
+    -- itself is among them where the encounter has its name
+    for _, f in ipairs(fight.foes or {}) do
+      if type(m.crew) ~= "table" then m.crew = {} end
+      local c = m.crew[f.name]
+      if not c then c = { took = 0, n = 1 }; m.crew[f.name] = c end
+      -- (how much and how many are one pull's own pair, the pull the group did most to that name in: the most of
+      -- each, taken apart, would be a fight that never was)
+      if f.total >= (c.took or 0) then c.took, c.n = f.total, f.n or 1 end
+      c.cid, c.class = f.cid or c.cid, f.class or c.class
+      if fight.kill then c.kill = f.total end
+    end
+    -- (health as read before this pull, with when: another evening's read is another difficulty's as likely)
+    for name, c in pairs(type(m.crew) == "table" and m.crew or {}) do
+      local info = fight.mobs and fight.mobs[name]
+      if info and info.hp then c.hp, c.hpAt = info.hp, fight.when end
+    end
+    -- (a dozen kinds at most: those the group did least to go)
+    if type(m.crew) == "table" then
+      local names = {}
+      for name in pairs(m.crew) do names[#names + 1] = name end
+      if #names > L.MAX_CREW then
+        table.sort(names, function(x, y)
+          local tx, ty = m.crew[x].took or 0, m.crew[y].took or 0
+          if tx ~= ty then return tx > ty end
+          return x < y
+        end)
+        for i = L.MAX_CREW + 1, #names do m.crew[names[i]] = nil end
+      end
+    end
+  end
   local casted = {}
   -- the meter first: every spell of every mob, cast seen or not
   for _, s in ipairs(spells) do
@@ -1045,6 +1082,51 @@ function L.Describe(a, m)
   if a.avoidable then parts[#parts + 1] = "avoidable" end
   if none then parts[#parts + 1] = none end
   return parts
+end
+-- A mob's health for its head: as read before its latest fight, and only that (a boss: before its last pull). A read
+-- of another evening may be another difficulty's, or a namesake's: it is never shown as this one's
+function L.Health(m)
+  if m.boss then
+    local lp = type(m.lastPull) == "table" and m.lastPull or nil
+    return lp and lp.when == m.last and lp.hp or nil
+  end
+  return m.hp and m.hpAt == m.last and m.hp or nil
+end
+-- one kind of creature of a boss's fight, in words: its health where that was read before the latest pull (one
+-- creature's: "each" where there were several), else what the group did to all of that name in the pull it did
+-- most to them ("in all" where there were several)
+local function crewFact(m, c)
+  local many = (c.n or 1) > 1
+  if c.hp and c.hpAt == m.last then return K.Amount(c.hp) .. " health" .. (many and " each" or "") end
+  if (c.took or 0) > 0 then return "took " .. K.Amount(c.took) .. (many and " in all" or "") end
+  return nil
+end
+-- (one of them, for a row that names it, with how many the game's meter told apart: "3 of them, took 12.0k in all")
+function L.CrewFact(m, name)
+  local c = m.boss and type(m.crew) == "table" and m.crew[name] or nil
+  local fact = c and crewFact(m, c) or nil
+  if not fact then return nil end
+  return ((c.n or 1) > 1 and (c.n .. " of them, ") or "") .. fact
+end
+-- who else was in a boss's fight, in words, the ones the group did most to first: "Cinder Imp x3, took 12.0k in
+-- all", "Imp Overseer, 80.0k health"
+function L.CrewWords(m, most)
+  local out, list = {}, {}
+  for name, c in pairs(m.boss and type(m.crew) == "table" and m.crew or {}) do
+    if name ~= m.name then list[#list + 1] = { name = name, c = c } end
+  end
+  table.sort(list, function(x, y)
+    local tx, ty = x.c.took or 0, y.c.took or 0
+    if tx ~= ty then return tx > ty end
+    return x.name < y.name
+  end)
+  for i, e in ipairs(list) do
+    if i > (most or 6) then out[#out + 1] = "+" .. (#list - i + 1) .. " more" break end
+    local c = e.c
+    local fact = crewFact(m, c)
+    out[#out + 1] = e.name .. ((c.n or 1) > 1 and (" x" .. c.n) or "") .. (fact and (", " .. fact) or "")
+  end
+  return out
 end
 -- an ability's label without the client: the stored name, else what kind of thing it is
 function L.Label(a)

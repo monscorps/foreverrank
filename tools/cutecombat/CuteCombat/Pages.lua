@@ -31,6 +31,9 @@ function W.Tactic(m)
   local out = {}
   local function add(kind, view, chat, plain) out[#out + 1] = { kind = kind, view = view, chat = chat or view, plain = plain or chat or view } end
   add("title", m.name, "Tactic: " .. m.name)
+  -- (who is in the fight beside the boss, by the game's meter: for the one who writes the tactic, not posted)
+  local crew = L.CrewWords(m, 6)
+  if #crew > 0 then add("rest", "In its fights: " .. table.concat(crew, " · ")) end
   local rest, pending, said = {}, nil, 0
   -- one line of it: a reminder, or an ability with something decided for it. Its bar is said before it
   local function line(lead, name, every, act, aim, mark, note, mine, unnamed)
@@ -435,7 +438,7 @@ function W.BuildOptions(v)
   row(g, "Show them", WHERE, "where", 180, strip)
   row(g, "Rows", ROWS, "rows", 60, strip)
   check(g, "Keep what happened: finished casts, debuffs on you", "keep", strip)
-  check(g, "Instants of ordinary mobs too", "instants", strip)
+  check(g, "Ordinary mobs' instants outside boss fights too", "instants", strip)
   check(g, "The timeline overlay: what comes next", "predict", strip)
   local move = button(g.box, "", 150, function() s().locked = not s().locked; K.Strip.Refresh(); W.Refresh() end, "options: move the overlays")
   move:SetPoint("TOPLEFT", 22, -g.y - 2)

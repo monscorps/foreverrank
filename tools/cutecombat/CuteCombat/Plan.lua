@@ -546,7 +546,14 @@ function P.Next(m, state, t, horizon)
       end
     end
   end
-  table.sort(out, function(x, y) return x.eta < y.eta end)
+  -- (two things due at the same moment: the one with a call first, so it is the one shown where there is room for
+  -- three; then by what they are, so the order is the same from one look to the next)
+  table.sort(out, function(x, y)
+    if x.eta ~= y.eta then return x.eta < y.eta end
+    local cx, cy = (x.act or x.mark) and 0 or 1, (y.act or y.mark) and 0 or 1
+    if cx ~= cy then return cx < cy end
+    return x.key < y.key
+  end)
   return out
 end
 -- what is due now: within the plan's lead of its time and not handed out before. Each is handed out once

@@ -55,9 +55,13 @@ scenario("pictures of the window", function()
   c.units.raid1.class, c.units.raid1.role = "WARRIOR", "TANK"
   c.units.raid2.class = "MAGE"
   c.units.raid3.class = "HUNTER"
-  local boss = c.mob("Pyrelord Vexa", { "boss1" }, { class = "worldboss", ctype = "Elemental" })
+  -- (the leader tanks it: it is her target before the pull, and its health is read then)
+  local boss = c.mob("Pyrelord Vexa", { "boss1", "target" }, { class = "worldboss", ctype = "Elemental", hp = 1240000 })
+  c.fire("PLAYER_TARGET_CHANGED")
   local enc = { id = 9911, name = "Pyrelord Vexa" }
   for pull = 1, 3 do
+    -- (what the last pull left on the raid has worn off by the next)
+    for unit in pairs(c.auras) do c.auras[unit] = nil end
     c.pull(150, enc)
     for t = 22, 96, 19 do c.cast(t, boss, c.spells[4101], { hits = { { "raid1", 3100 }, { "raid2", 3250 }, { "raid3", 3400 } } }) end
     for t = 30, 96, 32 do c.cast(t, boss, c.spells[4102], { hits = { { "raid2", 2100 }, { "raid3", 2180 } } }) end
@@ -65,6 +69,10 @@ scenario("pictures of the window", function()
     c.instant(100, boss, c.spells[4104])
     c.cast(50, boss, c.spells[4108], {})
     addsAt(46)
+    -- (what the group did to each, as the game's meter tells it after the fight)
+    c.dealt(boss, 890000 + pull * 12000)
+    c.dealt(imp, 63000)
+    c.dealt({ name = "Imp Overseer", class = "elite" }, 81000)
     c.cast(53, imp, c.spells[4109], { hits = { { "raid3", 640 } } })
     for t = 12, 96, 40 do c.debuff(t, { "raid2", "raid3" }, c.spells[4105], { from = boss, kind = "Magic", dur = 12 }) end
     c.debuff(18, "raid1", c.spells[4107], { from = boss, dur = 30, stacks = 1 })
@@ -171,6 +179,7 @@ scenario("pictures of the window", function()
   W.Open(nil, "options"); W.optOpen = "overlay"; W.Refresh(); snap("options")
   -- the two overlays, 42 seconds into the next pull: the fight so far, and what comes
   W.frame:Hide()
+  for unit in pairs(c.auras) do c.auras[unit] = nil end
   c.pull(150, enc)
   for t = 22, 96, 19 do c.cast(t, boss, c.spells[4101], { hits = { { "raid1", 3100 }, { "raid2", 3250 }, { "raid3", 3400 } } }) end
   c.cast(30, boss, c.spells[4102], { cutAt = 1.4 })

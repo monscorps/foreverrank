@@ -48,12 +48,15 @@ local function start(encounter)
         cur.marks, cur.deaths, cur.began, cur.auto, cur.sig = {}, {}, {}, {}, {}
         -- (who stood in the earlier fight is let go too: who is in this one is asked afresh, now and each second)
         cur.mobs, cur.casters, cur.sweepAt = {}, {}, nil
+        cur.looks, cur.inView = nil, nil
         local ok, n, packs, bosses = pcall(K.Watch.Sweep, true)
         if ok then cur.unnamed, cur.packs, cur.bosses = n, packs, bosses end
         -- (what was seen in the moments before is told to the new clock, and said by nobody: it is over)
         cur.replay = true
         for _, c in ipairs(cur.casts) do if c.wasSeen then F.Seen(c) end end
         cur.replay = nil
+        -- (and the overlay: its rows of the earlier fight go, what the pull keeps is timed anew)
+        if K.Strip and K.Strip.Restart then K.Strip.Restart(now - EARLY) end
       end
       if K.Pool and K.Pool.Began then K.Pool.Began("e:" .. encounter.id) end
       if K.Strip then K.Strip.Recheck() end
@@ -125,9 +128,22 @@ end
 -- swept: it was seen standing in the fight (Watch.Sweep), not casting
 function F.Mob(info, swept)
   if F.cur then
+    -- (a creature is told by several of its tokens: the health one of them read before the pull, from its name
+    -- plate or as your target, is not lost when a boss frame that came up in the fight tells of it next)
+    local was = F.cur.mobs[info.name]
+    if was and was.hp and (not info.hp or (was.hpOwn and not info.hpOwn)) then info.hp, info.hpOwn = was.hp, was.hpOwn end
     F.cur.mobs[info.name] = info
     if not swept then F.cur.casters[info.name] = true end
-  else F.early.mobs[info.name] = { info = info, at = K.Now() } end
+  else
+    -- (only what was told of that name in these last moments, which is all a pull takes from before it: a creature
+    -- of its name met ten minutes ago is another creature, and its health is not this one's)
+    local was = F.early.mobs[info.name]
+    local now = K.Now()
+    if was and now - was.at <= EARLY and was.info.hp and (not info.hp or (was.info.hpOwn and not info.hpOwn)) then
+      info.hp, info.hpOwn = was.info.hp, was.info.hpOwn
+    end
+    F.early.mobs[info.name] = { info = info, at = now }
+  end
 end
 -- "the one mob of the fight": the only creature in it, else the only one of them seen casting
 local function oneOf(cur)
@@ -433,6 +449,9 @@ function F.Tick()
     local ok, n, packs, bosses = pcall(K.Watch.Sweep)
     if ok then cur.unnamed, cur.packs, cur.bosses = n, packs, math.max(cur.bosses or 0, bosses or 0)
     else K.Err("who is in the fight", n) end
+    -- (of these looks, in how many an enemy of the fight was in view through some token: a fight watched, or not)
+    cur.looks = (cur.looks or 0) + 1
+    if ok and K.Watch.inView then cur.inView = (cur.inView or 0) + 1 end
     F.Overdue()
     if not F.cur then return end
   end
@@ -500,7 +519,14 @@ local function finish(done, meter)
     for name, info in pairs(K.Watch.maybe) do done.mobs[name] = info end
   end
   local rel = { casts = {}, hits = {}, mobs = done.mobs, encounter = done.encounter, dur = done.dur,
-                zone = done.zone, sub = done.sub, biomes = done.biomes, when = done.when, unnamed = done.unnamed }
+                zone = done.zone, sub = done.sub, biomes = done.biomes, when = done.when, unnamed = done.unnamed,
+                kill = done.kill or nil }
+  -- (who the group damaged and how much, by the game's meter: read now, with the rest of what it tells)
+  do
+    local ok, foes = pcall(K.Meter.Enemies)
+    if ok and type(foes) == "table" and foes.ok then rel.foes = foes.list
+    elseif not ok then K.Err("reading who was fought", foes) end
+  end
   for _, a in ipairs(done.avoids) do a.t = math.max(0, a.at - done.start) end
   rel.avoids = done.avoids
   for _, c in ipairs(done.casts) do
@@ -607,7 +633,11 @@ local function finish(done, meter)
   -- (a boss fight in which no cast of an enemy was seen, with enemy name plates off: the game tells an addon of an
   -- enemy's casts only through your target, your focus, boss frames and name plates, so a healer who targets the
   -- group sees none and the overlay stays empty. Said once a session, with what to do about it)
-  if done.encounter and #rel.casts == 0 and (done.dur or 0) >= 15 and not F.toldBlind then
+  -- (a boss that was in view through the fight, as your target, on a boss frame or a name plate, and only swings,
+  -- cast nothing: no fault. One glimpsed as the pull began and not since was not watched: in view in fewer than a
+  -- third of the fight's once-a-second looks)
+  if done.encounter and #rel.casts == 0 and (done.dur or 0) >= 15 and not F.toldBlind
+     and (done.inView or 0) * 3 < (done.looks or 0) then
     local get = (C_CVar and C_CVar.GetCVar) or GetCVar
     local v = type(get) == "function" and K.Ask(get, "nameplateShowEnemies") or nil
     if v == "0" or v == 0 then
@@ -717,29 +747,51 @@ local function finish(done, meter)
     if K.Runs then lines, thin = K.Runs.Fit(lines, 250, function(l) return kinds[l.k] == "aura" end) end
     while #lines > 250 do table.remove(lines) end
     m.lastPull = { when = done.when, dur = done.dur, kill = done.kill, lines = lines, thin = thin }
+    -- (what the boss took this pull, by the game's meter, and its health as read before this very pull: two things
+    -- measured, kept side by side. A health read on another evening is another difficulty's as likely, and is not
+    -- kept past its pull)
+    if m.boss then
+      for _, f in ipairs(rel.foes or {}) do if f.name == m.name then m.lastPull.took = f.total end end
+      -- (the boss's own: as read of your target or your focus. A name plate's may be another creature of its name)
+      local info = rel.mobs and rel.mobs[m.name]
+      if info and info.hp and info.hpOwn then m.lastPull.hp = info.hp end
+    end
     -- (the mob's recording: this pull is it when there is none yet; a longer one adds what lies past its end)
     K.Learn.Record(m, m.lastPull)
     -- (a recording from an earlier session, or the older part of one, has no looks of its own. Its line takes that
-    -- of this pull's cast when the two are the same use of the same entry, its first, its second, and no more than
-    -- three seconds apart, the measure by which a boss is said to keep to its script: the same script, the same
-    -- cast. A line no cast of this session stands for keeps none)
+    -- of this pull's cast of the same entry at the same moment of the fight, no more than three seconds apart (the
+    -- measure by which a boss is said to keep to its script), and only where neither can be mistaken: no other cast
+    -- of that entry this pull, and no other recorded line of it, lies within twice that distance and a second.
+    -- An entry may be two spells cast in turn a few seconds apart: a use missed tonight must not hand every later
+    -- line its neighbour's name. A line no cast of this session stands for so keeps none of its own)
     local rec = type(m.rec) == "table" and type(m.rec.lines) == "table" and m.rec or nil
     if rec and next(shown) ~= nil then
-      local mine, nth = nil, {}
+      local mine, theirs
+      local function byEntry(list)
+        local out = {}
+        for _, x in ipairs(list) do
+          if x.k then local t = out[x.k]; if not t then t = {}; out[x.k] = t end; t[#t + 1] = x end
+        end
+        return out
+      end
       for _, l in ipairs(rec.lines) do
-        if l.k then
-          local i = (nth[l.k] or 0) + 1
-          nth[l.k] = i
-          if not K.lineLook[l] then
-            if not mine then
-              mine = {}
-              for _, x in ipairs(lines) do
-                if x.k then local list = mine[x.k]; if not list then list = {}; mine[x.k] = list end; list[#list + 1] = x end
-              end
+        if l.k and not K.lineLook[l] then
+          if not mine then mine, theirs = byEntry(lines), byEntry(rec.lines) end
+          local best, d, second
+          for _, x in ipairs(mine[l.k] or {}) do
+            local dx = math.abs(x.t - l.t)
+            if not d or dx < d then second = d; best, d = x, dx
+            elseif not second or dx < second then second = dx end
+          end
+          if best and d <= 3 and (not second or second > 2 * d + 1) then
+            local clear = true
+            for _, y in ipairs(theirs[l.k]) do
+              if y ~= l and math.abs(y.t - best.t) <= 2 * d + 1 then clear = false break end
             end
-            local x = mine[l.k] and mine[l.k][i]
-            local look = x and K.lineLook[x]
-            if look and math.abs(x.t - l.t) <= 3 then K.lineLook[l] = look end
+            local look = clear and K.lineLook[best] or nil
+            -- (a likeness all the same: the recorded cast was another evening's, and a use not seen on either
+            -- evening would make these two different spells. Marked, K.lineNear, and shown as "this session's")
+            if look then K.lineLook[l] = look; K.lineNear[l] = true end
           end
         end
       end

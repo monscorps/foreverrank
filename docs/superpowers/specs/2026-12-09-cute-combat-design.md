@@ -799,3 +799,68 @@ tested for being there (`or nil`), which the game may refuse. One finding was th
 wrongly (the newest row stands, an ordinary mob's included), and one was wording (a tooltip spoke of an instant's
 cast bar). Saved data of five older releases (`fixtures/db-*.lua`, each made by that release's own harness) is
 loaded, opened in every view and fought on. 1031 checks.
+
+### 0.8.6 (2026-12-10): who was in the fight, and what it took
+
+What the game shows an addon of a heal is its cast and nothing of its effect: a boss's health is hidden in a fight.
+Two things are plain around the fight, and they are kept side by side for the one who writes the tactic.
+
+- **The game's meter, enemy side** (`Meter.Enemies`: `C_DamageMeter`, type EnemyDamageTaken, read after the fight
+  with the rest): every creature the group damaged, by name, with what was done to it, its creature id and what the
+  game classes it as. A source is a creature when its class is plainly empty (or absent, with a creature id);
+  anything else, and any source named as one of the group, is left out. Forty kinds at most; a name already listed
+  is always summed.
+- **A creature's full health**, read while the game says (`UnitHealthMax` in `Watch.identify`, with `hpOwn`: read of
+  your target, your focus or a boss frame) and kept across a name's tokens (`Fight.Mob`, an own read winning over a
+  name plate's).
+- **Health is only ever the latest fight's own read.** An ordinary mob's `m.hp` and a crew entry's `c.hp` carry when
+  they were read (`hpAt`) and are shown only while that is the latest fight; a boss's is `m.lastPull.hp`, and only as
+  read of your target or focus before that pull: a name plate's may be another creature of its name, and another
+  evening's another difficulty's.
+- A boss's card keeps who was in its fight (`m.crew[name] = { took, n, kill, hp, hpAt, cid, class }`, a dozen kinds
+  at most). The head says "Boss, 1.24M health"; the Last pull's summary says what the pull did to it; the Tactic
+  says who else has been in its fights, for its writer (never posted): "Guard x2, 9000 health each", "Flame Imp
+  x3, took 12.0k in all" (how many and how much are one pull's own pair, the pull the group did most to that name
+  in); the row of enemies that appeared has "By the game's meter: 3 of them, took 12.0k in all" in its tooltip.
+- **A kill says its two measures and concludes nothing** (`Window.KillWords`): "The kill took 1.50M by the game's
+  meter. Pyrelord's full health, read out of the fight: 1.24M." The first build of this said "about that much was healed
+  back"; its review showed four ways that sentence could be false (a health of another evening or difficulty, a
+  namesake's, two creatures told as one source, a last blow's overkill or an absorb). The difference is the
+  reader's to weigh.
+- Two things due at the same moment on the overlay of what is next: the one with a call first.
+
+By the documents, unproven on the live client: that the meter's enemy list reads plain after a fight as its
+damage-taken list does, and that full health reads plain before a pull.
+
+**The second review of 0.8.5** (a second reviewer, on the released code, because the first review's fixes had had
+none): six findings, each kept as a scenario that fails on 0.8.5.
+
+- A recorded line with no look of its own was matched to tonight's cast use for use (its first, its second) within
+  three seconds: one use not seen tonight, and with two spells cast in turn a few seconds apart every later line took
+  its neighbour's name and tooltip, unmarked. It now takes tonight's cast of that entry only where neither can be
+  mistaken: the nearest in time, at most three seconds away (d), with no other cast of the entry this pull and no
+  other recorded line of it within 2d + 1 seconds. And it is marked all the same (`K.lineNear`: "as cast at this
+  moment this session"): a use missed on either evening makes the two different spells, and no rule of times can
+  know. Only a line's own cast is shown unmarked.
+- An encounter that begins a moment after combat restarts the fight's clock; the overlay kept the earlier fight's
+  rows with their old times, out of order, and a row of enemies that the pull itself had let go. `Strip.Restart`:
+  the rows go but for a cast still under way and the pull's last three seconds, which are timed anew.
+- A moment's row that had been given up came back at the bottom, with its old time, when the note grew (more
+  enemies within four seconds). A note has its row once.
+- Three texts said what was not so: a likeness pointed to a last pull an ordinary mob does not keep; "seen again, it
+  reads as the game shows it" was promised for an instant that does no damage, which is never given a look on a
+  card with no pulls; the name-plates line was said of a boss that was seen on its boss frame and simply cast
+  nothing. And the Options tick now says what it does: "Ordinary mobs' instants outside boss fights too".
+
+**0.8.6's own review** (ten findings, four that would have put wrong information on screen): the healing sentence
+and stale or misattributed health, above; a line of another evening shown unmarked; the name-plates line lost when
+the boss was glimpsed as the pull began (it is now by how much of the fight an enemy was in view: fewer than a
+third of the once-a-second looks); the meter's cap dropping a known name; a source named as a group member; amounts
+at their boundaries ("1000.0k"); whose a number is ("each", "in all"). Each is a scenario, "REVIEW 3". 1088 checks.
+
+**The last pass over those fixes** (a fourth reviewer, five minutes): two more. What was told of a creature's name
+out of a fight was kept with no age, so the health of another creature of that name, your target ten minutes ago,
+stood in for the one fought now (`Fight.Mob` takes from before a pull only its last three seconds, as the pull
+itself does). And a crew entry kept the most damage and the most creatures as two maxima, which put side by side a
+fight that never was ("x5, took 12.0k in all"). Known and left: a namesake you target while the boss is seen only on
+its boss frame gives the boss the namesake's health. 1090 checks.

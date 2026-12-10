@@ -636,6 +636,8 @@ local function showIcon(t, on) t:SetShown(on); t.edge:SetShown(on) end
 local function shownFor(m, a, s, l)
   if not a or a.id or a.kind == "melee" then return nil, nil, nil end
   local shown, loose = l and K.lineLook[l] or nil, nil
+  -- ("near": this session's cast of the entry at that moment of the fight, not the recorded cast itself)
+  if shown and K.lineNear[l] then loose = "near" end
   if not shown then shown, loose = K.LookOf(m, a), true end
   if not shown then return nil, nil, nil end
   return shown, (not a.cands and not (s and (s.label or s.icon))) and shown or nil, loose
@@ -650,6 +652,9 @@ local function creatureTip(m, who)
   for i, name in ipairs(names) do
     if i > 4 or #lines >= 14 then break end
     lines[#lines + 1] = { name .. (who[name] > 1 and ("  x" .. who[name]) or ""), 1, 1, 1 }
+    -- (what the game's meter says of that kind in this boss's fight, with its own count: not this row's)
+    local fact = L.CrewFact(m, name)
+    if fact then lines[#lines + 1] = { "By the game's meter: " .. fact, GREY[1], GREY[2], GREY[3] } end
     local any = false
     local function from(mm, all)
       for _, a in ipairs(mm and mm.abil or {}) do
@@ -679,6 +684,9 @@ local function rowTip(self)
   local id, hid, who = self.spell, self.hid, self.who
   local has = K.Has(hid)
   if not (id or has or who or self.noid) then return end
+  -- (does this mob keep its pulls, each cast with its own look: a boss, an elite, a rare, one with your timeline)
+  local m0 = mob()
+  local keeps = m0 ~= nil and type(m0.lastPull) == "table"
   tt:SetOwner(self, "ANCHOR_LEFT")
   -- (shown: the game took it. A refusal is an error or a plain false, never anything of the spell)
   local shown = false
@@ -696,16 +704,25 @@ local function rowTip(self)
       tt:AddLine("Spell id " .. id, FAINT[1], FAINT[2], FAINT[3])
     elseif shown then
       -- (not this very cast's: what its ability was first shown as this session)
-      if self.loose then
-        tt:AddLine("As first seen this session, not this very cast. Another spell cast the same way by the same creature shares the line: a pull of this session has each cast as it was.", FAINT[1], FAINT[2], FAINT[3], true)
+      if self.loose == "near" then
+        tt:AddLine("As this session's cast at this moment of the fight showed, not the recorded cast itself: another spell cast the same way by the same creature would share this line.", FAINT[1], FAINT[2], FAINT[3], true)
+      elseif self.loose then
+        tt:AddLine("As first seen this session, not this very cast: another spell cast the same way by the same creature would share this line."
+          .. (keeps and " The last pull has each cast as it was." or ""), FAINT[1], FAINT[2], FAINT[3], true)
       end
       tt:AddLine("The game hides this spell's id from addons. Name it in its cog to keep the name past this session.", FAINT[1], FAINT[2], FAINT[3], true)
     elseif has then
       tt:AddLine("No tooltip", 1, 1, 1)
       tt:AddLine("The game would not show an addon this spell's tooltip.", FAINT[1], FAINT[2], FAINT[3], true)
     elseif not cands then
+      -- (what a next sight of it brings: its own row of a pull, as the game shows it. Not for an instant that does
+      -- no damage on a card that keeps no pulls: that may be any spell, and is never given one's look)
+      local a = type(self.line) == "table" and self.line.a or nil
+      local never = not keeps and a and a.kind == "instant" and (a.hitN or 0) == 0 and (a.total or 0) == 0
       tt:AddLine("No spell known", 1, 1, 1)
-      tt:AddLine("The game gives addons a spell's name only when it damages your group. Seen again this session, the cast reads as the game shows it, with its tooltip.", FAINT[1], FAINT[2], FAINT[3], true)
+      tt:AddLine("The game gives addons a spell's name only when it damages your group."
+        .. (never and "" or (keeps and " Seen again this session, its row of the last pull reads as the game shows it, with its tooltip."
+          or " Seen again this session, it reads as the game shows it, with its tooltip.")), FAINT[1], FAINT[2], FAINT[3], true)
     end
     -- (the game's meter left more than one spell it could be: each, with its id)
     for i, cid in ipairs(type(cands) == "table" and cands or {}) do
@@ -1662,7 +1679,8 @@ local function paintTimeline(m)
           if look then
             -- (the game's own name for it, drawn: the addon cannot say it in chat or in the tactic until you name it)
             if K.Has(look.name) and pcall(r.name.SetText, r.name, look.name) then
-              small = PINK .. (loose and ("as first seen this session" .. SEP) or "") .. "name it in its cog to say it in chat|r" .. SEP .. small
+              small = PINK .. (loose == "near" and ("as cast at this moment this session" .. SEP) or loose and ("as first seen this session" .. SEP) or "")
+                .. "name it in its cog to say it in chat|r" .. SEP .. small
             end
             if K.Has(look.tex) then pcall(r.icon.SetTexture, r.icon, look.tex) end
           end
@@ -1808,6 +1826,14 @@ function W.AddPressed(line)
     W.NewReminder(line.phase and line.phase.id or false)
   end
 end
+-- A kill's two measures, side by side: what the group did to the boss by the game's meter, and its health as read
+-- before that very pull. Nothing is concluded from them (the difference is healing, or an absorb, or the last
+-- blow's overkill, or a second creature of its name: the game shows an addon none of these): the one who writes the
+-- tactic reads both. nil where either is missing
+function W.KillWords(m, lp)
+  if not (lp and lp.kill and m.boss and type(lp.took) == "number" and type(lp.hp) == "number" and lp.hp > 0) then return nil end
+  return "The kill took " .. K.Amount(lp.took) .. " by the game's meter. " .. m.name .. "'s full health, read out of the fight: " .. K.Amount(lp.hp) .. "."
+end
 local function paintLast(m)
   local width = RW()
   local rows, lp = W.LastModel(m)
@@ -1822,6 +1848,23 @@ local function paintLast(m)
   local own = not m.shared
   local order = {}
   W.order = order
+  -- (a kill: what it took and the boss's health before it, both as measured, said first)
+  local healed = W.KillWords(m, lp)
+  if healed then
+    n = n + 1
+    local r = row(n)
+    order[#order + 1] = r
+    dress(r, "line")
+    r.line = nil
+    r:ClearAllPoints(); r:SetPoint("TOPLEFT", 0, 0); r:SetWidth(width)
+    r.at:SetText(""); showIcon(r.icon, false)
+    r.name:SetText("")
+    r.small:ClearAllPoints(); r.small:SetPoint("TOPLEFT", 78, -6)
+    local hh = Look.Tall(r.small, TEAL .. healed .. "|r", width - 78, 3)
+    r:SetHeight(hh + 12)
+    r:Show()
+    y = hh + 12
+  end
   for _, row1 in ipairs(rows) do
     local line = row1.line
     local making = W.open and W.open.kind == "new" and W.open.last == row1.index
@@ -1954,6 +1997,7 @@ local function paintLast(m)
     W.sum:SetPoint("TOPRIGHT", (own and not isIt) and -138 or -20, -55)
     W.sum:SetWidth(width - ((own and not isIt) and 328 or 210))
     W.sum:SetText((isIt and "The timeline" .. SEP or "") .. (lp.kill and "Kill in " or (m.boss and "Wipe after " or "Fight of ")) .. K.Clock(lp.dur)
+      .. (type(lp.took) == "number" and (SEP .. "took " .. K.Amount(lp.took)) or "")
       .. (dead > 0 and (SEP .. dead .. (dead == 1 and " death" or " deaths")) or "")
       .. (others > 0 and (SEP .. "with what " .. others .. (others == 1 and " other saw" or " others saw")) or ""))
   else
@@ -2376,6 +2420,9 @@ function W.Refresh(key)
     W.who:SetText("A timeline from " .. tostring(m.from or "your group") .. ", version " .. tostring(m.ver or 1) .. SEP .. "you have not fought this yet")
   else
     local who = mobLine(m)
+    -- (its health, as read before its latest fight)
+    local hp = L.Health(m)
+    if hp then who = (who ~= "" and (who .. ", ") or "") .. K.Amount(hp) .. " health" end
     local seen = m.pulls .. (m.pulls == 1 and " pull" or " pulls") .. ", " .. K.Clock(m.secs) .. " watched"
     local where = {}
     if m.zone then where[#where + 1] = m.sub and (m.zone .. ", " .. m.sub) or m.zone end
