@@ -3,10 +3,11 @@
 -- happening, what comes.
 --   Casts     the fight so far: a row a cast, its icon and name as the game shows them, with when in the pull it
 --             began. One being cast has its bar and the time left; a finished one stays, dimmed, with how it ended.
---             A debuff an enemy put on one of you is a row too: on whom, and how many times over. The newest is at
---             the bottom; the oldest go off the top (the window's Last pull has them all). A slim head with the
---             mob's name and the fight's clock. (Options: "Keep what happened"; off, a finished cast goes after a
---             moment and debuffs are not shown.)
+--             A debuff an enemy put on one of you is a row too: on whom, and how many times over; so is a moment
+--             with no cast bar: enemies appearing (who, where the game names them), one of you dying. The newest
+--             is at the bottom; the oldest go off the top (the window's Last pull has them all). A slim head with
+--             the mob's name and the fight's clock. (Options: "Keep what happened"; off, a finished cast goes after
+--             a moment and debuffs and moments are not shown.)
 --   Timeline  what comes next: the three nearest things of the timeline that runs, each with its time and its
 --             countdown. Only where there is a timeline worth counting down: a boss, an elite or a rare, one of
 --             your own, one sent.
@@ -14,7 +15,9 @@
 --   a fixed height: at most `rows` rows, never more; what is finished gives its row up first
 --   who counts: your target, your focus, bosses, elites and rares always; an ordinary mob's cast while there is room
 --   the rest collapse: casts of one kind from one sort of mob are one row with a count
---   instants are left out unless you ask for them
+--   an instant is a row when it matters: in a boss fight every one, else those of your target, your focus, a boss
+--     frame, an elite or a rare. (Most bosses here have no boss frame and do most of what they do with no cast bar:
+--     left out, as up to 0.8.4, a boss fight showed next to nothing.) An ordinary mob's only when you ask for them
 --   out of a fight nothing shows but a line about what was learned, and only when something was
 -- The icon and name of an enemy's cast are secrets: handed to the row's texture and text, never read.
 local _, K = ...
@@ -23,6 +26,7 @@ local WIDTH, ROW, HEAD, NEXTS = 240, 20, 16, 3
 local AT = 30 -- the column of times, left of the icons
 local HORIZON = 60 -- how far ahead the timeline looks, in seconds
 local QUESTION = "Interface\\Icons\\INV_Misc_QuestionMark"
+local SKULL = "Interface\\TargetingFrame\\UI-TargetingFrame-Skull"
 local COLOR = { cast = { 1, 0.82, 0 }, channel = { 0.31, 0.82, 0.77 }, instant = { 0.7, 0.7, 0.7 }, next = { 1, 0.6, 0.84 },
                 cut = { 0.88, 0.36, 0.33 }, aura = { 0.93, 0.74, 0.35 } }
 local STAY, STAY_CUT = 2.5, 3
@@ -197,11 +201,17 @@ end
 -- the casts: S.list holds a row's entry, oldest first: { rec, name, tex, len, n, key, recs, weak, goAt, done } for a
 -- cast (done: when it ended, where what happened is kept; goAt: when its row goes, where it is not), { aura = note,
 -- done } for a debuff
--- (over the limit: what is finished goes first, the oldest of it; then a cast that does not matter; else the oldest)
+-- (over the limit, the newest row always stands, e. To make room: of the others, what is finished goes first, an
+-- ordinary mob's before what matters, the oldest of each; then a cast under way that does not matter; else the
+-- oldest. So what the adds just did shows, in the place of the oldest thing on the list, and is itself the first to
+-- go when the next row comes)
 local function trim(e)
   while #S.list > maxRows() do
     local drop
-    for i = 1, #S.list do local x = S.list[i]; if (x.goAt or x.done) and x ~= e then drop = i break end end
+    for i = 1, #S.list do local x = S.list[i]; if (x.goAt or x.done) and x.weak and x ~= e then drop = i break end end
+    if not drop then
+      for i = 1, #S.list do local x = S.list[i]; if (x.goAt or x.done) and x ~= e then drop = i break end end
+    end
     -- (the new row is itself something that happened, a debuff, and every other row is a cast under way: it is the
     -- one with no row, never a cast that is still being cast)
     if not drop and e and (e.goAt or e.done) then
@@ -256,9 +266,13 @@ function S.Cast(rec, unit, spellID)
   local s = K.Settings()
   local mine = own(unit)
   -- (a cast of a mob that is neither yours nor strong is shown while there is room, one row for its kind: it never
-  -- takes a row from a cast that matters, and is the first to give its own up)
+  -- takes a row from a cast under way, only from what is finished, and is the first to give its own up)
   local weak = not (mine or matters(unit))
-  if rec.kind == "instant" and not s.instants and not unit:find("^boss%d") then return end
+  -- (an instant is a row when it matters: in a boss fight, or from your target, your focus, a boss frame, an elite
+  -- or a rare. An ordinary mob's, with no bar and often many, only when you ask for them)
+  if rec.kind == "instant" and weak and not s.instants and not (K.Fight.cur and K.Fight.cur.encounter) then return end
+  -- (an instant used during a cast is told only as that cast ends: a row of what happened, where that is kept)
+  if rec.kind == "instant" and not keeps() and K.Now() - rec.at > 0.3 then return end
   local key = (not mine) and ((rec.src or "?") .. "|" .. rec.kind) or nil
   local e = entryOf(rec)
   -- (the row it had is no longer its own: first told by its name plate and now by your target, your focus or a boss
@@ -287,13 +301,43 @@ function S.Cast(rec, unit, spellID)
         end
       end
     end
+    -- (ten imps doing an instant in one moment are one row with a count, not ten. Only creatures of one name the
+    -- game gave, each of them once, within a second and a half either way: two instants of one creature are two
+    -- things it did, a boss on its name plate cleaving and then stomping, and are two rows; what has no name may be
+    -- anything, and is never put together)
+    if key and rec.src and rec.kind == "instant" then
+      for i = #S.list, 1, -1 do
+        local x = S.list[i]
+        if x.key == key and x.units and not x.units[unit] and (x.done or x.goAt) and x.rec and x.rec.kind == "instant"
+           and math.abs(rec.at - x.rec.at) <= 1.5 then
+          x.units[unit] = true
+          x.recs[rec] = true
+          x.n = x.n + 1
+          x.peak = math.max(x.peak or 1, x.n)
+          x.dirty = true
+          return
+        end
+      end
+    end
     if weak and #S.list >= maxRows() then
       local done
       for i = 1, #S.list do if S.list[i].goAt or S.list[i].done then done = i break end end
       if not done then return end
     end
     e = { rec = rec, key = key, n = 1, recs = key and { [rec] = true } or nil, weak = weak or nil }
-    S.list[#S.list + 1] = e
+    -- (whose instant it is: another creature of its name may join the row, this one never twice)
+    if key and rec.kind == "instant" then e.units = { [unit] = true } end
+    -- (the rows stand in the order of the fight. An instant told only as the cast it was used in ends is older than
+    -- what came since: it goes in at its own time, not under them)
+    local at = #S.list + 1
+    if rec.kind == "instant" then
+      for i = #S.list, 1, -1 do
+        local x = S.list[i]
+        if ((x.rec and x.rec.at) or x.done or 0) <= rec.at then break end
+        at = i
+      end
+    end
+    table.insert(S.list, at, e)
     trim(e)
     e.len = K.Fight.Expect(rec)
   elseif rec.kind == "channel" or not e.len then
@@ -329,6 +373,16 @@ function S.Aura(note)
   trim(e)
 end
 
+-- a moment of the fight with no cast bar (Fight's own note of it: enemies appeared, the boss frames changed, one of
+-- you died): a row of what happened. Told again when the note grows (more enemies, their names): the row says so
+function S.Moment(kind, line)
+  if not S.frame or not S.on or not keeps() or type(line) ~= "table" then return end
+  for _, e in ipairs(S.list) do if e.note == line then e.dirty = true return end end
+  local e = { note = line, kind = kind, done = K.Now(), n = 1, dirty = true }
+  S.list[#S.list + 1] = e
+  trim(e)
+end
+
 -- casts under way that have no row get one where there is room: as the overlay comes on (the cast that began the
 -- pull), and when a row has just gone
 function adopt()
@@ -356,7 +410,9 @@ function S.Start()
   S.demo = nil
   S.over, S.overKey, S.hideAt, S.phase, S.worth = nil, nil, nil, nil, nil
   S.on = wanted(K.Fight.cur)
-  adopt()
+  -- (nothing a cast already under way runs into may keep the overlay from coming on)
+  local ok, err = pcall(adopt)
+  if not ok then K.Err("the overlay: casts under way", err) end
   S.Refresh()
 end
 function S.Recheck()
@@ -489,7 +545,14 @@ function S.Paint()
     put(f.clock, K.Clock(now - demo.start))
     S.DemoStep(now)
   elseif fighting then
-    m = lookAhead(cur, now, s)
+    -- (what comes next is the addon's own reckoning from what it has stored: whatever it runs into there, the
+    -- casts below are what the game shows now and are drawn all the same. Noted once a fight)
+    local ok, got = pcall(lookAhead, cur, now, s)
+    if ok then m = got
+    else
+      for i = #S.next, 1, -1 do S.next[i] = nil end
+      if not cur.aheadErr then cur.aheadErr = true; K.Err("the overlay: what comes next", got) end
+    end
     put(f.title, (cur.encounter and cur.encounter.name) or (m and m.name) or "")
     put(f.clock, K.Clock(now - cur.start))
   elseif S.over then
@@ -577,6 +640,26 @@ function S.Paint()
           put(r.count, "")
           put(r.when, "")
           put(r.who, onWhom(note))
+          r.you:SetAlpha(0)
+        end
+        barShown(r, false)
+        fade(r, 0.75)
+      elseif e.note then
+        -- a moment with no cast bar: who appeared, who died
+        if r.entry ~= e or e.dirty then
+          local l = e.note
+          r.entry, e.dirty = e, nil
+          put(r.act, "")
+          put(r.who, "")
+          put(r.count, "")
+          put(r.when, "")
+          local dead = e.kind == "dead"
+          r.icon:SetTexture(dead and SKULL or nil)
+          r.name:SetText(dead and ((l.name or "Someone") .. " died") or e.kind == "adds" and K.AddsWords(l) or "The boss frames changed")
+          local c = dead and COLOR.cut or COLOR.channel
+          r.name:SetTextColor(c[1], c[2], c[3])
+          r.name:SetWidth(WIDTH - AT - ROW - 8)
+          put(r.at, K.Clock(math.max(0, l.t or 0)))
           r.you:SetAlpha(0)
         end
         barShown(r, false)

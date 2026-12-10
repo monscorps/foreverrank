@@ -101,10 +101,18 @@ local function recLine(l)
     -- (which kinds of member a debuff landed on is the fight's; who they were is that evening's, and is left out)
     local roles
     if type(l.roles) == "table" then roles = {}; for kind, n in pairs(l.roles) do roles[kind] = n end end
-    return { t = l.t, k = l.k, n = (l.n or 1) > 1 and l.n or nil, deb = l.deb, roles = roles, st = l.st }
+    local c = { t = l.t, k = l.k, n = (l.n or 1) > 1 and l.n or nil, deb = l.deb, roles = roles, st = l.st }
+    -- (what the game showed for that cast, this session: the recording's line shows it too)
+    if K.lineLook then K.lineLook[c] = K.lineLook[l] end
+    return c
   end
   if l.phase then return { t = l.t, phase = l.phase, id = l.id } end
-  if l.adds or l.frames then return { t = l.t, adds = l.adds, frames = l.frames } end
+  if l.adds or l.frames then
+    -- (which creatures they were is the fight's, and kept)
+    local who
+    if type(l.who) == "table" then who = {}; for name, n in pairs(l.who) do who[name] = n end end
+    return { t = l.t, adds = l.adds, frames = l.frames, who = who }
+  end
   if l.wide then return { t = l.t, wide = l.wide, school = l.school, avg = l.avg, times = l.times, over = l.over } end
   return nil
 end

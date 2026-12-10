@@ -15,7 +15,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 CHROME = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
 ICONS = {  # the mock gives spell 4101 the texture 130000 + 4101: its icon on Wowhead's image CDN, as the site's
     4101: "spell_fire_selfdestruct", 4102: "spell_shadow_shadowbolt", 4103: "spell_fire_fireball02", 4104: "spell_holy_powerwordshield",
-    4105: "spell_fire_soulburn", 4106: "spell_fire_meteorstorm", 4107: "ability_warrior_sunder", "note": "inv_misc_note_01", "melee": "ability_meleedamage", "question": "inv_misc_questionmark",
+    4105: "spell_fire_soulburn", 4106: "spell_fire_meteorstorm", 4107: "ability_warrior_sunder",
+    4108: "spell_shadow_darkritual", 4109: "spell_fire_firebolt", "note": "inv_misc_note_01", "melee": "ability_meleedamage", "question": "inv_misc_questionmark",
 }
 MARK = {1: "background:#f2d22e;clip-path:polygon(50% 0,62% 36%,100% 38%,70% 60%,80% 100%,50% 76%,20% 100%,30% 60%,0 38%,38% 36%)",
         2: "background:#f08c28;border-radius:50%", 3: "background:#b05ad8;transform:rotate(45deg) scale(.72)",
@@ -25,7 +26,7 @@ MARK = {1: "background:#f2d22e;clip-path:polygon(50% 0,62% 36%,100% 38%,70% 60%,
 
 SCENARIO = r'''
 scenario("pictures of the window", function()
-  local c = raidOf({ name = "Helga", zone = "Emberdeep", sub = "The Cinder Hall", instance = "raid" })
+  local c = raidOf({ name = "Helga", zone = "Emberdeep", sub = "The Cinder Hall", instance = "raid", plainIdentity = true })
   c.instance = { name = "Emberdeep", id = 901, diffName = "Normal" }
   local K = c.K
   local P, W = K.Plan, K.Window
@@ -35,6 +36,21 @@ scenario("pictures of the window", function()
   c.spell(4104, "Cinder Shell", 0, { noMeter = true, never = true })
   c.spell(4105, "Searing Brand", 0, { school = 4 })
   c.spell(4107, "Sunder Armor", 0, { school = 1 })
+  -- (a heal: it damages nobody, so the game's meter never names it; and what an add casts)
+  c.spell(4108, "Dark Mending", 2.5, { noMeter = true })
+  c.spell(4109, "Firebolt", 1.5, { school = 4 })
+  local imp = c.mob("Cinder Imp", {})
+  local function addsAt(t)
+    c.at(t, function()
+      imp.tokens = { "nameplate1" }; c.units.nameplate1 = imp; c.fire("NAME_PLATE_UNIT_ADDED", "nameplate1")
+      for i = 2, 3 do c.mob("Cinder Imp", { "nameplate" .. i }); c.fire("NAME_PLATE_UNIT_ADDED", "nameplate" .. i) end
+      c.mob("Imp Overseer", { "nameplate4" }, { class = "elite" }); c.fire("NAME_PLATE_UNIT_ADDED", "nameplate4")
+    end)
+    c.at(139, function()
+      imp.tokens = {}
+      for i = 1, 4 do c.units["nameplate" .. i] = nil; c.fire("NAME_PLATE_UNIT_REMOVED", "nameplate" .. i) end
+    end)
+  end
   -- (who is what: the leader tanks, the other two are ranged)
   c.units.raid1.class, c.units.raid1.role = "WARRIOR", "TANK"
   c.units.raid2.class = "MAGE"
@@ -47,6 +63,9 @@ scenario("pictures of the window", function()
     for t = 30, 96, 32 do c.cast(t, boss, c.spells[4102], { hits = { { "raid2", 2100 }, { "raid3", 2180 } } }) end
     for _, t in ipairs({ 15, 43, 58, 89 }) do c.cast(t, boss, c.spells[4103], { hits = { { "raid2", 1200 + pull * 10 } } }) end
     c.instant(100, boss, c.spells[4104])
+    c.cast(50, boss, c.spells[4108], {})
+    addsAt(46)
+    c.cast(53, imp, c.spells[4109], { hits = { { "raid3", 640 } } })
     for t = 12, 96, 40 do c.debuff(t, { "raid2", "raid3" }, c.spells[4105], { from = boss, kind = "Magic", dur = 12 }) end
     c.debuff(18, "raid1", c.spells[4107], { from = boss, dur = 30, stacks = 1 })
     c.stack(27, "raid1", c.spells[4107], 2)
@@ -161,6 +180,7 @@ scenario("pictures of the window", function()
   c.stack(27, "raid1", c.spells[4107], 2)
   c.stack(36, "raid1", c.spells[4107], 3)
   c.melee(boss, 2, 140, 2, "raid1", 900)
+  addsAt(39)
   c.at(42.2, function()
     c.update()
     snap("overlay-casts", c.env.CuteCombatStrip)
@@ -230,6 +250,7 @@ def fragment(v, ground="#090909", edge="1px solid #000"):
             url = icon_url(tex)
             if "ExpandArrow" in tex: parts.append('<div style="%scolor:#949494;font-size:8px;line-height:%dpx;text-align:center">&#9662;</div>' % (base, h))
             elif "OptionsButton" in tex: parts.append('<div style="%scolor:#9a9a9a;font-size:14px;line-height:%dpx;text-align:center">&#9881;</div>' % (base, h))
+            elif "Skull" in tex: parts.append('<div style="%scolor:#e05c54;font-size:13px;line-height:%dpx;text-align:center">&#9760;</div>' % (base, h))
             elif "SizeGrabber" in tex: parts.append('<div style="%scolor:#555;font-size:11px;line-height:%dpx">&#9698;</div>' % (base, h))
             elif m: parts.append('<div style="%s%s"></div>' % (base, MARK[int(m.group(1))]))
             elif "logo" in tex: parts.append('<img src="LOGO" alt="" style="%sborder-radius:50%%">' % base)

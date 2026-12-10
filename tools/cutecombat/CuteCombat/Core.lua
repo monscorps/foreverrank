@@ -5,7 +5,7 @@
 -- This file: the namespace, the guards for the client's secret values, the saved data, events and the slash command.
 -- The combat log (COMBAT_LOG_EVENT_UNFILTERED) is closed to addons on this client and is never registered.
 local ADDON, K = ...
-K.version = "0.8.4"
+K.version = "0.8.5"
 K.NAME = "Cute Combat"
 CuteCombat = K
 
@@ -49,6 +49,11 @@ end
 -- or later, but never read, compared or saved. Where the game's meter gave an ability no name after the fight, what
 -- its cast bar showed is kept here for the session ([mob key][ability number] = { name, tex }) and drawn in its place
 K.looks = {}
+-- and for one cast of this session, beside its own line of the last pull or of the recording ([line] = { name, tex,
+-- id }: the cast's spell too, hidden, which only the game's own tooltip is ever handed). An entry with no spell known
+-- may be several spells cast the same way; a line is one cast, and shows as the game showed that cast. The lines are
+-- the keys and are not held by this: a pull that is replaced takes its looks with it
+K.lineLook = setmetatable({}, { __mode = "k" })
 function K.LookOf(m, a)
   local t = m and K.looks[m.key]
   if not (t and a) then return nil end
@@ -56,6 +61,20 @@ function K.LookOf(m, a)
   -- proc: no one name is theirs)
   if a.kind == "instant" and (a.hitN or 0) == 0 and (a.total or 0) == 0 then return nil end
   return t[a.k]
+end
+-- enemies that appeared, in the list's words: who they were where the game named them ("Flame Imp x3, Imp Overseer
+-- appeared"), else how many
+function K.AddsWords(l)
+  local list, named = {}, 0
+  for name, n in pairs(type(l.who) == "table" and l.who or {}) do list[#list + 1] = { name, n }; named = named + n end
+  if #list == 0 then return (l.adds == true and "Enemies" or (l.adds .. " enemies")) .. " appeared" end
+  table.sort(list, function(x, y) if x[2] ~= y[2] then return x[2] > y[2] end return x[1] < y[1] end)
+  local out, told = {}, 0
+  for i, e in ipairs(list) do
+    if i <= 3 then out[#out + 1] = e[1] .. (e[2] > 1 and (" x" .. e[2]) or ""); told = told + e[2] end
+  end
+  local rest = math.max(type(l.adds) == "number" and l.adds or named, named) - told
+  return table.concat(out, ", ") .. (rest > 0 and (" and " .. rest .. " more") or "") .. " appeared"
 end
 function K.Has(v) return K.IsSecret(v) or v ~= nil end
 function K.Now() return GetTime and GetTime() or 0 end
@@ -148,7 +167,7 @@ K.DEFAULTS = {
   where = "always", -- the overlay shows: "always", "instance" (dungeons and raids), "boss" (boss fights only), "never"
   rows = 8,         -- rows of the casts overlay, at most (1 to 12)
   keep = true,      -- the casts overlay keeps what happened: finished casts stay, debuffs on you are rows
-  instants = false, -- instant casts too
+  instants = false, -- an ordinary mob's instants too (a boss fight's, your target's and an elite's always show)
   predict = true,   -- lines for what a known mob does next
   locked = true,    -- the overlay stays where it is (/ccombat move unlocks it)
   scale = 1,
@@ -176,6 +195,12 @@ function K.DB()
   if s.strip == false and s.where == nil then s.where = "never" end
   s.strip = nil
   s.who = nil -- (up to 0.4.0 a choice of whose casts show: one rule now, Strip.lua)
+  -- (up to 0.7.3 the casts overlay held five casts, and that five is written in every settings table saved since:
+  -- from 0.8.1 the overlay is the fight so far and holds eight. Raised once; Options has 3, 5, 8 and 12)
+  if not db.rows8 then
+    db.rows8 = true
+    if s.rows == 5 then s.rows = 8 end
+  end
   for k, v in pairs(K.DEFAULTS) do if s[k] == nil then s[k] = v end end
   -- (0.1.0's abilities had no number of their own: the timeline's settings are kept by it)
   if not db.keyed then

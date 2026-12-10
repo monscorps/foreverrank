@@ -733,3 +733,69 @@ widgets, 29 a row, and the Last pull 5,750 more; what a list has made, the game 
   0.3 MB made over ten minutes); what is saved of the boss (about 33 KB: the recording 11, the last pull 15).
 - A check keeps it: `cost: a ten-minute recording`. 904 checks.
 
+
+### 0.8.5 (2026-12-10): two reports from play
+
+The owner, on a boss fight: "much data missing in our latest boss fight ... boss healing etc, lack of indicators on
+spell ids and tooltips on adds etc to compile a strategy", and: "i still miss the realtime overlay happening like
+why is it still missing in this version?". No upload of that fight exists (the uploader sends QuestBank's notes and,
+once the rebuilt one is installed, Cute Combat's diag and errors; never a fight), so both were reproduced in the mock
+on the shipped 0.8.4.
+
+**The overlay was all but empty in a boss fight.** An instant was a row only when a boss frame told of it. Most
+bosses here have no boss frame and do most of what they do with no cast bar: fifty seconds of cleaves, stomps and an
+enrage showed one debuff and two casts. And the five rows of 0.7 were still in every saved settings table, so the
+eight of "the fight so far" reached nobody who had run an older version.
+
+- An instant is a row when it matters: in a boss fight every one; outside, those of your target, your focus, a boss
+  frame, an elite or a rare. An ordinary mob's only with the Options tick ("Instants of ordinary mobs too").
+- One moment's instants of several creatures of one name are one row with a count (ten imps, one row): only
+  creatures the game named, each once, a second and a half either way. Two instants of one creature are two rows.
+- The rows stand in the order of the fight: an instant used during a cast, told only as that cast ends, goes in at
+  its own time.
+- Over the limit the newest row always stands; to make room a finished row of an ordinary mob goes first, then the
+  oldest finished row. So what the adds just did shows, and is the first to go.
+- Moments with no cast bar are rows too (`Strip.Moment`): enemies appeared, the boss frames changed, one of you died.
+- `rows` 5 becomes 8 once (`db.rows8`).
+- Nothing the timeline's reckoning runs into can keep the casts from being drawn (`lookAhead` in a pcall, noted once
+  a fight), nor a cast under way keep the overlay from coming on.
+- A boss fight in which no cast was seen while enemy name plates are off says so once a session, with the reason:
+  the game shows an addon an enemy's casts only through your target, your focus, boss frames and name plates.
+
+**What the game showed for a cast is kept with that cast.** The game's meter names only what damages the group, so a
+heal, a summon or an add's buff had no name the addon could keep, no tooltip and no id, and two such spells cast the
+same way (one entry: their spells are hidden and cannot be compared) all read as the first one's name.
+
+- Watch keeps the cast's spell beside its name and icon, hidden as the game gave it. After the fight each line of
+  the last pull, and of the recording made from it, keeps its own cast's look for the session (`K.lineLook`, keyed by
+  the line, weak: a pull that is replaced takes its looks with it; nothing of it is saved).
+- A recording from an earlier session has no looks. Its line takes that of this session's pull when the two are the
+  same use of the same entry (its first, its second) no more than three seconds apart, the measure by which a boss
+  is said to keep to its script. Any other line reads as its ability was first seen this session, a likeness: the
+  line says "as first seen this session" and its tooltip that it is not that very cast.
+- A row's tooltip is the game's own for that spell: the hidden id is handed to `GameTooltip:SetSpellByID`, which the
+  client's tooltip code takes from an addon (TooltipDataHandler.lua's `CheckAllowSecretArguments`;
+  `C_TooltipInfo.GetSpellByID` is `AllowedWhenTainted`). The addon reads nothing back and never tests the value
+  (`shown and shown.id`, never `... or nil`: the harness reads the sources for that). A client that refuses gets a
+  line of text instead.
+- Under the game's tooltip: "Spell id N" where the id is known, the debuff the cast leaves with that one's id, the
+  spells an "A or B" line could be with theirs, or that the game hides the id. A line's facts end with "id N".
+- Enemies that appear are noted with who they were where the game names them ("Flame Imp x3, Imp Overseer
+  appeared": the name plates that came in those two seconds), kept in the pull, the recording and the pull log;
+  hovering the row says what each is known to do. On a boss's card a line says whose it is only when that is not
+  the boss.
+
+Not possible, and said so in the tooltip: a spell id for a cast that damages nobody. The id stays hidden after the
+fight; the journal has no data for these bosses (no JournalEncounter rows in the datamine). What would name more,
+not built: buffs on enemies read as debuffs on the group are (unproven on this client); same-shaped casts told
+apart by whether they can be interrupted; the creatures of a fight from the meter's EnemyDamageTaken.
+
+**Its review** (one reviewer, a slim copy, nine minutes): four defects in what the round had added, each kept as a
+scenario that fails on the code before. Different instants of one creature within a second and a half were one row
+named after the first, the owner's own case on a name plate ("Cleave x2" for a cleave and a stomp), and unnamed
+creatures' instants were all one sort; an instant told late joined a row from seconds later; a recorded line with
+no look of its own took another cast's name and now its tooltip too, with nothing to say so; a hidden spell was
+tested for being there (`or nil`), which the game may refuse. One finding was the rule said wrongly, not done
+wrongly (the newest row stands, an ordinary mob's included), and one was wording (a tooltip spoke of an instant's
+cast bar). Saved data of five older releases (`fixtures/db-*.lua`, each made by that release's own harness) is
+loaded, opened in every view and fought on. 1031 checks.

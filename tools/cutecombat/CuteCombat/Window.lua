@@ -516,7 +516,9 @@ function W.LineWords(m, line)
   if aim then out[#out + 1] = TEAL .. "for " .. aim .. "|r" end
   if s and s.note then out[#out + 1] = WHITE .. s.note .. "|r" end
   if s and s.label then out[#out + 1] = W.AbilityName(a) end
-  if a.src and line.several then out[#out + 1] = a.src end
+  -- (whose it is, where several creatures cast in this fight: an add's line says so. The boss's own lines, the many,
+  -- do not each begin with its name)
+  if a.src and line.several and not (m.boss and a.src == m.name) then out[#out + 1] = a.src end
   local unnamed = not a.id and not a.cands and not a.name and a.kind ~= "melee" and a.kind ~= "nocast"
   local lbl = unnamed and L.Label(a):lower() or nil
   for _, part in ipairs(L.Describe(a, m)) do
@@ -525,6 +527,8 @@ function W.LineWords(m, line)
       out[#out + 1] = part == "deadly" and (RED .. "deadly|r") or part
     end
   end
+  -- (its spell's id, last: for looking it up, and for "Add a spell")
+  if a.id and a.kind ~= "melee" then out[#out + 1] = "id " .. a.id end
   return name, table.concat(out, SEP)
 end
 -- (the facts alone, without whom it is for: the open line shows that on its own button)
@@ -621,6 +625,101 @@ local function callWords(act, mark)
   return word or (icon ~= "" and icon) or nil
 end
 local function showIcon(t, on) t:SetShown(on); t.edge:SetShown(on) end
+-- what the game showed for a row's cast where the addon has no spell for it.
+--   l, a line of the last pull or of the recording, is one cast: that cast's own look (K.lineLook: this session's
+--     pull, the recording made from it, or the cast of this session that is the same use of the same script)
+--   else what the ability was first shown as this session (K.LookOf: never for instants that did no damage, which
+--     may be anything). An entry with no spell known may be several spells cast the same way, so this one is a
+--     likeness, not the cast: loose, and the row and its tooltip say so
+-- Returns shown (for the tooltip), look (for the name and icon too: not where you named it or chose its icon, nor
+-- where the game's meter left two spells it could be), and loose
+local function shownFor(m, a, s, l)
+  if not a or a.id or a.kind == "melee" then return nil, nil, nil end
+  local shown, loose = l and K.lineLook[l] or nil, nil
+  if not shown then shown, loose = K.LookOf(m, a), true end
+  if not shown then return nil, nil, nil end
+  return shown, (not a.cands and not (s and (s.label or s.icon))) and shown or nil, loose
+end
+-- what is known of the creatures that appeared, for that row's tooltip: each one's abilities in this fight (on a
+-- boss's card an ability says whose it is), else on its own card from another fight
+local GREY, FAINT = { 0.72, 0.72, 0.72 }, { 0.58, 0.58, 0.58 }
+local function creatureTip(m, who)
+  local names, lines = {}, {}
+  for name in pairs(who) do names[#names + 1] = name end
+  table.sort(names)
+  for i, name in ipairs(names) do
+    if i > 4 or #lines >= 14 then break end
+    lines[#lines + 1] = { name .. (who[name] > 1 and ("  x" .. who[name]) or ""), 1, 1, 1 }
+    local any = false
+    local function from(mm, all)
+      for _, a in ipairs(mm and mm.abil or {}) do
+        if (all or a.src == name) and #lines < 14 then
+          any = true
+          -- (your name for it, read where it is kept: a look makes no timeline for a mob that has none)
+          local p = type(mm.plan) == "table" and mm.plan or nil
+          local s = p and type(p.abil) == "table" and p.abil[a.k] or nil
+          lines[#lines + 1] = { ((s and s.label) or W.AbilityName(a)) .. ": " .. table.concat(L.Describe(a, mm), SEP), GREY[1], GREY[2], GREY[3] }
+        end
+      end
+    end
+    from(m, false)
+    if not any and m.key ~= "n:" .. name then from(K.DB().mobs["n:" .. name], true) end
+    if not any then lines[#lines + 1] = { "Nothing seen of it yet: no cast, no damage the game named.", FAINT[1], FAINT[2], FAINT[3] } end
+  end
+  return lines
+end
+-- A row's tooltip: the game's own for its spell. A cast the game gave the addon no spell for is still the game's to
+-- show: the spell is handed to its tooltip as the cast gave it, hidden, and the addon reads nothing of it. Under it,
+-- what the tooltip does not say: the spell's id (for looking it up, for "Add a spell"), the debuff the cast leaves.
+-- A row of enemies that appeared says who they are and what each is known to do
+local function rowTip(self)
+  local tt = GameTooltip
+  if not (tt and tt.SetOwner and tt.AddLine) then return end
+  -- (hid is the cast's spell as the game gave it, hidden: handed on, asked about with K.Has, never tested)
+  local id, hid, who = self.spell, self.hid, self.who
+  local has = K.Has(hid)
+  if not (id or has or who or self.noid) then return end
+  tt:SetOwner(self, "ANCHOR_LEFT")
+  -- (shown: the game took it. A refusal is an error or a plain false, never anything of the spell)
+  local shown = false
+  if tt.SetSpellByID and (id or has) then
+    local ok, res
+    if id then ok, res = pcall(tt.SetSpellByID, tt, id) else ok, res = pcall(tt.SetSpellByID, tt, hid) end
+    shown = ok and res ~= false
+  end
+  if who then
+    local m = mob()
+    for _, l in ipairs(m and creatureTip(m, who) or {}) do tt:AddLine(l[1], l[2], l[3], l[4], true) end
+  else
+    local cands = self.cands
+    if id then
+      tt:AddLine("Spell id " .. id, FAINT[1], FAINT[2], FAINT[3])
+    elseif shown then
+      -- (not this very cast's: what its ability was first shown as this session)
+      if self.loose then
+        tt:AddLine("As first seen this session, not this very cast. Another spell cast the same way by the same creature shares the line: a pull of this session has each cast as it was.", FAINT[1], FAINT[2], FAINT[3], true)
+      end
+      tt:AddLine("The game hides this spell's id from addons. Name it in its cog to keep the name past this session.", FAINT[1], FAINT[2], FAINT[3], true)
+    elseif has then
+      tt:AddLine("No tooltip", 1, 1, 1)
+      tt:AddLine("The game would not show an addon this spell's tooltip.", FAINT[1], FAINT[2], FAINT[3], true)
+    elseif not cands then
+      tt:AddLine("No spell known", 1, 1, 1)
+      tt:AddLine("The game gives addons a spell's name only when it damages your group. Seen again this session, the cast reads as the game shows it, with its tooltip.", FAINT[1], FAINT[2], FAINT[3], true)
+    end
+    -- (the game's meter left more than one spell it could be: each, with its id)
+    for i, cid in ipairs(type(cands) == "table" and cands or {}) do
+      if i <= 4 and type(cid) == "number" then
+        tt:AddLine("Could be " .. ((C_Spell and K.Ask(C_Spell.GetSpellName, cid)) or "a spell") .. ", spell id " .. cid, FAINT[1], FAINT[2], FAINT[3])
+      end
+    end
+    -- (the debuff it leaves is a spell of its own, and the game does name that one)
+    local au = self.aura
+    if au and au.name and au.id and au.id ~= id then tt:AddLine("Leaves " .. au.name .. ", spell id " .. au.id, FAINT[1], FAINT[2], FAINT[3]) end
+  end
+  tt:Show()
+end
+W.RowTip = rowTip
 local function row(i)
   local r = W.rows[i]
   if r then return r end
@@ -680,13 +779,7 @@ local function row(i)
   r.cog:SetScript("OnClick", K.Safe(function() W.Toggle1(r.line) end, "a line's cog"))
   r.add = button(r, "Add a reminder", BTN, function() W.AddPressed(r.line) end, "add a reminder")
   r:EnableMouse(true)
-  r:SetScript("OnEnter", K.Safe(function(self)
-    if self.spell and GameTooltip and GameTooltip.SetSpellByID then
-      GameTooltip:SetOwner(self, "ANCHOR_LEFT")
-      GameTooltip:SetSpellByID(self.spell)
-      GameTooltip:Show()
-    end
-  end, "a line's tooltip"))
+  r:SetScript("OnEnter", K.Safe(rowTip, "a line's tooltip"))
   r:SetScript("OnLeave", function() if GameTooltip then GameTooltip:Hide() end end)
   W.rows[i] = r
   return r
@@ -715,13 +808,7 @@ local function slimRow(i)
   r.name.mayCut = true
   r.kindNow = "line"
   r:EnableMouse(true)
-  r:SetScript("OnEnter", K.Safe(function(self)
-    if self.spell and GameTooltip and GameTooltip.SetSpellByID then
-      GameTooltip:SetOwner(self, "ANCHOR_LEFT")
-      GameTooltip:SetSpellByID(self.spell)
-      GameTooltip:Show()
-    end
-  end, "a use's tooltip"))
+  r:SetScript("OnEnter", K.Safe(rowTip, "a use's tooltip"))
   r:SetScript("OnLeave", function() if GameTooltip then GameTooltip:Hide() end end)
   W.slims[i] = r
   return r
@@ -1390,7 +1477,7 @@ local function dress(r, kind)
   r.barName:SetShown(bar); r.barHow:SetShown(bar); r.stillFs:Hide(); r.add:Hide()
   r.at:SetShown(not bar); r.name:SetShown(not bar); r.small:SetShown(not bar); showIcon(r.icon, not bar)
   r.btn:Hide(); r.cog:Hide(); r.offWords:Hide(); r.tint:Hide(); r.edge:Hide()
-  r.spell = nil
+  r.spell, r.hid, r.aura, r.who, r.noid, r.loose, r.cands = nil, nil, nil, nil, nil, nil, nil
 end
 local function paintTimeline(m)
   local width = RW()
@@ -1456,7 +1543,7 @@ local function paintTimeline(m)
       h = bh + 7
     elseif line.slim then
       -- a later use of an ability, or a moment with no ability: one slim row at its time
-      r.spell = nil
+      r.spell, r.hid, r.aura, r.who, r.noid, r.loose, r.cands = nil, nil, nil, nil, nil, nil, nil
       if r.offWords then r.offWords:Hide() end
       if r.drop then r.drop:Hide() end
       if r.add then r.add:Hide() end
@@ -1469,12 +1556,13 @@ local function paintTimeline(m)
         r.icon:SetTexture(abilityIcon(a, s))
         local own1 = (s and s.label) or W.AbilityName(a)
         r.name:SetText(own1 .. ((line.n or 1) > 1 and ("  x" .. line.n) or "") .. leftOn(line.rec, own1)); Look.Color(r.name, C.DIM)
-        local look = not a.id and not a.cands and not (s and (s.label or s.icon)) and K.LookOf(m, a) or nil
+        -- (this use's own cast, as the game showed it: one entry may be several spells)
+        local shown, look, loose = shownFor(m, a, s, line.rec)
         if look then
           if K.Has(look.name) then pcall(r.name.SetText, r.name, look.name) end
           if K.Has(look.tex) then pcall(r.icon.SetTexture, r.icon, look.tex) end
         end
-        r.spell = a.id
+        r.spell, r.hid, r.aura, r.noid, r.cands, r.loose = a.id, shown and shown.id, a.aura, not a.id or nil, a.cands, loose
         -- (it follows its line's call: said here as words)
         local act, mark = s and s.act or nil, s and P.Mark(s.mark) or nil
         if act or mark then
@@ -1491,7 +1579,8 @@ local function paintTimeline(m)
         local l = line.note
         showIcon(r.icon, false)
         r.name:SetText(l.wide and ((K.School(l.school) or "Damage") .. " damage on " .. l.wide .. " of you, no cast seen")
-          or l.adds and ((l.adds == true and "Enemies" or (l.adds .. " enemies")) .. " appeared") or "The boss frames changed")
+          or l.adds and K.AddsWords(l) or "The boss frames changed")
+        r.who = l.adds and type(l.who) == "table" and l.who or nil
         Look.Color(r.name, C.TEAL)
         h = 22
         if own then
@@ -1565,11 +1654,16 @@ local function paintTimeline(m)
           -- on which kind of member it lands)
           local left = L.AuraOn(a.aura) == nil and leftOn(line.first, name) or ""
           r.name:SetText(left ~= "" and (name .. "|cff949494" .. left .. "|r") or name)
-          -- (a cast the game's meter never named: as its cast bar called it, drawn)
-          local look = not a.id and not a.cands and not (s and (s.label or s.icon)) and a.kind ~= "melee" and K.LookOf(m, a) or nil
+          -- (a cast the game's meter never named: as its cast bar called it, drawn; its first use's own where the
+          -- recording has it)
+          local shown, look, loose = shownFor(m, a, s, line.first)
+          r.hid, r.aura, r.loose, r.cands = shown and shown.id, a.aura, loose, a.cands
+          r.noid = (not a.id and a.kind ~= "melee" and a.kind ~= "nocast") or nil
           if look then
             -- (the game's own name for it, drawn: the addon cannot say it in chat or in the tactic until you name it)
-            if K.Has(look.name) and pcall(r.name.SetText, r.name, look.name) then small = PINK .. "name it in its cog to say it in chat|r" .. SEP .. small end
+            if K.Has(look.name) and pcall(r.name.SetText, r.name, look.name) then
+              small = PINK .. (loose and ("as first seen this session" .. SEP) or "") .. "name it in its cog to say it in chat|r" .. SEP .. small
+            end
             if K.Has(look.tex) then pcall(r.icon.SetTexture, r.icon, look.tex) end
           end
         end
@@ -1679,7 +1773,7 @@ local function lastWords(m, row1)
   if line.phase then return line.phase .. " began", nil, C.WHITE end
   if line.mark then return line.mark == "Mark" and "Your mark" or ("Your mark: " .. line.mark), nil, C.PINK end
   if line.adds or line.frames then
-    return line.adds and ((line.adds == true and "Enemies" or (line.adds .. " enemies")) .. " appeared") or "The boss frames changed", nil, C.TEAL
+    return line.adds and K.AddsWords(line) or "The boss frames changed", nil, C.TEAL
   end
   local a = row1.a
   local s = a and P.Ability(m, a) or nil
@@ -1744,7 +1838,10 @@ local function paintLast(m)
     if slim then
       local a = row1.a
       local s = P.Ability(m, a)
-      r.spell = a.kind ~= "melee" and a.id or nil
+      -- (this cast's own, as the game showed it)
+      local shown, look, loose = shownFor(m, a, s, line)
+      r.spell, r.hid, r.aura, r.who = a.kind ~= "melee" and a.id or nil, shown and shown.id, a.aura, nil
+      r.noid, r.loose, r.cands = (not a.id and a.kind ~= "melee") or nil, loose, a.cands
       if r.offWords then r.offWords:Hide() end
       if r.drop then r.drop:Hide() end
       if r.add then r.add:Hide() end
@@ -1753,7 +1850,6 @@ local function paintLast(m)
       r.name:SetText(words); Look.Color(r.name, color)
       showIcon(r.icon, true)
       r.icon:SetTexture(abilityIcon(a, s))
-      local look = not a.id and not a.cands and not (s and (s.label or s.icon)) and K.LookOf(m, a) or nil
       if look then
         if K.Has(look.name) then pcall(r.name.SetText, r.name, look.name) end
         if K.Has(look.tex) then pcall(r.icon.SetTexture, r.icon, look.tex) end
@@ -1778,11 +1874,15 @@ local function paintLast(m)
     if a then
       r.icon:SetTexture(abilityIcon(a, s))
       -- (a cast the game's meter never named: as its cast bar called it, drawn; its count is then left out)
-      local look = not a.id and not a.cands and not (s and (s.label or s.icon)) and K.LookOf(m, a) or nil
+      local shown, look, loose = shownFor(m, a, s, line)
       if look then
         if K.Has(look.name) then pcall(r.name.SetText, r.name, look.name) end
         if K.Has(look.tex) then pcall(r.icon.SetTexture, r.icon, look.tex) end
       end
+      r.spell, r.hid, r.aura, r.cands, r.loose = a.kind ~= "melee" and a.id or nil, shown and shown.id, a.aura, a.cands, loose
+      r.noid = (not a.id and a.kind ~= "melee" and a.kind ~= "nocast") or nil
+    elseif line.adds and type(line.who) == "table" then
+      r.who = line.who
     end
     r.small:ClearAllPoints(); r.small:SetPoint("TOPLEFT", 78, -21); r.small:SetWidth(width - 78); r.small:SetHeight(13)
     r.small:SetText(small or "")
@@ -1793,6 +1893,7 @@ local function paintLast(m)
       r.tint:Show(); r.edge:Show()
       r.name:SetText(""); r.small:SetText(""); r.at:SetText("")
       showIcon(r.icon, true); r.icon:SetTexture(NOTE)
+      r.spell, r.hid, r.aura, r.who, r.noid, r.loose, r.cands = nil, nil, nil, nil, nil, nil, nil
       r.line = { new = true }
       r.btn:ClearAllPoints(); r.btn:SetPoint("TOPLEFT", bx, 0); r.btn:Show()
       dressCall(r.btn, W.open.act, P.Mark(W.open.mark))

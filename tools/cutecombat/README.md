@@ -12,7 +12,9 @@ The version lives in CuteCombat.toc and Core.lua's K.version (build.py checks th
 
 The harness lays the window out (`layoutProblems`): controls on one another, cut texts, anything outside the window.
 A report from a player is first reproduced against the shipped code, then kept as a scenario (the last sections of
-harness.lua). `parked/` holds work that is not loaded (Signals.lua: boss emotes and tank swaps as triggers) and the
+harness.lua). `fixtures/db-<version>.lua` is what an older release saved (made by that release's own harness): each
+is loaded into the current code, opened in every view and fought on. A default that changes needs a line in
+`K.DB()`: what a release once wrote into saved settings stays there. `parked/` holds work that is not loaded (Signals.lua: boss emotes and tank swaps as triggers) and the
 window's design (window-redesign/: four designs, the judges, the chosen spec).
 
 | `python3 -I tools/cutecombat/window_pics.py [dir]` | pictures of every view of the window and of the two overlays in a fight, drawn from their real layout (the harness's rectangles); `--page` also writes the window and the overlays into mock.html |

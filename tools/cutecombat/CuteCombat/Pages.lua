@@ -356,7 +356,7 @@ function W.PaintRun(rn)
       elseif line.phase then
         x.text:SetText(line.phase .. " began"); Look.Color(x.text, C.WHITE)
       elseif line.adds or line.frames then
-        x.text:SetText(line.adds and ((line.adds == true and "Enemies" or (line.adds .. " enemies")) .. " appeared") or "The boss frames changed")
+        x.text:SetText(line.adds and K.AddsWords(line) or "The boss frames changed")
         Look.Color(x.text, C.TEAL)
       else
         local mb = pull.mobs[line.m or 0]
@@ -435,7 +435,7 @@ function W.BuildOptions(v)
   row(g, "Show them", WHERE, "where", 180, strip)
   row(g, "Rows", ROWS, "rows", 60, strip)
   check(g, "Keep what happened: finished casts, debuffs on you", "keep", strip)
-  check(g, "Instant casts too", "instants", strip)
+  check(g, "Instants of ordinary mobs too", "instants", strip)
   check(g, "The timeline overlay: what comes next", "predict", strip)
   local move = button(g.box, "", 150, function() s().locked = not s().locked; K.Strip.Refresh(); W.Refresh() end, "options: move the overlays")
   move:SetPoint("TOPLEFT", 22, -g.y - 2)

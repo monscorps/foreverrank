@@ -307,7 +307,18 @@ end
 -- what the game shows without a cast bar, noted by itself for the Last pull view, and the start of a phase that
 -- begins that way: the boss frames changing (a boss arriving, leaving or swapping), and enemies appearing (three or
 -- more name plates over what was there a moment ago). Never in a pull's first three seconds
-function F.Signal(kind, n)
+-- names: of the enemies that appeared, those the game named (each plate told once)
+local function addNames(line, names)
+  for _, name in ipairs(names or {}) do
+    local who = line.who
+    if not who then who = {}; line.who = who end
+    -- (a handful of kinds of creature at most: a line is a note, not a roster)
+    local kinds = 0
+    for _ in pairs(who) do kinds = kinds + 1 end
+    if who[name] or kinds < 6 then who[name] = (who[name] or 0) + 1 end
+  end
+end
+function F.Signal(kind, n, names)
   local cur = F.cur
   if not cur then return end
   local t = K.Now() - cur.start
@@ -315,11 +326,18 @@ function F.Signal(kind, n)
   local was = cur.sig[kind]
   if was and t - was.t < 4 then
     if n and was.line then was.line[kind] = math.max(was.line[kind] == true and 0 or was.line[kind], n) end
+    if was.line then
+      addNames(was.line, names)
+      if K.Strip and K.Strip.Moment then K.Strip.Moment(kind, was.line) end
+    end
     return
   end
   local line = { t = t, [kind] = n or true }
+  addNames(line, names)
   cur.sig[kind] = { t = t, line = line }
   if #cur.auto < 60 then cur.auto[#cur.auto + 1] = line end
+  -- (a row of the fight so far, on the casts overlay)
+  if K.Strip and K.Strip.Moment then K.Strip.Moment(kind, line) end
   local m, state = F.Running()
   if m then K.Plan.Signal(m, state, kind, t) end
 end
@@ -338,14 +356,23 @@ function F.Plate(unit, on)
   end
   local now = K.Now()
   local log = F.plateLog
-  log[#log + 1] = { t = now, n = F.plateN }
+  -- (who it is, where the game says: Watch named the plate as it came)
+  local info = on and K.Watch.ident[unit] or nil
+  log[#log + 1] = { t = now, n = F.plateN, name = info and info.name or nil }
   while log[1] and now - log[1].t > 8 do table.remove(log, 1) end
   if not on then return end
   local base
   for _, e in ipairs(log) do if now - e.t >= 2 and (not base or e.n > base) then base = e.n end end
   -- (nothing older than two seconds: what was there as the window opened)
   if not base then base = log[1].n - 1 end
-  if F.plateN - base >= 3 then F.Signal("adds", F.plateN - base) end
+  if F.plateN - base >= 3 then
+    -- (the names of those that came in these two seconds, each told once)
+    local names
+    for _, e in ipairs(log) do
+      if e.name and not e.told and now - e.t < 2 then e.told = true; names = names or {}; names[#names + 1] = e.name end
+    end
+    F.Signal("adds", F.plateN - base, names)
+  end
 end
 -- a mark at this moment of the fight (a key, or /ccombat mark [name]): after the pull it waits on the Last pull view
 -- to become an event. For what has no cast bar: adds arriving, the boss moving
@@ -372,6 +399,7 @@ local function deaths(cur, t)
         local name = K.Ask(UnitName, unit)
         local who = K.Ask(UnitGUID, unit)
         cur.deaths[#cur.deaths + 1] = { t = t, name = type(name) == "string" and name or "Someone", who = type(who) == "string" and who or unit }
+        if K.Strip and K.Strip.Moment then K.Strip.Moment("dead", cur.deaths[#cur.deaths]) end
       end
       cur.dead[unit] = dead or nil
     end
@@ -555,11 +583,11 @@ local function finish(done, meter)
       if not t then t = {}; K.looks[g.mobKey] = t end
       local was = t[g.abilK]
       if g.len then
-        if not was or was.loose then t[g.abilK] = { name = look.name, tex = look.tex } end
+        if not was or was.loose then t[g.abilK] = { name = look.name, tex = look.tex, id = look.id } end
       elseif not was then
         local sized = false
         for _, a in ipairs(m.abil) do if a.k == g.abilK and a.len then sized = true end end
-        if not sized then t[g.abilK] = { name = look.name, tex = look.tex, loose = true } end
+        if not sized then t[g.abilK] = { name = look.name, tex = look.tex, id = look.id, loose = true } end
       end
     end
   end
@@ -576,19 +604,46 @@ local function finish(done, meter)
         or "The game's damage meter told nothing of that fight, so its spells go unnamed. /ccombat diag says more.")
     end
   end
+  -- (a boss fight in which no cast of an enemy was seen, with enemy name plates off: the game tells an addon of an
+  -- enemy's casts only through your target, your focus, boss frames and name plates, so a healer who targets the
+  -- group sees none and the overlay stays empty. Said once a session, with what to do about it)
+  if done.encounter and #rel.casts == 0 and (done.dur or 0) >= 15 and not F.toldBlind then
+    local get = (C_CVar and C_CVar.GetCVar) or GetCVar
+    local v = type(get) == "function" and K.Ask(get, "nameplateShowEnemies") or nil
+    if v == "0" or v == 0 then
+      F.toldBlind = true
+      K.Say("No enemy cast was seen in that fight. The game shows an addon an enemy's casts only through your target, your focus, boss frames and enemy name plates, and your name plates are off: turn them on (V by default) and the overlay shows the fight as it happens.")
+    end
+  end
   -- what happened this pull, in order, kept with the boss (or the one elite or rare fought): each cast at its time,
   -- your marks, the phases that began, who died. For going over a wipe; the Last pull view
   local key = done.encounter and ("e:" .. done.encounter.id) or (res and res.one) or nil
   local m = key and K.DB().mobs[key] or nil
   if m and (m.boss or m.class == "elite" or m.class == "rareelite" or m.class == "rare" or m.class == "worldboss" or K.Plan.Has(m)) then
     local lines = {}
+    -- (what the game itself showed for each cast it gave no spell for, by the cast's group and time: each line below
+    -- is one cast and keeps its own, K.lineLook, so the pull reads as it was shown, a heal as that heal, with the
+    -- game's tooltip for it. Kept for the session beside the line, never in it)
+    local shown = {}
+    for _, c in ipairs(rel.casts) do
+      local look = c.group and not c.group.id and K.Watch.look[c] or nil
+      if look and c.t then
+        local of = shown[c.group]
+        if not of then of = {}; shown[c.group] = of end
+        of[c.t] = of[c.t] or look
+      end
+    end
     for _, g in ipairs(groups) do
       if g.abilK and g.kind ~= "melee" and g.kind ~= "nocast" then
         local last
+        local of = shown[g]
         for _, t in ipairs(g.times) do
           -- (a crowd casting the same thing within a second and a half is one line with a count)
           if last and t - last.t <= 1.5 then last.n = last.n + 1
-          else last = { t = t, k = g.abilK, n = 1 }; lines[#lines + 1] = last end
+          else
+            last = { t = t, k = g.abilK, n = 1 }; lines[#lines + 1] = last
+            if of and of[t] then K.lineLook[last] = of[t] end
+          end
         end
       end
     end
@@ -664,6 +719,31 @@ local function finish(done, meter)
     m.lastPull = { when = done.when, dur = done.dur, kill = done.kill, lines = lines, thin = thin }
     -- (the mob's recording: this pull is it when there is none yet; a longer one adds what lies past its end)
     K.Learn.Record(m, m.lastPull)
+    -- (a recording from an earlier session, or the older part of one, has no looks of its own. Its line takes that
+    -- of this pull's cast when the two are the same use of the same entry, its first, its second, and no more than
+    -- three seconds apart, the measure by which a boss is said to keep to its script: the same script, the same
+    -- cast. A line no cast of this session stands for keeps none)
+    local rec = type(m.rec) == "table" and type(m.rec.lines) == "table" and m.rec or nil
+    if rec and next(shown) ~= nil then
+      local mine, nth = nil, {}
+      for _, l in ipairs(rec.lines) do
+        if l.k then
+          local i = (nth[l.k] or 0) + 1
+          nth[l.k] = i
+          if not K.lineLook[l] then
+            if not mine then
+              mine = {}
+              for _, x in ipairs(lines) do
+                if x.k then local list = mine[x.k]; if not list then list = {}; mine[x.k] = list end; list[#list + 1] = x end
+              end
+            end
+            local x = mine[l.k] and mine[l.k][i]
+            local look = x and K.lineLook[x]
+            if look and math.abs(x.t - l.t) <= 3 then K.lineLook[l] = look end
+          end
+        end
+      end
+    end
   end
   -- (a boss pull, in a group: what your game saw goes to the leaders, if you chose that)
   step("pooling", function()

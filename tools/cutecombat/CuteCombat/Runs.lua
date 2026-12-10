@@ -144,7 +144,7 @@ function R.Add(done, groups, res, where)
   for _, x in ipairs(done.began or {}) do lines[#lines + 1] = { t = x.t, phase = x.name } end
   for _, x in ipairs(done.deaths or {}) do lines[#lines + 1] = { t = x.t, dead = x.name } end
   for _, x in ipairs(done.auto or {}) do
-    if x.adds then lines[#lines + 1] = { t = x.t, adds = x.adds } elseif x.frames then lines[#lines + 1] = { t = x.t, frames = true } end
+    if x.adds then lines[#lines + 1] = { t = x.t, adds = x.adds, who = x.who } elseif x.frames then lines[#lines + 1] = { t = x.t, frames = true } end
   end
   table.sort(lines, function(a, b) return a.t < b.t end)
   pull.lines = R.Fit(lines, R.MAX_LINES, function(l) return aura[(l.m or 0) * 1000 + l.k] == true end)

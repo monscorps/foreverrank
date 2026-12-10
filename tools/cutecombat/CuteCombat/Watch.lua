@@ -1,7 +1,8 @@
 -- SPDX-License-Identifier: GPL-3.0-or-later
 -- Watch: enemy cast events into cast records. The events and their times are plain; the spell behind them is a
 -- secret for every unit but the player (unless the game flags the spell as never secret), so a record keeps the time,
--- the kind, the length and how it ended, and the spell only when it is plain. The secret goes to the strip to draw.
+-- the kind, the length and how it ended, and the spell only when it is plain. The secret goes to the strip to draw,
+-- and is kept beside the record (W.look) for the session: its name and icon to draw later, its spell for the tooltip.
 -- Each token (target, focus, boss1-5, nameplate1-40) has its own listener, so the unit is known from the listener
 -- and never read from an event's payload (which the client may hide for an enemy's cast).
 -- One mob is often seen under several tokens (target, boss1, nameplate3). Two events of one kind in one frame are one
@@ -162,8 +163,9 @@ local function begin(unit, kind, spellID, bar, at)
         W.open[unit] = rec
         K.Warn.Cast(rec, unit, spellID)
         if K.Strip then K.Strip.Cast(rec, unit, spellID) end
-      elseif kind == "instant" and not at and K.Strip then
-        -- (and its instant: a boss frame's is shown whatever was chosen for instants)
+      elseif kind == "instant" and K.Strip then
+        -- (and its instant: your target's, your focus's or a boss frame's is a row though its name plate, an
+        -- ordinary mob's, told of it first and had none)
         K.Strip.Cast(rec, unit, spellID)
       end
     end
@@ -198,15 +200,16 @@ local function begin(unit, kind, spellID, bar, at)
     if not K.Has(name) then local ok, a = pcall(C_Spell.GetSpellName, spellID); if ok then name = a end end
     if not K.Has(tex) then local ok, a = pcall(C_Spell.GetSpellTexture, spellID); if ok then tex = a end end
   end
-  if K.Has(name) or K.Has(tex) then W.look[rec] = { name = name, tex = tex } end
+  -- (and its spell, hidden or not: the game's tooltip takes it as it is and shows what the cast does)
+  if K.Has(name) or K.Has(tex) or K.Has(spellID) then W.look[rec] = { name = name, tex = tex, id = spellID } end
   list[#list + 1] = { unit = unit, rec = rec, bar = bar }
   if info then K.Fight.Mob(info) end
   K.Fight.Cast(rec)
   if kind ~= "instant" then K.Warn.Cast(rec, unit, spellID) end
   -- (a cast or a channel beginning now: the timeline may have its call to say as it begins)
   if kind ~= "instant" and not at and K.Fight.Began then K.Fight.Began(rec) end
-  -- (one told late is over: the overlay has no use for it)
-  if K.Strip and not at then K.Strip.Cast(rec, unit, spellID) end
+  -- (one told late is over: the overlay has no use for it, but for an instant, which is a row of what happened)
+  if K.Strip and (not at or kind == "instant") then K.Strip.Cast(rec, unit, spellID) end
   -- (a channel's "succeeded" may come a moment before its start, in the same frame: the fight is told of an instant
   -- once the frame is over and it is one still)
   if kind == "instant" then
