@@ -694,6 +694,10 @@ local function rowTip(self)
     local ok, res
     if id then ok, res = pcall(tt.SetSpellByID, tt, id) else ok, res = pcall(tt.SetSpellByID, tt, hid) end
     shown = ok and res ~= false
+    -- (did the game's tooltip take a hidden spell from the addon: counted, for the report)
+    if not id then
+      if shown then K.session.tipShown = K.session.tipShown + 1 else K.session.tipRefused = K.session.tipRefused + 1 end
+    end
   end
   if who then
     local m = mob()
@@ -2391,6 +2395,7 @@ function W.Refresh(key)
   W.tabTime:On(v == "time"); W.tabLast:On(v == "last"); W.tabTac:On(v == "tac")
   W.tabRule:SetShown(m ~= nil)
   W.addPhase:Hide(); W.addSpell:Hide(); W.sum:Hide(); W.leader:Hide(); W.useLast:Hide()
+  if W.report then W.report:SetShown(opt and true or false) end
   W.TacticBar(false)
   W.name:SetWidth(width); W.who:SetWidth(width); W.leader:SetWidth(width); W.empty:SetWidth(width)
   W.child:SetWidth(width)

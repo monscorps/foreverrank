@@ -347,6 +347,14 @@ function S.Cast(rec, unit, spellID)
   e.name, e.tex = lookOf(rec, unit, spellID)
   e.dirty = true
   e.peak = math.max(e.peak or 1, e.n)
+  -- (the session's count of rows made, by what the row is: one that was an instant for a moment and is a channel,
+  -- its "succeeded" having come before its start, is counted as the channel)
+  local made, as = K.session.rows, rec.kind == "instant" and "instant" or "cast"
+  if e.counted ~= as then
+    if e.counted then made[e.counted] = made[e.counted] - 1 end
+    made[as] = made[as] + 1
+    e.counted = as
+  end
   e.goAt, e.done = nil, nil
   if rec.kind == "instant" then
     if keeps() then e.done = K.Now() else e.goAt = K.Now() + STAY end
@@ -370,6 +378,7 @@ function S.Aura(note)
   if not S.frame or not S.on or not keeps() then return end
   local e = { aura = note, done = K.Now(), n = 1, dirty = true }
   S.list[#S.list + 1] = e
+  K.session.rows.aura = K.session.rows.aura + 1
   trim(e)
 end
 
@@ -383,6 +392,7 @@ function S.Moment(kind, line)
   told[line] = true
   local e = { note = line, kind = kind, done = K.Now(), n = 1, dirty = true }
   S.list[#S.list + 1] = e
+  K.session.rows.moment = K.session.rows.moment + 1
   trim(e)
 end
 -- The fight's clock began anew (an encounter that began a moment after combat did: every client counts from the

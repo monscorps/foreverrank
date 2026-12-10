@@ -81,6 +81,7 @@ function M.Enemies()
     end
   end
   out.ok = true
+  K.session.foesRead, K.session.foesKinds = K.session.foesRead + 1, #out.list
   return out
 end
 

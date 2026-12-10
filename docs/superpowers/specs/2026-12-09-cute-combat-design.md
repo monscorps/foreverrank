@@ -864,3 +864,20 @@ stood in for the one fought now (`Fight.Mob` takes from before a pull only its l
 itself does). And a crew entry kept the most damage and the most creatures as two maxima, which put side by side a
 fight that never was ("x5, took 12.0k in all"). Known and left: a namesake you target while the boss is seen only on
 its boss frame gives the boss the namesake's health. 1090 checks.
+
+### 0.8.7 (2026-12-10): a report to copy and send
+
+Nothing of a fight is uploaded, the owner has never pasted `/ccombat diag`, and everything since 0.6.0 rests on
+documents and the mock. So the addon hands over its own evidence in one press: Options has "Copy a report" beside
+the version (`/ccombat report` where the window itself is what is broken), a box of text to copy
+(`Window.CopyText`, the Tactic's own box made general).
+
+- `Diag.Report`: the last fight's lines as `/ccombat diag` says them; this session's counts (`K.session`, in memory,
+  never saved): fights and boss fights, through which token a cast was first told (your target, your focus, a boss
+  frame, a name plate), how many came with the spell hidden, the rows the overlay made by kind, health read plain or
+  not, the meter's enemy side, the game's tooltip for a hidden spell shown or refused; then the errors. Counts and
+  the game's own words: no name of a player.
+- These are the lines that say which of 0.8.5's and 0.8.6's unproven reads hold on the live client.
+- Its quick review (one reviewer, four minutes, three findings, a scenario: "REVIEW 5"): a channel whose "succeeded"
+  came before its start was counted as an instant; of the errors the ten oldest were shown and the newest dropped;
+  health was counted once a cast, not once a creature a fight. 1112 checks.

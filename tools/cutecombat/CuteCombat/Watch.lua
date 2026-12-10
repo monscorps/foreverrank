@@ -183,6 +183,11 @@ local function begin(unit, kind, spellID, bar, at)
   rec = { at = at or now, kind = kind, unit = unit, src = info and info.name or nil, gen = W.gen[unit] or 0 }
   local id = plain(spellID)
   W.stats.casts = W.stats.casts + 1
+  -- (through which of its tokens the cast was first told, and whether its spell came hidden: the session's counts)
+  local via = K.session.via
+  local how = sort(unit)
+  via[how] = (via[how] or 0) + 1
+  if K.IsSecret(spellID) then K.session.hidden = K.session.hidden + 1 end
   if type(id) == "number" then rec.id = id; W.stats.idPlain = W.stats.idPlain + 1
   else W.stats.idSecret = W.stats.idSecret + 1 end
   -- (what the game shows for it, the cast bar's name and icon: secrets, kept beside the record to be drawn)

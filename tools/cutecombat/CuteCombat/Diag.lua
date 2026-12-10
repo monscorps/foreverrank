@@ -73,3 +73,36 @@ function D.Lines()
   return lines
 end
 function D.Print() for _, l in ipairs(D.Lines()) do K.Say(l) end end
+-- The report to copy and send (Options, "Copy a report"; /ccombat report): the last fight's lines, what this session
+-- saw of the things the addon rests on (each unproven on the live client until one of these says so), and the
+-- errors. Counts and the game's own words only: no name of a player
+function D.Report()
+  local lines = D.Lines()
+  local s, x = K.session, K.Settings()
+  local function times(n) return n .. (n == 1 and " time" or " times") end
+  lines[#lines + 1] = ("This session: %d %s, %d against a boss. Casts first told by: your target %d, your focus %d, a boss frame %d, a name plate %d; %d with the spell hidden."):format(
+    s.fights, s.fights == 1 and "fight" or "fights", s.bosses, s.via.target, s.via.focus, s.via.boss, s.via.plate, s.hidden)
+  lines[#lines + 1] = ("Overlay: shown '%s', %d rows, keeps what happened %s, ordinary mobs' instants %s. Rows made: casts %d, instants %d, debuffs %d, moments %d."):format(
+    tostring(x.where), x.rows or 0, x.keep ~= false and "yes" or "no", x.instants and "yes" or "no", s.rows.cast, s.rows.instant, s.rows.aura, s.rows.moment)
+  lines[#lines + 1] = ("Of the creatures fought and named, a fight each: full health read for %d, not for %d. The meter's enemy side read %s, %d kinds the last time. The game's tooltip for a hidden spell: shown %s, refused %s."):format(
+    s.hpPlain, s.hpHidden, times(s.foesRead), s.foesKinds, times(s.tipShown), times(s.tipRefused))
+  if s.blind > 0 then lines[#lines + 1] = "A boss fight with no enemy in view and name plates off was told of " .. times(s.blind) .. "." end
+  local old = K.DB().errors
+  old = type(old) == "table" and old or {}
+  if #K.errors == 0 and #old == 0 then lines[#lines + 1] = "Errors: none."
+  else
+    -- (the newest ten, the oldest of them first, each cut to three hundred letters: the box holds six thousand.
+    -- This session's; with none of its own, those kept from before the last reload)
+    local list, lead = K.errors, "Error: "
+    if #list == 0 then list, lead = old, "Error earlier, " end
+    local from = math.max(1, #list - 9)
+    if from > 1 then lines[#lines + 1] = "(" .. (from - 1) .. " older errors left out)" end
+    for i = from, #list do
+      local e = list[i]
+      local msg = type(e) == "table" and tostring(e.msg) or tostring(e)
+      lines[#lines + 1] = lead .. ((lead ~= "Error: " and type(e) == "table") and (tostring(e.v) .. ": ") or "") .. msg:sub(1, 300)
+        .. ((type(e) == "table" and (e.n or 1) > 1) and (" (" .. e.n .. " times)") or "")
+    end
+  end
+  return lines
+end

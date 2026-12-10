@@ -200,10 +200,8 @@ function W.PostTactic()
   end
   step()
 end
--- the tactic as text to copy: its own small window over this one, the text selected
-function W.CopyTactic()
-  local m = W.Mob()
-  if not m then return end
+-- text to copy: its own small window over this one, the text selected (the tactic; the report to send)
+function W.CopyText(title, text)
   local f = W.copyBox
   if not f then
     f = Look.Frame("Frame", "CuteCombatCopy", UIParent)
@@ -213,8 +211,7 @@ function W.CopyTactic()
     Look.Skin(f, C.BG)
     f.title = label(f, "head")
     f.title:SetPoint("TOPLEFT", 12, -9)
-    f.title:SetText("The tactic as text")
-    f.close = button(f, "x", 22, function() f:Hide() end, "the tactic as text: close")
+    f.close = button(f, "x", 22, function() f:Hide() end, "text to copy: close")
     f.close:SetPoint("TOPRIGHT", -5, -5)
     -- (a box of several lines grows with its text whatever height it is given: it is the child of a scroll, as the
     -- game's own are, and the scroll shows the part that fits)
@@ -229,8 +226,7 @@ function W.CopyTactic()
     f.hint:SetPoint("BOTTOMLEFT", 12, 9)
     f.hint:SetText("Ctrl+C copies it (Cmd+C on a Mac). Esc closes.")
   end
-  local text = {}
-  for _, t in ipairs(W.Tactic(m)) do if t.kind ~= "none" and t.kind ~= "rest" then text[#text + 1] = t.plain end end
+  f.title:SetText(title)
   -- (its height: what the text is reckoned to take, 440 at most; the text itself may be taller and scrolls)
   local need = 10
   for _, line in ipairs(text) do need = need + 15 * math.max(1, math.ceil(#line * 6 / 430)) end
@@ -241,13 +237,29 @@ function W.CopyTactic()
   f.box:SetText(table.concat(text, "\n"))
   f.scroll:Fit(need, h)
   f:ClearAllPoints()
-  f:SetPoint("CENTER", W.frame, "CENTER", 0, 0)
+  f:SetPoint("CENTER", W.frame or UIParent, "CENTER", 0, 0)
   f:Show()
   if f.box.SetFocus then f.box:SetFocus() end
   if f.box.HighlightText then f.box:HighlightText() end
 end
+function W.CopyTactic()
+  local m = W.Mob()
+  if not m then return end
+  local text = {}
+  for _, t in ipairs(W.Tactic(m)) do if t.kind ~= "none" and t.kind ~= "rest" then text[#text + 1] = t.plain end end
+  W.CopyText("The tactic as text", text)
+end
+-- the report to send: what the game let the addon read, this session's counts, the errors (Diag.Report)
+-- (it stands on its own: asked for by /ccombat report it needs nothing of the window, which may be what is broken)
+function W.CopyReport()
+  W.CopyText("A report to send", K.Diag.Report())
+end
 -- the Tactic view's two buttons, where "Add a phase" stands on the Timeline
 function W.BuildTactic(body)
+  -- (and Options' one button of its own, beside the version: the report to copy and send)
+  W.report = button(body, "Copy a report", 110, function() W.CopyReport() end, "options: copy a report")
+  W.report:SetPoint("TOPRIGHT", -20, -26)
+  W.report:Hide()
   W.copy = button(body, "Copy", 56, function() W.CopyTactic() end, "the tactic: copy")
   W.copy:SetPoint("TOPRIGHT", -20, -50)
   W.post = button(body, "Post to raid chat", 130, function() W.PostTactic() end, "the tactic: post")

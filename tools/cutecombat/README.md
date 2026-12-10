@@ -25,7 +25,8 @@ In the game: `/ccombat` (the log), `/ccombat options`, `/ccombat move` and `/cco
 `/ccombat meter` (turns on the game's own damage meter, which names the spells), `/ccombat test` (a sample on the
 overlay, to look at it and place it), `/ccombat phase` (the next phase of a timeline
 that begins by hand), `/ccombat mark [name]` (a mark at this moment of
-the fight; both also as key bindings, Bindings.xml), `/ccombat diag`, `/ccombat errors`.
+the fight; both also as key bindings, Bindings.xml), `/ccombat diag`, `/ccombat errors`, `/ccombat report` (both and
+this session's counts as text to copy: Options' "Copy a report").
 
 Files: Group, Join, Learn, Melee and Plan hold no client calls (the engine). Runs keeps the log of pulls (a dungeon
 or raid run's Pull 1, 2, 3, a zone's last fights). Watch times enemy casts, Hits records

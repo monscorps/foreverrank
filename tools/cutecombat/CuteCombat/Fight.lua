@@ -31,6 +31,7 @@ local function start(encounter)
     -- (combat began a moment before the encounter did: "boss fights only" shows from here)
     if encounter and not cur.encounter then
       cur.encounter = encounter
+      K.session.bosses = K.session.bosses + 1
       -- (the pull's clock is the encounter's: every client counts from the same moment, whoever was in combat before
       -- it. What the earlier fight showed is let go; what was seen in its last moments is the pull's)
       local now = K.Now()
@@ -74,6 +75,8 @@ local function start(encounter)
   for name, m in pairs(e.mobs) do if now - m.at <= EARLY then cur.mobs[name] = m.info; cur.casters[name] = true end end
   F.early = { casts = {}, hits = {}, mobs = {} }
   F.cur = cur
+  K.session.fights = K.session.fights + 1
+  if encounter then K.session.bosses = K.session.bosses + 1 end
   -- (who is here: on its own, so that nothing it runs into can keep the fight from starting)
   local ok, n, packs, bosses = pcall(K.Watch.Sweep, true)
   if ok then cur.unnamed, cur.packs, cur.bosses = n, packs, bosses else K.Err("who is in the fight", n) end
@@ -521,6 +524,10 @@ local function finish(done, meter)
   local rel = { casts = {}, hits = {}, mobs = done.mobs, encounter = done.encounter, dur = done.dur,
                 zone = done.zone, sub = done.sub, biomes = done.biomes, when = done.when, unnamed = done.unnamed,
                 kill = done.kill or nil }
+  -- (of the creatures this fight named, for how many the game gave a full health: the session's count)
+  for _, info in pairs(done.mobs) do
+    if info.hp then K.session.hpPlain = K.session.hpPlain + 1 else K.session.hpHidden = K.session.hpHidden + 1 end
+  end
   -- (who the group damaged and how much, by the game's meter: read now, with the rest of what it tells)
   do
     local ok, foes = pcall(K.Meter.Enemies)
@@ -642,6 +649,7 @@ local function finish(done, meter)
     local v = type(get) == "function" and K.Ask(get, "nameplateShowEnemies") or nil
     if v == "0" or v == 0 then
       F.toldBlind = true
+      K.session.blind = K.session.blind + 1
       K.Say("No enemy cast was seen in that fight. The game shows an addon an enemy's casts only through your target, your focus, boss frames and enemy name plates, and your name plates are off: turn them on (V by default) and the overlay shows the fight as it happens.")
     end
   end

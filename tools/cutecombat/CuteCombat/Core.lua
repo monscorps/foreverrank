@@ -5,7 +5,7 @@
 -- This file: the namespace, the guards for the client's secret values, the saved data, events and the slash command.
 -- The combat log (COMBAT_LOG_EVENT_UNFILTERED) is closed to addons on this client and is never registered.
 local ADDON, K = ...
-K.version = "0.8.6"
+K.version = "0.8.7"
 K.NAME = "Cute Combat"
 CuteCombat = K
 
@@ -49,6 +49,11 @@ end
 -- or later, but never read, compared or saved. Where the game's meter gave an ability no name after the fight, what
 -- its cast bar showed is kept here for the session ([mob key][ability number] = { name, tex }) and drawn in its place
 K.looks = {}
+-- Counts of this session (since login or a reload), for the report a player can copy and send: which of the things
+-- the addon rests on held on this client. Kept in memory, never saved
+K.session = { fights = 0, bosses = 0, via = { target = 0, focus = 0, boss = 0, plate = 0 },
+              rows = { cast = 0, instant = 0, aura = 0, moment = 0 }, hpPlain = 0, hpHidden = 0, foesRead = 0, foesKinds = 0,
+              hidden = 0, tipShown = 0, tipRefused = 0, blind = 0 }
 -- and for one cast of this session, beside its own line of the last pull or of the recording ([line] = { name, tex,
 -- id }: the cast's spell too, hidden, which only the game's own tooltip is ever handed). An entry with no spell known
 -- may be several spells cast the same way; a line is one cast, and shows as the game showed that cast. The lines are
@@ -324,6 +329,9 @@ SlashCmdList.CUTECOMBAT = K.Safe(function(msg)
   msg = said:lower()
   local s = K.Settings()
   if msg == "diag" then if K.Diag then K.Diag.Print() end
+  elseif msg == "report" then
+    -- (the same lines and this session's counts and errors, as text to copy and send)
+    if K.Window and K.Window.CopyReport then K.Window.CopyReport() end
   elseif msg == "move" or msg == "lock" then
     s.locked = not s.locked
     if K.Strip then K.Strip.Refresh() end

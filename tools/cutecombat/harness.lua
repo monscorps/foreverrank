@@ -7430,5 +7430,116 @@ scenario("REVIEW 4: how many and how much are one pull's pair, never the most of
   check(words == "Flame Imp x3, took 12.0k in all", "the pull the group did most to them in, as it was (before: x5, took 12.0k in all): " .. words)
 end)
 
+----------------------------------------------------------------------------
+-- 0.8.7: a report to copy and send (nothing of a fight is uploaded: this is how the one who plays shows what the
+-- game let the addon read)
+----------------------------------------------------------------------------
+scenario("a report to copy: the last fight's lines, this session's counts and the errors; from Options and by /ccombat report; no name of a player, nothing hidden", function()
+  local c = healer()
+  local W = c.K.Window
+  W.Open("e:3406", "last")
+  tipOf(c, castRows(W)[1])
+  local text = table.concat(c.K.Diag.Report(), "\n")
+  check(text:find("This session: 1 fight, 1 against a boss. Casts first told by: your target 5, your focus 0, a boss frame 0, a name plate 0; 5 with the spell hidden.", 1, true),
+    "who told of the casts: " .. text)
+  check(text:find("Rows made: casts 5, instants 0, debuffs 0, moments 0.", 1, true), "what the overlay made of them")
+  check(text:find("The meter's enemy side read 1 time, 0 kinds the last time. The game's tooltip for a hidden spell: shown 1 time, refused 0 times.", 1, true), "what was asked of the game")
+  check(text:find("Errors: none.", 1, true) and text:find("^Cute Combat " .. c.K.version), "its head and its end")
+  check(not text:find("Mate1", 1, true) and not text:find("Ysolde", 1, true) and not text:find("<secret", 1, true), "no name of a player, nothing hidden")
+  -- Options has the button, and only Options
+  W.Open(nil, "options")
+  check(W.report:IsShown(), "Options shows its button")
+  click(W.report)
+  local box = W.copyBox
+  check(box and box:IsShown() and box.title:GetText() == "A report to send" and box.box:GetText():find("This session: 1 fight,", 1, true) and not box.box:GetText():find("<secret", 1, true),
+    "the report as text to copy: " .. tostring(box and box.title:GetText()))
+  check(#layoutProblems(c, W.frame) == 0, "Options with its button lays out: " .. table.concat(layoutProblems(c, W.frame), " | "))
+  box:Hide()
+  W.Open("e:3406", "time")
+  check(not W.report:IsShown(), "no other view has it")
+  -- the tactic's copy still uses the same box, with its own title
+  c.K.Plan.SetAbility(c.mobEntry("e:3406"), c.ability("e:3406", 9143), "act", "move")
+  W.Open("e:3406", "tac")
+  click(W.copy)
+  check(box:IsShown() and box.title:GetText() == "The tactic as text" and box.box:GetText():find("Tactic: Warlord", 1, true), "the tactic's copy: " .. box.title:GetText())
+  box:Hide()
+  -- an error of this session is in the report
+  c.K.Err("a test", "boom")
+  check(table.concat(c.K.Diag.Report(), "\n"):find("Error: a test: boom", 1, true), "an error is in it")
+  -- by its command, with no window ever opened
+  local d = newClient({})
+  d.env.SlashCmdList.CUTECOMBAT("report")
+  local dbox = d.K.Window.copyBox
+  check(dbox and dbox:IsShown() and dbox.box:GetText():find("No fight seen yet", 1, true) and dbox.box:GetText():find("This session: 0 fights", 1, true),
+    "/ccombat report, before any fight and with the window never opened")
+  noErrors(d)
+end)
+
+scenario("the session's counts: who told of a cast, what the overlay made, health, the meter's enemy side, a tooltip refused", function()
+  local c = newClient({ party = 2, plainIdentity = true, tipRefuses = true })
+  local cleave = c.spell(9701, "Cleave", 0, { school = 1 })
+  local mend = c.spell(9702, "Dark Mending", 2, { noMeter = true })
+  local sunder = c.spell(9703, "Sunder Armor", 0, { school = 1 })
+  local boss = c.mob("Warlord", { "target" }, { class = "elite", hp = 120000 })
+  c.fire("PLAYER_TARGET_CHANGED")
+  local add = c.mob("Acolyte", { "focus" }, { class = "elite" })
+  c.fire("PLAYER_FOCUS_CHANGED")
+  c.pull(40, { id = 3450, name = "Warlord" })
+  c.melee(boss, 1, 38, 2, "party1", 300)
+  c.instant(5, boss, cleave, { { "party1", 700 } })
+  c.cast(10, add, mend, {})
+  c.debuff(12, "party1", sunder, { from = boss, dur = 30, stacks = 1 })
+  c.at(20, function() for i = 1, 3 do c.mob("Flame Imp", { "nameplate" .. i }); c.fire("NAME_PLATE_UNIT_ADDED", "nameplate" .. i) end end)
+  c.dealt(boss, 80000); c.dealt(add, 20000)
+  c.finish()
+  noErrors(c)
+  local s = c.K.session
+  check(s.fights == 1 and s.bosses == 1 and s.via.target == 1 and s.via.focus == 1 and s.via.plate == 0 and s.hidden == 2, "who told: target " .. s.via.target .. ", focus " .. s.via.focus .. ", hidden " .. s.hidden)
+  check(s.rows.instant == 1 and s.rows.cast == 1 and s.rows.aura == 1 and s.rows.moment == 1, "rows: " .. s.rows.cast .. " casts, " .. s.rows.instant .. " instants, " .. s.rows.aura .. " debuffs, " .. s.rows.moment .. " moments")
+  -- (the boss, read as your target before the pull; the acolyte and the imps were not: one count a creature named, a fight)
+  check(s.hpPlain == 1 and s.hpHidden == 2 and s.foesRead == 1 and s.foesKinds == 2, "health known for " .. s.hpPlain .. " creature, not for " .. s.hpHidden .. "; the meter's enemies: " .. s.foesKinds .. " kinds")
+  local W = c.K.Window
+  W.Open("e:3450", "last")
+  local row = winRow(W, function(r) return r.line.a and r.line.a.kind == "cast" and not r.line.a.id end)
+  tipOf(c, row)
+  check(s.tipShown == 0 and s.tipRefused == 1, "a client that refuses the hidden spell's tooltip is counted: " .. s.tipRefused)
+  check(secretsIn(c.env.CuteCombatDB) == 0 and c.env.CuteCombatDB.session == nil, "the session's counts are not saved")
+end)
+
+scenario("REVIEW 5: the report counts a row as what it is, shows the newest errors, and counts health once a creature", function()
+  -- a channel whose "succeeded" comes before its start was an instant for a moment: counted as the channel it is
+  local c = newClient({ party = 2 })
+  local drain = c.spell(9801, "Drain Life", 0, { school = 32, channel = true })
+  local boss = c.mob("Warlord", { "target", "nameplate1" }, { class = "elite" })
+  c.fire("PLAYER_TARGET_CHANGED"); c.fire("NAME_PLATE_UNIT_ADDED", "nameplate1")
+  c.pull(30, { id = 3460, name = "Warlord" })
+  c.melee(boss, 1, 28, 2, "party1", 300)
+  c.channel(5, boss, drain, 4, { { { "player", 60 } }, { { "player", 60 } } })
+  c.channel(15, boss, drain, 4, { { { "player", 60 } }, { { "player", 60 } } })
+  c.finish()
+  noErrors(c)
+  check(c.K.session.rows.cast == 2 and c.K.session.rows.instant == 0, "two channels are two cast rows (before: casts 0, instants 2): " .. c.K.session.rows.cast .. "/" .. c.K.session.rows.instant)
+  local text = table.concat(c.K.Diag.Report(), "\n")
+  check(text:find("full health read for 0, not for 1.", 1, true), "one creature, counted once whatever it cast: " .. (text:match("Of the creatures[^\n]*") or "?"))
+  -- fifteen errors this session: the newest ten, and how many are left out
+  for i = 1, 15 do c.K.Err("cur" .. i, "x") end
+  text = table.concat(c.K.Diag.Report(), "\n")
+  check(text:find("(5 older errors left out)", 1, true) and text:find("Error: cur15: x", 1, true) and text:find("Error: cur6: x", 1, true) and not text:find("Error: cur5: x", 1, true),
+    "the newest ten of this session's")
+  -- none this session, fifteen kept from before a reload, the newest from the version just run
+  local d = newClient({})
+  local kept = {}
+  for i = 1, 15 do kept[i] = { v = i <= 10 and "0.8.4" or "0.8.6", msg = "saved" .. i .. ": " .. ("y"):rep(400) } end
+  d.env.CuteCombatDB = { settings = {}, mobs = {}, errors = kept }
+  local lines = d.K.Diag.Report()
+  text = table.concat(lines, "\n")
+  check(text:find("Error earlier, 0.8.6: saved15: ", 1, true) and text:find("Error earlier, 0.8.4: saved6: ", 1, true) and not text:find("saved5: ", 1, true) and text:find("(5 older errors left out)", 1, true),
+    "the newest ten of those kept, the latest version's among them (before: the ten oldest, the 0.8.6 ones dropped)")
+  local longest = 0
+  for _, l in ipairs(lines) do if l:find("^Error") and #l > longest then longest = #l end end
+  check(longest <= 330 and #text < 6000, "each cut to fit the box: the longest " .. longest .. " letters, the report " .. #text)
+  noErrors(d)
+end)
+
 print(("%d checks, %d failed"):format(checks, failures))
 if failures == 0 then print("OK") else os.exit(1) end
